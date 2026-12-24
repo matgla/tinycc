@@ -50,7 +50,14 @@ DEF(TOK_CHAR, "char")
 DEF(TOK_INT, "int")
 DEF(TOK_FLOAT, "float")
 DEF(TOK_DOUBLE, "double")
+DEF(TOK_FLOAT32, "_Float32")   /* C23 Annex X: binary32, float on Arm */
+DEF(TOK_FLOAT64, "_Float64")   /* C23 Annex X: binary64, double on Arm */
+DEF(TOK_FLOAT32X, "_Float32x") /* C23 Annex X: binary64, double on Arm */
+DEF(TOK_FLOAT16, "_Float16")   /* IEEE 754 binary16 (gcc extension) */
+DEF(TOK_FP16, "__fp16")        /* the same type, the ARM name */
+DEF(TOK_BF16, "__bf16")        /* bfloat16: the top 16 bits of a float (gcc/ARM extension) */
 DEF(TOK_BOOL, "_Bool")
+DEF(TOK_BITINT, "_BitInt")   /* C23 bit-precise integer: _BitInt(N), N <= 64 */
 DEF(TOK_COMPLEX, "_Complex")        /* DONE: Phase 1 */
 DEF(TOK_COMPLEX_GCC, "__complex__") /* DONE: Phase 1 - GCC extension */
 DEF(TOK_COMPLEX_GCC2, "__complex")  /* GCC extension alternate form */
@@ -92,6 +99,8 @@ DEF(TOK_INCLUDE_NEXT, "include_next")
 DEF(TOK_IFDEF, "ifdef")
 DEF(TOK_IFNDEF, "ifndef")
 DEF(TOK_ELIF, "elif")
+DEF(TOK_ELIFDEF, "elifdef")
+DEF(TOK_ELIFNDEF, "elifndef")
 DEF(TOK_ENDIF, "endif")
 DEF(TOK_DEFINED, "defined")
 /* C23 spells _Static_assert as static_assert; an identifier before C23 */
@@ -181,6 +190,7 @@ DEF(TOK_DESTRUCTOR2, "__destructor__")
 DEF(TOK_ALWAYS_INLINE1, "always_inline")
 DEF(TOK_ALWAYS_INLINE2, "__always_inline__")
 DEF(TOK_NAKED1, "naked")
+DEF(TOK_NAKED2, "__naked__")
 
 DEF(TOK_VECTOR_SIZE1, "vector_size")
 DEF(TOK_VECTOR_SIZE2, "__vector_size__")
@@ -320,9 +330,11 @@ DEF(TOK_builtin_isnanf, "__builtin_isnanf")
 DEF(TOK_builtin_isnanl, "__builtin_isnanl")
 DEF(TOK_builtin_inf, "__builtin_inf")
 DEF(TOK_builtin_inff, "__builtin_inff")
+DEF(TOK_builtin_inff16, "__builtin_inff16")
 DEF(TOK_builtin_infl, "__builtin_infl")
 DEF(TOK_builtin_nan, "__builtin_nan")
 DEF(TOK_builtin_nanf, "__builtin_nanf")
+DEF(TOK_builtin_nanf16, "__builtin_nanf16")
 DEF(TOK_builtin_nanl, "__builtin_nanl")
 DEF(TOK_builtin_huge_val, "__builtin_huge_val")
 DEF(TOK_builtin_huge_valf, "__builtin_huge_valf")
@@ -335,6 +347,7 @@ DEF(TOK_builtin_isgreaterequal, "__builtin_isgreaterequal")
 DEF(TOK_builtin_islessgreater, "__builtin_islessgreater")
 DEF(TOK_builtin_fabs, "__builtin_fabs")
 DEF(TOK_builtin_fabsf, "__builtin_fabsf")
+DEF(TOK_builtin_fabsf16, "__builtin_fabsf16")
 DEF(TOK_builtin_fabsl, "__builtin_fabsl")
 DEF(TOK_builtin_copysignl, "__builtin_copysignl")
 DEF(TOK_builtin_modff, "__builtin_modff")
@@ -388,6 +401,7 @@ DEF(TOK_builtin_add_overflow_p, "__builtin_add_overflow_p")
 DEF(TOK_builtin_sub_overflow_p, "__builtin_sub_overflow_p")
 DEF(TOK_builtin_mul_overflow_p, "__builtin_mul_overflow_p")
 DEF(TOK_builtin_shuffle, "__builtin_shuffle")
+DEF(TOK_builtin_complex, "__builtin_complex")
 DEF(TOK_builtin_conjf, "__builtin_conjf")
 DEF(TOK_builtin_conj, "__builtin_conj")
 DEF(TOK_builtin_conjl, "__builtin_conjl")
@@ -402,19 +416,24 @@ DEF(TOK___copysignf, "copysignf")
 /*DEF(TOK_builtin_va_list, "__builtin_va_list")*/
 #if defined TCC_TARGET_PE && defined TCC_TARGET_X86_64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
-#elif defined TCC_TARGET_X86_64
-DEF(TOK_builtin_va_arg_types, "__builtin_va_arg_types")
-#elif defined TCC_TARGET_ARM
+#elif defined TCC_TARGET_ARM || defined TCC_TARGET_X86_64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
 DEF(TOK_builtin_va_arg, "__builtin_va_arg")
 DEF(TOK___tcc_va_arg, "__tcc_va_arg")
 DEF(TOK_NOINSTRUMENT1, "no_instrument_function")
 DEF(TOK_NOINSTRUMENT2, "__no_instrument_function__")
+DEF(TOK_RETURNS_TWICE1, "returns_twice")
+DEF(TOK_RETURNS_TWICE2, "__returns_twice__")
 #elif defined TCC_TARGET_ARM64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
 DEF(TOK_builtin_va_arg, "__builtin_va_arg")
 #elif defined TCC_TARGET_RISCV64
 DEF(TOK_builtin_va_start, "__builtin_va_start")
+#endif
+#if defined TCC_TARGET_X86_64 && !defined TCC_TARGET_PE
+/* SysV varargs: va_start's inline expansion (the backend), va_arg's helper (lib/va_list.c) */
+DEF(TOK___tcc_va_start, "__tcc_va_start")
+DEF(TOK___va_arg, "__va_arg")
 #endif
 
 /* atomic operations */
@@ -444,7 +463,7 @@ DEF_ATOMIC(atomic_compare_exchange_n)
 
 /* pragma */
 DEF(TOK_pack, "pack")
-#if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_ARM) &&                            \
+#if !defined(TCC_TARGET_I386) && !defined(TCC_TARGET_X86_64) && !defined(TCC_TARGET_ARM) &&  \
     !defined(TCC_TARGET_ARM64) && !defined(TCC_TARGET_RISCV64)
 /* already defined for assembler */
 DEF(TOK_ASM_push, "push")
@@ -456,12 +475,19 @@ DEF(TOK_push_macro, "push_macro")
 DEF(TOK_pop_macro, "pop_macro")
 DEF(TOK_once, "once")
 /* the yasc dialect: #pragma yasc, and its keywords (identifiers outside it);
-   owned..drop stay consecutive: the parser tests the range */
+   owned..drop stay consecutive: the parser tests the range (owned..maybe:
+   the pointer words, never names; out..drop: words only where a parameter's
+   declaration starts, names everywhere else) */
 DEF(TOK_yasc, "yasc")
 DEF(TOK_owned, "owned")
 DEF(TOK_view, "view")
-DEF(TOK_maybe, "maybe")
+/* `*?`, `[?4]`, `int ?owned(close) fd`: read in tccpp.c (yasc_glue), spelled
+   so no identifier is it */
+DEF(TOK_maybe, "?")
 DEF(TOK_out, "out")
+/* `?out T *p`: out, but some returns may leave *p unwritten (tccpp.c yasc_glue,
+   only where a parameter starts) */
+DEF(TOK_maybe_out, "?out")
 /* yasc `inout T * view p`: the callee may read and write *p (without it,
    a view parameter's target is read-only: `in`, which may be written) */
 DEF(TOK_inout, "inout")
@@ -469,8 +495,14 @@ DEF(TOK_drop, "drop")
 /* `in`, the default, only where a parameter's declaration starts: a name
    everywhere else */
 DEF(TOK_in, "in")
+/* `literal T c`: a constexpr function's parameter whose argument is an
+   unsuffixed integer literal of T (decl/module.c), only where a parameter's
+   declaration starts: a name everywhere else */
+DEF(TOK_literal, "literal")
 /* not a yasc word (it was `const T * view`): only its error knows it */
 DEF(TOK_readonly, "readonly")
+/* not a yasc word (it was `T * maybe p`, now `T *? p`): only its error knows it */
+DEF(TOK_maybe_gone, "maybe")
 DEF(TOK_option, "option")
 /* yasc move(p) / borrow(p), unless a name of that spelling is in scope */
 DEF(TOK_move, "move")
@@ -484,6 +516,9 @@ DEF(TOK_undefined, "undefined")
 DEF(TOK_borrows, "borrows")
 /* yasc `T * owned takes(p)`: on a function's result */
 DEF(TOK_takes, "takes")
+/* yasc `const char * c_api(char *) f(void)`: what C callers see in place of
+   the type to its left (decl/c_api.c) */
+DEF(TOK_c_api, "c_api")
 /* yasc `T m when(K, ...);` in a tagged union `union(k) { ... }` */
 DEF(TOK_when, "when")
 /* yasc register fields: `uint32_t irq:1 w1c;` after a member's declarator */
@@ -498,6 +533,11 @@ DEF(TOK_catch, "catch")
 /* yasc `unreachable`: a checked point control never reaches (op/ubsan.c gen_unreachable) */
 DEF(TOK_unreachable, "unreachable")
 DEF(TOK_error_from, "error_from")
+/* yasc cast<...>(x) / unsafe_cast<...>(x) (type/yasc_cast.c), unless a name
+   of that spelling is in scope */
+DEF(TOK_cast, "cast")
+DEF(TOK_unsafe_cast, "unsafe_cast")
+DEF(TOK_unsafe_suppress, "unsafe_suppress") /* unsafe_suppress(leak, x); */
 DEF(TOK_error_name, "error_name")
 DEF(TOK___yasc_error_name, "__yasc_error_name")
 /* yasc modules: keywords only where a file-scope declaration starts (decl/module.c) */
@@ -505,6 +545,8 @@ DEF(TOK_module, "module")
 DEF(TOK_import, "import")
 DEF(TOK_export, "export")
 DEF(TOK___yasc_import_end, "__yasc_import_end") /* ends an import's headers */
+DEF(TOK___yasc_alias_arg, "__yasc_alias_arg") /* an alias argument as its parameter type (decl/module.c) */
+DEF(TOK___yasc_pragma_import, "__yasc_pragma_import") /* `#pragma yasc import M`, for the parser */
 /* yasc methods: the replay of a struct's method (decl/method.c) */
 DEF(TOK___yasc_method, "__yasc_method")
 DEF(TOK___yasc_method_decl, "__yasc_method_decl")
@@ -533,8 +575,28 @@ DEF(TOK___fixunsdfdi, "__fixunsdfdi")
 /* the linker-defined start of .rodata a __rodata_relative pointer is an
    offset from (rodata_rel.c) */
 DEF(TOK___tcc_rodata_base, "__tcc_rodata_base")
+/* the struct tag of @src() (builtin/misc.c) */
+DEF(TOK___yasc_src, "__yasc_src")
+DEF(TOK___yasc_src_fn, "__yasc_src_fn")
 DEF(TOK___bswapdi3, "__bswapdi3")
 DEF(TOK___bswapsi2, "__bswapsi2")
+/* binary16 conversions (_Float16, __fp16): the libgcc names, the same on Arm */
+/* libgcc's names -- but on x86_64 libgcc's take and return the half in an xmm,
+   and what the compiler calls has its image in a GPR (lib/fp/soft/fp16.c) */
+#ifdef TCC_TARGET_X86_64
+#define HALF_HELPER(name) "__tcc_" name
+#else
+#define HALF_HELPER(name) "__" name
+#endif
+DEF(TOK___gnu_h2f_ieee, "__gnu_h2f_ieee")
+DEF(TOK___gnu_f2h_ieee, "__gnu_f2h_ieee")
+DEF(TOK___truncdfhf2, HALF_HELPER("truncdfhf2"))
+/* bfloat16 (__bf16) conversions: the libgcc names, the same on Arm */
+DEF(TOK___extendbfsf2, HALF_HELPER("extendbfsf2"))
+DEF(TOK___truncsfbf2, HALF_HELPER("truncsfbf2"))
+DEF(TOK___truncdfbf2, HALF_HELPER("truncdfbf2"))
+DEF(TOK___floatdibf, HALF_HELPER("floatdibf"))
+DEF(TOK___floatundibf, HALF_HELPER("floatundibf"))
 
 #if defined TCC_TARGET_ARM
 #ifdef TCC_ARM_EABI
@@ -644,6 +706,15 @@ DEF(TOK___getf2, "__getf2")
 
 #define TOK_ASMDIR_FIRST TOK_ASMDIR_byte
 #define TOK_ASMDIR_LAST TOK_ASMDIR_section
+/* The GAS conditional-assembly family, contiguous below in this order: the
+ * `.ifXX` spellings that open a conditional, the `.elseXX` ones that continue
+ * a chain whose earlier branches were not taken, and `.endif` that closes it.
+ * tccasm.c reads a skipped block off these two ranges, so a new `.ifXX` or
+ * `.elseXX` spelling goes inside its own range, never after `.endif`. */
+#define TOK_ASMDIR_IF_FIRST TOK_ASMDIR_if
+#define TOK_ASMDIR_IF_LAST TOK_ASMDIR_ifnc
+#define TOK_ASMDIR_ELSE_FIRST TOK_ASMDIR_else
+#define TOK_ASMDIR_ELSE_LAST TOK_ASMDIR_elseif
 
 DEF_ASMDIR(byte) /* must be first directive */
 DEF_ASMDIR(word)
@@ -698,14 +769,54 @@ DEF_ASMDIR(hword)
 DEF_ASMDIR(if)
 DEF_ASMDIR(ifdef)
 DEF_ASMDIR(ifndef)
+DEF_ASMDIR(ifeq)
+DEF_ASMDIR(ifne)
+DEF_ASMDIR(ifc)
+DEF_ASMDIR(ifnc)
 DEF_ASMDIR(else)
+DEF_ASMDIR(elsec)
+DEF_ASMDIR(elseif)
 DEF_ASMDIR(endif)
 DEF_ASMDIR(thumb)
 DEF_ASMDIR(thumb_func)
+
+/* The GNU directives in common use (docs/bugs/asm-common-gas-directives-unknown.md):
+   aliases of the spellings above, the common-object and symbol-binding ones, and
+   the attribute / unwind / literal-pool pseudo-ops.  `.2byte` and `.4byte` are
+   spelled with a leading digit, which the tokenizer reads as a number unless it
+   names one of these (see the `.` case of next_nomacro_raw). */
+DEF_ASMDIR(zero) /* .skip */
+DEF_ASMDIR(2byte) /* .short */
+DEF_ASMDIR(4byte) /* .long */
+DEF_ASMDIR(8byte) /* .quad */
+DEF_ASMDIR(equ) /* .set */
+DEF_ASMDIR(even)
+DEF_ASMDIR(octa)
+DEF_ASMDIR(sleb128)
+DEF_ASMDIR(inst)
+DEF(TOK_ASMDIR_inst_n, ".inst.n")
+DEF(TOK_ASMDIR_inst_w, ".inst.w")
+DEF_ASMDIR(thumb_set)
+DEF_ASMDIR(comm)
+DEF_ASMDIR(lcomm)
+DEF_ASMDIR(local)
+DEF_ASMDIR(float)
+DEF_ASMDIR(single)
+DEF_ASMDIR(irp)
+DEF_ASMDIR(eabi_attribute)
+DEF_ASMDIR(fnstart)
+DEF_ASMDIR(fnend)
+DEF_ASMDIR(save)
+DEF_ASMDIR(setfp)
+DEF_ASMDIR(cantunwind)
+DEF_ASMDIR(ltorg)
+DEF_ASMDIR(pool)
+
 DEF_ASMDIR(section) /* must be last directive */
 
+/* x86_64: AT&T assembler tokens (upstream's i386-tok.h) */
 #if defined TCC_TARGET_I386 || defined TCC_TARGET_X86_64
-#include "i386-tok.h"
+#include "source/backend/arch/x86_64/i386-tok.h"
 #endif
 
 #if defined TCC_TARGET_ARM || defined TCC_TARGET_ARM64

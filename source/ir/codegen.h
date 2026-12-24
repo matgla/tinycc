@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -84,6 +94,9 @@ int tcc_ir_codegen_jump_append(struct TCCIRState *ir, int chain, int jump);
 
 /* Generate test and jump */
 int tcc_ir_codegen_test_gen(struct TCCIRState *ir, int invert, int test);
+/* vtop is an integer known only by optimization (VT_NONCONST): a condition
+ * on it is tested at run time */
+int tcc_ir_codegen_cond_nonconst(void);
 
 /* Drop unused return value from function call */
 void tcc_ir_codegen_drop_return(struct TCCIRState *ir);

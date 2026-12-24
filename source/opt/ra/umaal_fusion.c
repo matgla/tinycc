@@ -12,44 +12,16 @@
 #define USING_GLOBALS
 #include "ir.h"
 #include "opt_range.h"
+#include "opt_utils.h"
 #include "regalloc.h"
 
-/* See docs/bugs/kernel-wyhash-pair-repacking-spills.md for accumulator widths and stability constraints. */
-
-typedef struct UmaalCtx
-{
-  TCCIRState *ir;
-  int n;
-  int ntemp;
-  int *mentions; /* per TEMP position: operand slots naming it (defs and uses) */
-  int *def_idx;  /* per TEMP position: the (last) instruction defining it */
-  uint8_t *ndefs; /* per TEMP position: definitions, saturating at 2 */
-} UmaalCtx;
-
-static int umaal_nops(const IRQuadCompact *q)
-{
-  int n = irop_config[q->op].has_dest + irop_config[q->op].has_src1 + irop_config[q->op].has_src2;
-  if (tcc_ir_op_is_mac(q->op) || q->op == TCCIR_OP_LOAD_INDEXED || q->op == TCCIR_OP_STORE_INDEXED ||
-      q->op == TCCIR_OP_SELECT)
-    n++;
-  return n;
-}
-
-static int umaal_temp_pos(IROperand op)
-{
-  if (op.is_lval || !irop_has_vreg(op))
-    return -1;
-  int32_t vr = irop_get_vreg(op);
-  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-    return -1;
-  return TCCIR_DECODE_VREG_POSITION(vr);
-}
+/* See docs/plans/perf/kernel-wyhash-pair-repacking-spills.md for accumulator widths and stability constraints. */
 
 /* The instruction defining `op` when `op` is a TEMP with one def and one use,
  * both before `use`; else -1. */
-static int umaal_single_def(UmaalCtx *c, IROperand op, int use)
+static int umaal_single_def(RaFusionCtx *c, IROperand op, int use)
 {
-  int p = umaal_temp_pos(op);
+  int p = ra_fusion_temp_pos(op);
   if (p < 0 || p >= c->ntemp || c->mentions[p] != 2)
     return -1;
   int d = c->def_idx[p];
@@ -65,6 +37,9 @@ static int umaal_value_stable(TCCIRState *ir, IROperand v, int from, int to)
   if (v.is_lval)
     return 0;
   int32_t vr = irop_has_vreg(v) ? irop_get_vreg(v) : -1;
+  /* one whose address is taken is also written through memory */
+  if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP && tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+    return 0;
   for (int k = from + 1; k <= to; k++)
   {
     IRQuadCompact *q = &ir->compact_instructions[k];
@@ -135,7 +110,7 @@ static int umaal_is_umull(TCCIRState *ir, int idx)
 }
 
 /* Split ADD into a product and a zero-extended word, including SHR #32. */
-static void umaal_split(UmaalCtx *c, int i, int *mul, int *zext, int *other)
+static void umaal_split(RaFusionCtx *c, int i, int *mul, int *zext, int *other)
 {
   TCCIRState *ir = c->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
@@ -157,7 +132,7 @@ static void umaal_split(UmaalCtx *c, int i, int *mul, int *zext, int *other)
 }
 
 /* A single-use truncation can read the pair's low word directly if its value remains stable. */
-static IROperand umaal_through_trunc(UmaalCtx *c, IROperand op, int use, int read_at, int *assign_idx)
+static IROperand umaal_through_trunc(RaFusionCtx *c, IROperand op, int use, int read_at, int *assign_idx)
 {
   TCCIRState *ir = c->ir;
   *assign_idx = -1;
@@ -199,7 +174,7 @@ static void umaal_narrow_shift(TCCIRState *ir, int i)
   tcc_ir_vreg_live_interval(ir, irop_get_vreg(d))->is_llong = 0;
 }
 
-static int umaal_try(UmaalCtx *c, int i)
+static int umaal_try(RaFusionCtx *c, int i)
 {
   TCCIRState *ir = c->ir;
   if (!umaal_is_add64(ir, i))
@@ -274,7 +249,10 @@ static int umaal_try(UmaalCtx *c, int i)
     umaal_narrow_shift(ir, z1);
     umaal_narrow_shift(ir, z2);
     if (moved >= 0)
+    {
       ir->compact_instructions[moved] = *zq2;
+      sq->orig_index = tcc_ir_fresh_orig_index(ir); /* the moved one took its own along */
+    }
     int a1, a2;
     IROperand lo = umaal_through_trunc(c, cz, z1, slot, &a1);
     IROperand hi = umaal_through_trunc(c, dz, z2, slot, &a2);
@@ -334,9 +312,9 @@ static int umaal_imm64(TCCIRState *ir, IROperand op, uint64_t *v)
 
 /* The defining instruction of a TEMP with one def named `uses` times besides,
  * else -1. */
-static int umaal_def_with_uses(UmaalCtx *c, IROperand op, int uses)
+static int umaal_def_with_uses(RaFusionCtx *c, IROperand op, int uses)
 {
-  int p = umaal_temp_pos(op);
+  int p = ra_fusion_temp_pos(op);
   if (p < 0 || p >= c->ntemp || c->ndefs[p] != 1 || c->mentions[p] != uses + 1)
     return -1;
   return c->def_idx[p];
@@ -395,7 +373,7 @@ static IROperand umaal_add_other(TCCIRState *ir, IRQuadCompact *q, int32_t vr)
   return m1 ? s2 : s1;
 }
 
-static int umaal_try_const_carry(UmaalCtx *c, int i)
+static int umaal_try_const_carry(RaFusionCtx *c, int i)
 {
   TCCIRState *ir = c->ir;
   if (!umaal_is_add64(ir, i))
@@ -431,7 +409,7 @@ static int umaal_try_const_carry(UmaalCtx *c, int i)
   }
   if ((uint32_t)(k >> 32) == 0xFFFFFFFFu)
     return 0; /* K.hi + carry could wrap */
-  int zp = umaal_temp_pos(z);
+  int zp = ra_fusion_temp_pos(z);
   if (zp < 0 || zp >= c->ntemp || c->ndefs[zp] != 1)
     return 0;
   int dz = c->def_idx[zp];
@@ -544,65 +522,28 @@ static int umaal_try_const_carry(UmaalCtx *c, int i)
     ir->compact_instructions[dw2].op = TCCIR_OP_NOP;
 
   /* The census no longer describes these: no later match may rely on it. */
-  int touched[] = {umaal_temp_pos(t1), umaal_temp_pos(zw), umaal_temp_pos(t2), umaal_temp_pos(h), zp};
+  int touched[] = {ra_fusion_temp_pos(t1), ra_fusion_temp_pos(zw), ra_fusion_temp_pos(t2), ra_fusion_temp_pos(h), zp};
   for (unsigned n = 0; n < sizeof touched / sizeof touched[0]; n++)
     if (touched[n] >= 0 && touched[n] < c->ntemp)
       c->ndefs[touched[n]] = 2;
   return 1;
 }
 
-static void umaal_census(UmaalCtx *c)
-{
-  TCCIRState *ir = c->ir;
-  memset(c->mentions, 0, sizeof(int) * (size_t)c->ntemp);
-  memset(c->ndefs, 0, (size_t)c->ntemp);
-  for (int p = 0; p < c->ntemp; p++)
-    c->def_idx[p] = -1;
-  for (int i = 0; i < c->n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
-    int nops = umaal_nops(q);
-    for (int k = 0; k < nops; k++)
-    {
-      int32_t vr = irop_get_vreg(ir->iroperand_pool[q->operand_base + k]);
-      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP &&
-          TCCIR_DECODE_VREG_POSITION(vr) < c->ntemp)
-        c->mentions[TCCIR_DECODE_VREG_POSITION(vr)]++;
-    }
-    if (irop_config[q->op].has_dest)
-    {
-      IROperand d = tcc_ir_op_get_dest(ir, q);
-      int p = umaal_temp_pos(d);
-      if (p >= 0 && p < c->ntemp)
-      {
-        c->def_idx[p] = i;
-        if (c->ndefs[p] < 2)
-          c->ndefs[p]++;
-      }
-    }
-  }
-}
-
 int ra_fuse_umaal(TCCIRState *ir)
 {
   if (!tcc_machine_has_umaal() || ir->next_instruction_index < 3)
     return 0;
-  UmaalCtx c = {.ir = ir, .n = ir->next_instruction_index};
-  c.ntemp = ir->next_temporary_variable > 0 ? ir->next_temporary_variable : 1;
+  int n = ir->next_instruction_index;
 
   /* Cheap prefilter: a UMULL feeding anything at all. */
   int any = 0;
-  for (int i = 0; i < c.n && !any; i++)
+  for (int i = 0; i < n && !any; i++)
     any = ir->compact_instructions[i].op == TCCIR_OP_UMULL;
   if (!any)
     return 0;
 
-  c.mentions = tcc_mallocz(sizeof(int) * (size_t)c.ntemp);
-  c.def_idx = tcc_malloc(sizeof(int) * (size_t)c.ntemp);
-  c.ndefs = tcc_mallocz((size_t)c.ntemp);
-  umaal_census(&c);
+  RaFusionCtx c;
+  ra_fusion_ctx_init(&c, ir);
 
   int changes = 0;
   /* Match the outer ADD before its inner product-plus-addend. */
@@ -610,13 +551,13 @@ int ra_fuse_umaal(TCCIRState *ir)
     changes += umaal_try_const_carry(&c, i) || umaal_try(&c, i);
 
   if (changes)
-    umaal_census(&c);
+    ra_fusion_census(&c);
   for (int i = 0; i < c.n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP || tcc_ir_barrel_shift_at(ir, q))
       continue;
-    int nops = umaal_nops(q);
+    int nops = ra_fusion_nops(q);
     for (int k = irop_config[q->op].has_dest; k < nops; k++)
     {
       IROperand s = ir->iroperand_pool[q->operand_base + k];
@@ -634,8 +575,6 @@ int ra_fuse_umaal(TCCIRState *ir)
     }
   }
 
-  tcc_free(c.mentions);
-  tcc_free(c.def_idx);
-  tcc_free(c.ndefs);
+  ra_fusion_ctx_free(&c);
   return changes;
 }

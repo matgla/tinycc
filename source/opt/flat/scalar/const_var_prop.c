@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* Whole-function single-def VAR const/symref forwarding feeding the fresh-IR const_prop cascade;
@@ -688,6 +698,36 @@ neg_vreg_phase:
         nvi[i].is_constant = 0;
     }
 
+    /* An address-of use of a slot may be written through after the single
+     * store, so such a slot is not a constant: a LEA, or any local operand
+     * without lval (the address, not a value read of the slot). */
+    for (i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      if (q->op == TCCIR_OP_LEA && irop_config[q->op].has_src1)
+      {
+        int32_t vr = tcc_ir_op_src1_vreg(ir, q);
+        if (vr < -1 && vr >= -(int)NEG_VREG_MAX)
+          nvi[(int)(-vr - 1)].is_constant = 0;
+      }
+      if (irop_config[q->op].has_src1)
+      {
+        IROperand src1 = tcc_ir_op_get_src1(ir, q);
+        int32_t vr = irop_get_vreg(src1);
+        if (vr < -1 && vr >= -(int)NEG_VREG_MAX && irop_is_local(src1) && !src1.is_lval)
+          nvi[(int)(-vr - 1)].is_constant = 0;
+      }
+      if (irop_config[q->op].has_src2)
+      {
+        IROperand src2 = tcc_ir_op_get_src2(ir, q);
+        int32_t vr = irop_get_vreg(src2);
+        if (vr < -1 && vr >= -(int)NEG_VREG_MAX && irop_is_local(src2) && !src2.is_lval)
+          nvi[(int)(-vr - 1)].is_constant = 0;
+      }
+    }
+
     if (has_neg)
     {
       for (i = 0; i < n; i++)
@@ -697,8 +737,11 @@ neg_vreg_phase:
           continue;
         if (irop_config[q->op].has_src1)
         {
-          int32_t vr = tcc_ir_op_src1_vreg(ir, q);
-          if (vr < -1 && vr >= -(int)NEG_VREG_MAX)
+          IROperand src1 = tcc_ir_op_get_src1(ir, q);
+          int32_t vr = irop_get_vreg(src1);
+          /* A local without lval is an address-of (LEA), not a value load —
+           * never substitute those. */
+          if (vr < -1 && vr >= -(int)NEG_VREG_MAX && !(irop_is_local(src1) && !src1.is_lval))
           {
             int idx = (int)(-vr - 1);
             if (nvi[idx].is_constant)
@@ -723,8 +766,9 @@ neg_vreg_phase:
         }
         if (irop_config[q->op].has_src2)
         {
-          int32_t vr = tcc_ir_op_src2_vreg(ir, q);
-          if (vr < -1 && vr >= -(int)NEG_VREG_MAX)
+          IROperand src2 = tcc_ir_op_get_src2(ir, q);
+          int32_t vr = irop_get_vreg(src2);
+          if (vr < -1 && vr >= -(int)NEG_VREG_MAX && !(irop_is_local(src2) && !src2.is_lval))
           {
             int idx = (int)(-vr - 1);
             if (nvi[idx].is_constant)

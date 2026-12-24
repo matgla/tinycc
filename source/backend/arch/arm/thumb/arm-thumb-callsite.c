@@ -1,7 +1,21 @@
 /*
  * ARM Thumb Call Site Management
  *
- * This file is part of TinyCC
+ * Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 #define USING_GLOBALS
 #include "arm-thumb-defs.h"
@@ -83,16 +97,28 @@ ThumbGenCallSite *thumb_get_call_site_for_id(int call_id)
   return NULL;
 }
 
-/* True when a call targets a soft-float __aeabi_* runtime helper, which returns
- * a float in R0 (soft ABI) even under hard-float — as opposed to a user
- * function, which returns it in s0.  The __aeabi_ namespace is reserved, so the
- * name is an unambiguous signal. */
+/* True when a call targets a runtime helper with the base (soft-float) calling
+ * convention: its float arguments and results are in core registers even under
+ * hard-float, unlike a user function's.  Those are the __aeabi_* helpers (the
+ * namespace is reserved, so the name is an unambiguous signal) and the
+ * conversions to and from the 16-bit float types, which libgcc and lib/fp
+ * define the same way. */
 int thumb_callee_sym_is_aeabi(Sym *sym)
 {
+  static const char *const base_pcs[] = {"__gnu_h2f_ieee", "__gnu_f2h_ieee", "__truncdfhf2",
+                                         "__extendbfsf2",  "__truncsfbf2",   "__truncdfbf2",
+                                         "__floatdibf",    "__floatundibf"};
   if (!sym)
     return 0;
   const char *name = get_tok_str(sym->v, NULL);
-  return name && strncmp(name, "__aeabi_", 8) == 0;
+  if (!name || name[0] != '_' || name[1] != '_')
+    return 0;
+  if (strncmp(name, "__aeabi_", 8) == 0)
+    return 1;
+  for (size_t i = 0; i < sizeof base_pcs / sizeof base_pcs[0]; i++)
+    if (strcmp(name, base_pcs[i]) == 0)
+      return 1;
+  return 0;
 }
 
 /* The argument-placement flags of a call to `sym` (NULL: an indirect call).
@@ -106,6 +132,11 @@ void thumb_call_layout_abi_flags(TCCAbiCallLayout *layout, Sym *sym)
 {
   layout->hard_float = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT) && !thumb_callee_sym_is_aeabi(sym);
   layout->is_variadic = sym && sym->type.ref && sym->type.ref->f.func_type == FUNC_ELLIPSIS;
+}
+
+ST_FUNC void tcc_gen_machine_call_layout_abi_flags(TCCAbiCallLayout *layout, struct Sym *sym)
+{
+  thumb_call_layout_abi_flags(layout, sym);
 }
 
 /* Build ABI call layout from IR instructions for a given call_id.
@@ -237,13 +268,43 @@ int thumb_build_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, i
              * __attribute__((aligned)) on the struct). This determines
              * register alignment (even-register rule for 8-byte aligned). */
             int aapcs_align = irop_aapcs_alignment(src1_irop);
-            arg_descs[param_idx].alignment = (uint8_t)(aapcs_align < align ? aapcs_align : align);
+            int arg_align = aapcs_align < align ? aapcs_align : align;
+            /* The descriptor field is uint8_t and AAPCS only distinguishes
+             * "at least 8" from less (the even-register rule fires at 8, the
+             * NSAA rounding caps at 8), so clamp before the cast: a type
+             * aligned to 256 or more (e.g. _Alignas(256)) must not truncate
+             * to 0 and be placed as 4-aligned. */
+            if (arg_align > 8)
+              arg_align = 8;
+            arg_descs[param_idx].alignment = (uint8_t)arg_align;
           }
           else if (src1_irop.is_complex)
           {
-            /* Complex types are passed like composites (AAPCS):
-             * complex float = 8 bytes (2 regs), complex double = 16 bytes (4 regs). */
-            int elem_size = irop_is_64bit(src1_irop) ? 8 : 4;
+            /* Complex types are passed like composites (AAPCS): two elements
+             * of the element type.  The element size follows the operand's
+             * btype, so _Complex short is 4 bytes and _Complex char 2 (one
+             * register each), matching tcc_ir_param_abi_desc's type_size on
+             * the callee side; a fixed 4-byte element put every following
+             * argument one register off. */
+            int elem_size;
+            switch (src1_irop.btype)
+            {
+            case IROP_BTYPE_INT8:
+              elem_size = 1;
+              break;
+            case IROP_BTYPE_INT16:
+              elem_size = 2;
+              break;
+            case IROP_BTYPE_INT64:
+            case IROP_BTYPE_FLOAT64:
+              elem_size = 8;
+              break;
+            case IROP_BTYPE_INT32:
+            case IROP_BTYPE_FLOAT32:
+            default:
+              elem_size = 4;
+              break;
+            }
             int total_size = elem_size * 2;
             arg_descs[param_idx].kind = TCC_ABI_ARG_STRUCT_BYVAL;
             arg_descs[param_idx].size = (uint16_t)total_size;
@@ -328,4 +389,10 @@ cleanup_error:
     layout->locs = NULL;
   }
   return -1;
+}
+
+ST_FUNC int tcc_gen_machine_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, int argc_hint,
+                                                TCCAbiCallLayout *layout)
+{
+  return thumb_build_call_layout_from_ir(ir, call_idx, call_id, argc_hint, layout, NULL, NULL);
 }

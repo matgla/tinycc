@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -142,46 +152,20 @@ int tcc_ir_opt_const_return_uninit_elide(TCCIRState *ir)
       }
     }
 
-    /* Bail on Addr[StackLoc] (stack address escapes) and volatile sym access. */
+    if (ir_opt_instr_has_volatile_sym_or_access(ir, q))
+      return 0;
+
+    /* Bail on Addr[StackLoc] (stack address escapes) and track addr-taken VARs. */
     for (int k = 0; k <= 2; k++)
     {
       IROperand op;
-      if (k == 0)
-      {
-        if (!irop_config[q->op].has_dest)
-          continue;
-        op = tcc_ir_op_get_dest(ir, q);
-      }
-      else if (k == 1)
-      {
-        if (!irop_config[q->op].has_src1)
-          continue;
-        op = tcc_ir_op_get_src1(ir, q);
-      }
-      else
-      {
-        if (!irop_config[q->op].has_src2)
-          continue;
-        op = tcc_ir_op_get_src2(ir, q);
-      }
+      if (!ir_opt_get_operand(ir, q, k, &op))
+        continue;
       if (irop_get_tag(op) == IROP_TAG_STACKOFF && irop_is_local(op) && !op.is_lval && !op.is_param)
         return 0;
-      if (irop_is_sym(op))
-      {
-        Sym *sym = irop_get_sym_ex(ir, op);
-        if (sym && (sym->type.t & VT_VOLATILE))
-          return 0;
-      }
-      /* Only the symbol's own type is checked above; a volatile MEMBER, a
-       * `volatile T *` deref or a cast is recorded on the access instead. */
-      if (tcc_ir_instr_access_is_volatile(ir, q))
-        return 0;
-      /* Address-of a VAR-vreg local: exclude from the uninit-VAR check (pointer alias may write it). */
-      {
-        int32_t vr = irop_get_vreg(op);
-        if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR && irop_is_local(op) && !op.is_lval)
-          crue_mark_var(var_addr_taken, vr, CRUE_MAX_VAR_POS);
-      }
+      int32_t vr = irop_get_vreg(op);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR && irop_is_local(op) && !op.is_lval)
+        crue_mark_var(var_addr_taken, vr, CRUE_MAX_VAR_POS);
     }
 
     /* LEA with a STACKOFF source materialises a stack address — same risk as Addr[StackLoc]. */
@@ -226,8 +210,8 @@ int tcc_ir_opt_const_return_uninit_elide(TCCIRState *ir)
         continue;
       if (sop.is_param)
         continue;
-      /* Spilled vregs (vreg >= 0) carry a defined value not visible as an IR STORE; only raw frontend STACKOFFs (vreg == -1) can be uninit. */
-      if (irop_has_vreg(sop) && irop_get_vreg(sop) >= 0)
+      /* Only vreg == -1 is a raw stack read; negative-vreg slots are temporaries too. */
+      if (irop_get_vreg(sop) != -1)
         continue;
       int off = (int)irop_get_stack_offset(sop);
       if (!crue_offset_present(store_offsets, n_store_offsets, off))

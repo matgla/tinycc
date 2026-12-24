@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -154,6 +155,8 @@ ST_FUNC int gen_vfp_ret_transfer(const SValue *ptr, int words, int load)
  * stream to ir_idx_before_args if no params were emitted yet. */
 void nop_or_rollback_call_params(int call_id, int ir_idx_before_first_param, int ir_idx_before_args)
 {
+  if (!tcc_state->ir)
+    return;
   if (ir_idx_before_first_param >= 0)
   {
     int current_end = tcc_state->ir->next_instruction_index;
@@ -172,6 +175,20 @@ void nop_or_rollback_call_params(int call_id, int ir_idx_before_first_param, int
   {
     tcc_state->ir->next_instruction_index = ir_idx_before_args;
   }
+}
+
+/* A call folded or evaluated at compile time keeps the code that computed its
+ * arguments -- `(n++, 4.0)` leaves a constant behind -- and loses its PARAMs,
+ * the sret pointer emitted ahead of them included. */
+static __attribute__((noinline)) void funcall_drop_folded_call(int call_id, int ir_idx_before_first_param,
+                                                              int ir_idx_before_args, int sret_param_idx)
+{
+  if (!tcc_state->ir)
+    return;
+  if (sret_param_idx >= 0 && sret_param_idx < tcc_state->ir->next_instruction_index &&
+      tcc_state->ir->compact_instructions[sret_param_idx].op == TCCIR_OP_FUNCPARAMVAL)
+    tcc_state->ir->compact_instructions[sret_param_idx].op = TCCIR_OP_NOP;
+  nop_or_rollback_call_params(call_id, ir_idx_before_first_param, ir_idx_before_args);
 }
 
 /* ---- __multi3: the 128-bit multiply, expanded at the call -------------------
@@ -234,11 +251,14 @@ static void m3_push_result(const SValue *ret, int nrvo_vreg, int nrvo_ptr_vreg)
     vtop->vr = nrvo_vreg;
   else if (nrvo_ptr_vreg != -1)
     vtop->vr = nrvo_ptr_vreg;
+  if (nrvo_vreg != -1 || nrvo_ptr_vreg != -1)
+    vtop->underaligned = 1;
 }
 
 /* Turns the struct lvalue on top of the stack into its u64 half at `ofs`. */
 static void m3_half_of_top(int ofs)
 {
+  const int under = vtop->underaligned;
   gaddrof();
   vtop->type = char_pointer_type;
   if (ofs)
@@ -249,6 +269,7 @@ static void m3_half_of_top(int ofs)
   vtop->type.t = VT_LLONG | VT_UNSIGNED;
   vtop->type.ref = NULL;
   vtop->r |= VT_LVAL;
+  vtop->underaligned = under;
 }
 
 static int m3_is_ti(const CType *t)
@@ -260,7 +281,7 @@ static int m3_is_ti(const CType *t)
 /* An anonymous local of type `t`, declared as a C local would be (SSA promotes it). */
 static int m3_local(SValue *sv, int t)
 {
-  const int size = (t & VT_BTYPE) == VT_LLONG ? 8 : 4;
+  const int size = ((t & VT_BTYPE) == VT_LLONG || (PTR_SIZE == 8 && (t & VT_BTYPE) == VT_PTR)) ? 8 : 4;
   int vr = tcc_ir_get_vreg_var(tcc_state->ir);
   if (vr < 0)
     return 0;
@@ -390,6 +411,193 @@ int __attribute__((noinline)) try_inline_multi3(const char *func_name, Sym *call
   return 1;
 }
 
+/* yasc: a view result whose sources are parameters only (borrows(s), or the
+   elision) is as writable as the arguments passed for them, level by level
+   -- C23's strchr: `strchr(buf, c)` of a char buf is a char *, of a const
+   one a const char *.  The parameters it borrows (a mask), 0 when the
+   declared result stands (static memory among its sources, not a view). */
+static uint32_t yasc_result_arg_mask(CType *rt)
+{
+  int q = type_yasc(rt), code;
+  if ((rt->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !rt->ref || !(q & YASC_VIEW) || (q & (YASC_OWNED | YASC_UNCHECKED)))
+    return 0;
+  code = rt->ref->vreg;
+  if (code & YASC_BORROWS_STATIC)
+    return 0;
+  return (uint32_t)(code & YASC_BORROWS_ARGS);
+}
+
+/* level T of the result and the same level of each source argument
+   (SRC[i], NULL: the argument's chain ended there): const if any says so */
+static void yasc_result_level(CType *t, CType **src, int nsrc)
+{
+  CType *next[YASC_BORROWS_MAX_PARAMS];
+  int cst = 0;
+  for (int i = 0; i < nsrc; i++)
+  {
+    next[i] = NULL;
+    if (!src[i])
+    {
+      cst = 1;
+      continue;
+    }
+    cst |= (src[i]->t & VT_CONSTANT) != 0;
+    if (((src[i]->t & VT_BTYPE) == VT_PTR) && src[i]->ref)
+      next[i] = &src[i]->ref->type;
+  }
+  if ((t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && t->ref && (t->ref->type.t & VT_BTYPE) != VT_FUNC)
+  {
+    CType target = t->ref->type;
+    yasc_result_level(&target, next, nsrc);
+    if (target.t != t->ref->type.t || target.ref != t->ref->type.ref)
+      t->ref = sym_pointer_node_b(&target, t->ref->yasc | ((t->ref->ymod & YASC_PMOD_RESTRICT) ? YASC_RESTRICT : 0),
+                                  t->ref->vreg);
+  }
+  if (cst)
+    t->t |= VT_CONSTANT;
+  else
+    t->t &= ~VT_CONSTANT;
+}
+
+/* the call's result type RT from the arguments ARGS[k] of the parameters in
+   MASK (SEEN: those the call passed; one missing, or not a pointer: the
+   declared result stands) */
+static void yasc_call_result_access(CType *rt, const CType *args, uint32_t mask, uint32_t seen)
+{
+  CType *src[YASC_BORROWS_MAX_PARAMS];
+  int n = 0;
+  if ((seen & mask) != mask)
+    return;
+  for (int k = 0; k < YASC_BORROWS_MAX_PARAMS; k++)
+    if ((mask >> k) & 1)
+    {
+      /* a pointer or an array: its level 1; anything else (a slice, a
+         nullptr constant's int) leaves the declared result */
+      if (!(args[k].t & VT_ARRAY) && (args[k].t & VT_BTYPE) != VT_PTR)
+        return;
+      if (!args[k].ref || type_is_slice((CType *)&args[k]))
+        return;
+      src[n++] = &args[k].ref->type;
+    }
+  if (!n)
+    return;
+  CType target = rt->ref->type;
+  yasc_result_level(&target, src, n);
+  if (target.t != rt->ref->type.t || target.ref != rt->ref->type.ref)
+    rt->ref = sym_pointer_node_b(&target, rt->ref->yasc | ((rt->ref->ymod & YASC_PMOD_RESTRICT) ? YASC_RESTRICT : 0),
+                                 rt->ref->vreg);
+}
+
+/* yasc: a parameter that chooses the result (YASC_PARAM_SEL, `getcwd(char
+   buf[?n], ...)` with `buf ? borrows(buf) : owned(free)`).  The call keeps
+   its argument's type in ra_args[k] and what that argument is in
+   ra_args[YASC_BORROWS_MAX_PARAMS] (.t: YASC_SEL_*, .ref: its variable). */
+#define YASC_RA_SEL 0x80000000u
+#define YASC_SEL_NULL 1     /* nullptr written: the declared (owned) result */
+#define YASC_SEL_PROVEN 2   /* never null by its type: an array, &x, a pointer without '?' */
+#define YASC_SEL_FLOW 3     /* a '?' pointer: -Wlifetime proves it tested (selnn) */
+#define YASC_SEL_UNPROVEN 4 /* nothing says it: regular C, a value that is no yasc pointer */
+#define YASC_SEL_FWD 5      /* the calling function's own choosing parameter: handed on, returned as it is */
+
+/* VAR is the parameter that chooses the result of the function being compiled */
+static int yasc_sel_own_param(Sym *var)
+{
+  Sym *f = tcc_state->cur_func_sym;
+  if (!var || !(var->yasc & YASC_BODY_PARAM) || tcc_state->in_inline_expansion || !f || !f->type.ref)
+    return 0;
+  for (Sym *pa = sym_first(f->type.ref); pa; pa = pa->next)
+    if (pa->yasc & YASC_PARAM_SEL)
+      return (pa->v & ~SYM_FIELD) == var->v;
+  return 0;
+}
+
+static uint32_t yasc_sel_mask(Sym *f)
+{
+  int k = 0;
+  for (Sym *pa = sym_first(f); pa && k < YASC_BORROWS_MAX_PARAMS; pa = pa->next, k++)
+    if (pa->yasc & YASC_PARAM_SEL)
+      return YASC_RA_SEL | (1u << k);
+  return 0;
+}
+
+/* the argument at vtop, for the parameter that chooses the result */
+static void yasc_sel_arg(CType *slot)
+{
+  int q, cls;
+  Sym *var = NULL;
+  if (is_null_pointer(vtop))
+    cls = YASC_SEL_NULL;
+  else if (vtop->type.t & VT_ARRAY)
+    cls = YASC_SEL_PROVEN;
+  else if ((vtop->type.t & VT_BTYPE) != VT_PTR)
+    cls = YASC_SEL_UNPROVEN;
+  else if (!(vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LOCAL || (vtop->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM)))
+    cls = YASC_SEL_PROVEN; /* &x, a global array's address */
+  else
+  {
+    q = type_yasc(&vtop->type);
+    if (vtop->r & VT_LVAL)
+      var = yasc_vtop_var();
+    if ((q & YASC_UNCHECKED) || !(q & (YASC_OWNED | YASC_VIEW)))
+      cls = YASC_SEL_UNPROVEN;
+    else if ((q & YASC_MAYBE) && yasc_sel_own_param(var))
+      cls = YASC_SEL_FWD;
+    else
+      cls = (q & YASC_MAYBE) ? YASC_SEL_FLOW : YASC_SEL_PROVEN;
+  }
+  slot->t = cls;
+  slot->ref = var;
+}
+
+/* the call's result RT: the declared one for nullptr, a borrow of argument k
+   for anything else (as writable as it, yasc_call_result_access); -Wlifetime
+   follows that borrow and proves a '?' argument tested */
+static void yasc_call_select(CType *rt, const CType *args, uint32_t mask, uint32_t seen, int call_id, Sym *callee)
+{
+  int k = 0, cls = args[YASC_BORROWS_MAX_PARAMS].t;
+  while (k < YASC_BORROWS_MAX_PARAMS && !((mask >> k) & 1))
+    k++;
+  if (k >= YASC_BORROWS_MAX_PARAMS || !((seen >> k) & 1) || cls == YASC_SEL_NULL || !rt->ref)
+    return;
+  if (cls == YASC_SEL_FWD)
+  {
+    /* the same choice as the caller's: the same answer for a null one */
+    if ((type_yasc(rt) & YASC_OWNED) != (type_yasc(&func_vt) & YASC_OWNED) ||
+        ((type_yasc(rt) & YASC_OWNED) && type_dealloc(rt) && type_dealloc(&func_vt) &&
+         type_dealloc(rt) != type_dealloc(&func_vt)))
+      tcc_yasc_rule("'%s' hands on '%s', which chooses its own result, but '%s' answers a null one with another "
+                    "result: test '%s' first",
+                    funcname, get_tok_str(args[YASC_BORROWS_MAX_PARAMS].ref->v, NULL),
+                    callee ? get_tok_str(callee->v, NULL) : "the function",
+                    get_tok_str(args[YASC_BORROWS_MAX_PARAMS].ref->v, NULL));
+    else if (tcc_state->ir && tcc_state->ir->lt_on && call_id >= 0)
+      tcc_ir_lt_call_select(tcc_state->ir, call_id, k, 2);
+    return;
+  }
+  if (cls == YASC_SEL_UNPROVEN)
+  {
+    Sym *v = args[YASC_BORROWS_MAX_PARAMS].ref;
+    const char *fn = callee ? get_tok_str(callee->v, NULL) : "the function";
+    if (v)
+      tcc_yasc_rule("cannot prove argument %d of '%s' ('%s') is not null: '%s' allocates its result for a null one and "
+                    "borrows any other; pass a buffer the compiler proves non-null (an array, a tested yasc pointer), "
+                    "or write nullptr for argument %d to get an owned result to free",
+                    k + 1, fn, get_tok_str(v->v, NULL), fn, k + 1);
+    else
+      tcc_yasc_rule("cannot prove argument %d of '%s' is not null: '%s' allocates its result for a null one and borrows "
+                    "any other; pass a buffer the compiler proves non-null (an array, a tested yasc pointer), or write "
+                    "nullptr for argument %d to get an owned result to free",
+                    k + 1, fn, fn, k + 1);
+  }
+  rt->ref = sym_pointer_node_b(&rt->ref->type,
+                               (rt->ref->yasc & ~(YASC_OWNED | YASC_FRESH | YASC_DROP | YASC_TAKEN)) | YASC_VIEW |
+                                   ((rt->ref->ymod & YASC_PMOD_RESTRICT) ? YASC_RESTRICT : 0),
+                               1 << k);
+  yasc_call_result_access(rt, args, 1u << k, seen);
+  if (tcc_state->ir && tcc_state->ir->lt_on && call_id >= 0)
+    tcc_ir_lt_call_select(tcc_state->ir, call_id, k, cls == YASC_SEL_FLOW);
+}
+
 /* Redirect a call to a __tcc_* helper: NOP old params, emit new call via
  * gen_ir_call_args.  RESULT_TYPE is the declared one, yasc qualifiers and all,
  * and -Wlifetime reads the helper call as the declared function's. */
@@ -413,26 +621,29 @@ int redirect_call_to_tcc_helper(SValue *saved_args, int nargs, const char *helpe
  * This saves ~3000+ bytes per unary() stack frame. */
 /* Whether SYM's body is already being expanded further out: expanding it
  * again is recursion, which token replay would unroll without end. */
-/* SET_CHAIN for the call being emitted: R10 = the chain at `level`
- * (nested_chain_level); level < 0: no chain to set. */
-static void emit_set_chain(int level)
-{
-  if (level < 0 || !tcc_state->ir)
-    return;
-  SValue src;
-  svalue_init(&src);
-  src.type.t = VT_INT;
-  src.r = VT_CONST;
-  src.c.i = level;
-  src.vr = -1;
-  tcc_ir_put(tcc_state->ir, TCCIR_OP_SET_CHAIN, &src, NULL, NULL);
-}
-
 static int inline_expansion_in_progress(Sym *sym)
 {
   int depth = tcc_state->inline_expansion_depth < INLINE_NEST_MAX ? tcc_state->inline_expansion_depth : INLINE_NEST_MAX;
   for (int i = 0; i < depth; i++)
     if (tcc_state->inline_expansion_syms[i] == sym)
+      return 1;
+  return 0;
+}
+
+/* Whether a function type has a _Complex or vector return or parameter: the
+ * always_inline token replay binds those through the scalar store path, which
+ * writes only the real part / first element -- the parameter's remaining slots
+ * are never written and the body reads frame garbage there.  The auto-inliner
+ * and the called-once route refuse such signatures (auto_inline_sig_ok,
+ * called_once_body_ok); the attribute-driven force path refused nothing, so an
+ * always_inline callee taking _Complex lost its imaginary part (the report
+ * always-inline-complex-param-loses-imaginary-part). */
+static int inline_sig_has_unbindable_type(Sym *ref)
+{
+  if (ref->type.t & (VT_COMPLEX | VT_VECTOR))
+    return 1;
+  for (Sym *p = sym_first(ref); p; p = p->next)
+    if (p->type.t & (VT_COMPLEX | VT_VECTOR))
       return 1;
   return 0;
 }
@@ -555,7 +766,10 @@ static void fe_memaccess_arg(FeMemAccess *m, int i, int started_sizeof, int seq0
     return;
   if (i == m->fn->n)
   {
-    m->have_size = started_sizeof && fe_sizeof_seq == seq0 + 1 && (tok == ',' || tok == ')');
+    /* the argument is the sizeof alone: its tokens are the operator and its operand (`sizeof p + 1` and
+       `sizeof p * n` start with one, and are not the size of p) */
+    m->have_size = started_sizeof && fe_sizeof_seq == seq0 + 1 && (tok == ',' || tok == ')') &&
+                   (!fe_tokfp_on || span->n == fe_sizeof_span.n + 1);
     m->size_sym = fe_sizeof_sym;
     m->size_type = fe_sizeof_type;
     m->size_span = fe_sizeof_span;
@@ -1187,7 +1401,9 @@ static __attribute__((noinline)) void funcall_va_pack_clone(Sym **pcall_func_sym
       sp[0] = (int)spliced.size / 2;
       if (spliced.size)
         memcpy(sp + 1, spliced.data, sizeof(int) * spliced.size);
-      /* the clone replays the original's body: same #pragma pack state */
+      /* the clone replays the original's body: same #pragma pack state,
+       * and the same option state at its definition */
+      clone_fn->opts = orig_fn->opts;
       if (orig_fn->pack)
       {
         size_t pack_size = sizeof(int) * (orig_fn->pack[0] + 2);
@@ -1314,6 +1530,192 @@ void call_arg_checks_unwind(void *mark)
   }
 }
 
+/* Out-of-line so `unary_funcall_body()` stays under the inline-recursion frame budget. */
+static __attribute__((noinline)) void funcall_materialize_const_cplx_arg(void)
+{
+  int cbt = vtop->type.t & VT_BTYPE;
+  int elem_size = CPLX_FP_ELEM_SIZE(cbt);
+  int complex_size = elem_size * 2;
+  CType elem_type;
+  elem_type.t = elem_size == 16 ? VT_LDOUBLE : VT_DOUBLE;
+  elem_type.ref = NULL;
+
+  long double src_real, src_imag;
+  cplx_const_get(&vtop->c, cbt, &src_real, &src_imag);
+  CType orig_type = vtop->type;
+  vpop();
+
+  int mat_vr;
+  int mat_loc = get_temp_local_var(complex_size, elem_size == 16 ? 16 : 8, &mat_vr);
+
+  /* Store real part */
+  {
+    SValue dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.type = elem_type;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = mat_vr;
+    dst.c.i = mat_loc;
+    vpushv(&dst);
+    CValue cv;
+    memset(&cv, 0, sizeof(cv));
+    if (elem_size == 16)
+      cv.ld = src_real;
+    else
+      cv.d = (double)src_real;
+    vsetc(&elem_type, VT_CONST, &cv);
+    vstore();
+    vpop();
+  }
+  /* Store imag part */
+  {
+    SValue dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.type = elem_type;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = mat_vr;
+    dst.c.i = mat_loc + elem_size;
+    vpushv(&dst);
+    CValue cv;
+    memset(&cv, 0, sizeof(cv));
+    if (elem_size == 16)
+      cv.ld = src_imag;
+    else
+      cv.d = (double)src_imag;
+    vsetc(&elem_type, VT_CONST, &cv);
+    vstore();
+    vpop();
+  }
+
+  /* Push materialized local as the complex value */
+  SValue mat_sv;
+  memset(&mat_sv, 0, sizeof(mat_sv));
+  mat_sv.type = orig_type;
+  mat_sv.r = VT_LOCAL | VT_LVAL;
+  mat_sv.vr = mat_vr;
+  mat_sv.c.i = mat_loc;
+  vpushv(&mat_sv);
+}
+
+/* Out-of-line sprintf/fputs lowerings so `unary_funcall_body()` keeps its
+ * stack frame well under the inline/inline_decl recursion budgets. */
+static __attribute__((noinline)) void funcall_nop_or_rollback_params(
+    int call_id, int ir_idx_before_first_param, int ir_idx_before_args)
+{
+  if (ir_idx_before_first_param >= 0)
+  {
+    int current_end = tcc_state->ir->next_instruction_index;
+    for (int i = ir_idx_before_first_param; i < current_end; i++)
+    {
+      if (tcc_state->ir->compact_instructions[i].op == TCCIR_OP_FUNCPARAMVAL)
+      {
+        IROperand src2 = tcc_ir_get_src2(tcc_state->ir, i);
+        int encoded_call_id = TCCIR_DECODE_CALL_ID((uint32_t)irop_get_imm64_ex(tcc_state->ir, src2));
+        if (encoded_call_id == call_id)
+          tcc_state->ir->compact_instructions[i].op = TCCIR_OP_NOP;
+      }
+    }
+  }
+  else
+  {
+    tcc_state->ir->next_instruction_index = ir_idx_before_args;
+  }
+}
+
+static __attribute__((noinline)) int funcall_sprintf_family(
+    SValue *saved_args, int nb_real_args, int call_id,
+    int ir_idx_before_first_param, int ir_idx_before_args)
+{
+  int fmt_len = 0;
+  const char *fmt = try_get_constant_string(&saved_args[1], &fmt_len);
+  SValue *copy_src_sv = NULL;
+
+  if (fmt)
+  {
+    if (strchr(fmt, '%') == NULL)
+      copy_src_sv = &saved_args[1];
+    else if (nb_real_args == 3 && strcmp(fmt, "%s") == 0)
+      copy_src_sv = &saved_args[2];
+  }
+  if (!copy_src_sv)
+    return 0;
+
+  funcall_nop_or_rollback_params(call_id, ir_idx_before_first_param, ir_idx_before_args);
+
+  SValue sc_args[2];
+  sc_args[0] = saved_args[0];
+  sc_args[1] = *copy_src_sv;
+  CType rt = {VT_INT, NULL};
+  gen_ir_call_args(sc_args, 2, tok_alloc_const("__tcc_strcpy_count"), &rt);
+  vtop[-1] = vtop[0];
+  --vtop;
+  return 1;
+}
+
+static __attribute__((noinline)) int funcall_fputs_family(
+    SValue *saved_args, int call_id,
+    int ir_idx_before_first_param, int ir_idx_before_args)
+{
+  funcall_nop_or_rollback_params(call_id, ir_idx_before_first_param, ir_idx_before_args);
+
+  SValue param_num;
+  SValue strlen_dest;
+  const int strlen_call_id = tcc_state->ir->next_call_id++;
+  const int fwrite_call_id = tcc_state->ir->next_call_id++;
+
+  svalue_init(&param_num);
+  param_num.vr = -1;
+  param_num.r = VT_CONST;
+
+  param_num.c.i = TCCIR_ENCODE_PARAM(strlen_call_id, 0);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &saved_args[0], &param_num, NULL);
+
+  vpush_typed_helper_func(tok_alloc_const("strlen"), &func_old_size_t_type);
+
+  svalue_init(&strlen_dest);
+  strlen_dest.type.t = VT_SIZE_T;
+  strlen_dest.type.ref = NULL;
+  strlen_dest.r = 0;
+  strlen_dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  {
+    SValue call_id_sv = tcc_ir_svalue_call_id_argc(strlen_call_id, 1);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &vtop[0], &call_id_sv, &strlen_dest);
+  }
+  --vtop;
+
+  param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 0);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &saved_args[0], &param_num, NULL);
+
+  {
+    SValue one_sv;
+    svalue_init(&one_sv);
+    one_sv.r = VT_CONST;
+    one_sv.c.i = 1;
+    one_sv.type.t = VT_INT;
+    one_sv.type.ref = NULL;
+    one_sv.vr = -1;
+    param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 1);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &one_sv, &param_num, NULL);
+  }
+
+  param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 2);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &strlen_dest, &param_num, NULL);
+
+  param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 3);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &saved_args[1], &param_num, NULL);
+
+  vpush_helper_func(tok_alloc_const("fwrite"));
+  {
+    SValue call_id_sv = tcc_ir_svalue_call_id_argc(fwrite_call_id, 4);
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, NULL);
+  }
+  --vtop;
+  vpushi(0);
+  vtop[-1] = vtop[0];
+  --vtop;
+  return 1;
+}
+
 static void unary_funcall_body(void)
 {
   int n, t, r, size, align;
@@ -1329,7 +1731,6 @@ static void unary_funcall_body(void)
   FortifyCall *fc = fortify_cur_call;
   fortify_cur_call = NULL;
 
-  SValue ret;
   Sym *sa;
   int nb_args, ret_nregs, ret_align, regsize, variadic;
   TokenString *p, *p2;
@@ -1378,37 +1779,27 @@ static void unary_funcall_body(void)
               (call_func_sym->type.t & VT_BTYPE) == VT_FUNC && call_func_sym->type.ref == s
           ? call_func_sym
           : NULL;
+  /* yasc default arguments: a direct call only (decl/default_arg.c) */
+  Sym *dflt_fn = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM) && vtop->c.i == 0 &&
+                         call_func_sym && (call_func_sym->type.t & VT_BTYPE) == VT_FUNC
+                     ? call_func_sym
+                     : NULL;
+  const int call_line = file->line_num; /* &@src() in a default: this call */
   next();
 
   /* A call of a nested function passes its static chain, the frame of the
    * function that defines the callee (nested_chain_level).  SET_CHAIN is
    * emitted right before the FUNCCALL and takes effect at the branch, so the
    * argument code still sees our own chain.  Level 1 (a sibling, our own
-   * incoming chain) is already in R10. */
-  int set_chain_level = -1;
-  /* The nested function this call targets, if any.  Its nb_real_calls counts
+   * incoming chain) is already in R10.
+   * The nested function this call targets, if any.  Its nb_real_calls counts
    * the call sites that actually emitted a call: incremented here, decremented
    * again below wherever the body is inlined instead.  gen_function needs the
    * exact count — "the callee is marked auto_inline" is not the same thing as
    * "every call site inlined it", and clearing a capture's addrtaken on that
    * guess leaves the surviving call reading chain offset 0. */
   NestedFunc *call_nf = NULL;
-  if (tcc_state->ir && call_func_sym && call_func_sym->a.nested_func)
-  {
-    for (int ni = 0; ni < tcc_state->nb_nested_funcs; ni++)
-    {
-      if (tcc_state->nested_funcs[ni]->sym == call_func_sym)
-      {
-        call_nf = tcc_state->nested_funcs[ni];
-        break;
-      }
-    }
-    if (call_nf)
-      call_nf->nb_real_calls++;
-    set_chain_level = nested_chain_level(call_nf);
-    if (set_chain_level == 1)
-      set_chain_level = -1;
-  }
+  const int set_chain_level = nested_call_begin(call_func_sym, &call_nf);
 
   /* Each IR-level call gets a unique call_id so FUNCPARAM* can be bound
    * without fragile nested-depth scanning.
@@ -1435,6 +1826,10 @@ static void unary_funcall_body(void)
     if (tcc_state->ir->taint_on)
       tcc_ir_taint_note_call(tcc_state->ir, call_id, call_func_sym && call_func_sym->type.ref == s ? call_func_sym : NULL,
                              s);
+    /* -Wyasc-c-api: what a yasc function hands back read-only, who may write */
+    if (tcc_state->ir->capi_on)
+      tcc_ir_capi_note_call(tcc_state->ir, call_id, call_func_sym && call_func_sym->type.ref == s ? call_func_sym->v : 0,
+                            s);
     /* -fcallgraph-info: the type an indirect call is resolved by */
     if (tcc_state->callgraph_info)
       tcc_stack_usage_note_call(tcc_state, call_id, s);
@@ -1454,12 +1849,15 @@ static void unary_funcall_body(void)
   /* Hard-float result in s0..s(n-1) (gfunc_sret_vfp_words): the buffer gets
    * no hidden argument; the registers are stored into it after the call. */
   int vfp_ret_words = 0;
-  SValue vfp_ret_ptr;
+  /* Heap-allocated scratch to keep unary_funcall_body()'s frame within budget. */
+  FuncallScratch *saved_scratch = tcc_mallocz(sizeof(*saved_scratch));
+  saved_scratch->next = funcall_scratch_stack;
+  funcall_scratch_stack = saved_scratch;
   /* compute first implicit argument if a composite type is returned */
   if ((s->type.t & VT_BTYPE) == VT_STRUCT || (s->type.t & VT_COMPLEX))
   {
     variadic = (s->f.func_type == FUNC_ELLIPSIS);
-    ret_nregs = gfunc_sret_fn(regpair_callee, &s->type, variadic, &ret.type, &ret_align, &regsize);
+    ret_nregs = gfunc_sret_fn(regpair_callee, &s->type, variadic, &saved_scratch->ret.type, &ret_align, &regsize);
     if (!gfunc_regpair_ret(regpair_callee))
       regpair_callee = NULL;
     if (ret_nregs == 0)
@@ -1518,6 +1916,9 @@ static void unary_funcall_body(void)
           nrvo_vreg = tcc_state->nrvo_target_vreg;
         }
         nrvo_claimed = 1;
+        /* the result is the variable being initialized, written by the
+           callee: the initializer (this call, nothing else) reads nothing */
+        init_self_on = 0;
       }
       else
       {
@@ -1529,7 +1930,7 @@ static void unary_funcall_body(void)
         tcc_ir_frame_note_type(loc, &s->type);
         sret_loc = loc;
       }
-      ret.type = s->type;
+      saved_scratch->ret.type = s->type;
       if (nrvo_ptr_claimed)
       {
         /* Push the destination address (held in nrvo_ptr_vreg) as the sret
@@ -1541,12 +1942,12 @@ static void unary_funcall_body(void)
         ptr.r = 0; /* value in vreg */
         ptr.vr = nrvo_ptr_vreg;
         vpushv(&ptr);
-        ret.r = VT_LVAL; /* register-deref lvalue (valmask 0) */
+        saved_scratch->ret.r = VT_LVAL; /* register-deref lvalue (valmask 0) */
         nrvo_call_ptr_vreg = nrvo_ptr_vreg;
       }
       else
       {
-        ret.r = VT_LOCAL | VT_LVAL;
+        saved_scratch->ret.r = VT_LOCAL | VT_LVAL;
         /* pass it as 'int' to avoid structure arg passing
            problems */
         vseti(VT_LOCAL, sret_loc);
@@ -1562,7 +1963,7 @@ static void unary_funcall_body(void)
       if (tcc_state->do_bounds_check && !nrvo_claimed)
         --loc;
 #endif
-      ret.c = vtop->c;
+      saved_scratch->ret.c = vtop->c;
       if (ret_nregs < 0)
       {
         vtop--;
@@ -1570,7 +1971,7 @@ static void unary_funcall_body(void)
       }
       else if (vfp_ret_words)
       {
-        vfp_ret_ptr = *vtop;
+        saved_scratch->vfp_ret_ptr = *vtop;
         pin_call_arg_temp_slot(vtop);
         vtop--;
       }
@@ -1608,15 +2009,23 @@ static void unary_funcall_body(void)
   else
   {
     ret_nregs = 1;
-    ret.type = s->type;
+    saved_scratch->ret.type = s->type;
+#ifdef TCC_TARGET_X86_64
+    if (type_is_half(&s->type))
+      saved_scratch->ret.type = (CType){VT_FLOAT, NULL}; /* its bits, in xmm0 */
+#endif
   }
 
   if (ret_nregs > 0)
   {
     /* return in register */
-    ret.c.i = 0;
-    PUT_R_RET(&ret, ret.type.t);
+    saved_scratch->ret.c.i = 0;
+    PUT_R_RET(&saved_scratch->ret, saved_scratch->ret.type.t);
   }
+  /* yasc: a view result borrowing parameters only is as writable as the
+     arguments passed for them (yasc_call_result_access) */
+  uint32_t ra_mask = yasc_result_arg_mask(&s->type) | (tcc_state->yasc && !pp_in_c() ? yasc_sel_mask(s) : 0), ra_seen = 0;
+  CType *ra_args = ra_mask ? tcc_mallocz((YASC_BORROWS_MAX_PARAMS + 1) * sizeof(CType)) : NULL;
 
   /* Storage for arguments in case we need to constant-fold.
    * Heap-allocated to reduce unary()'s stack frame.
@@ -1628,12 +2037,9 @@ static void unary_funcall_body(void)
     if (pc > saved_args_cap)
       saved_args_cap = pc;
   }
-  FuncallScratch *saved_scratch = tcc_mallocz(sizeof(*saved_scratch));
   saved_scratch->saved_args = tcc_mallocz(saved_args_cap * sizeof(SValue));
   saved_scratch->saved_args_cid = tcc_mallocz(saved_args_cap * sizeof(unsigned char *));
   saved_scratch->saved_args_cid_size = tcc_mallocz(saved_args_cap * sizeof(int));
-  saved_scratch->next = funcall_scratch_stack;
-  funcall_scratch_stack = saved_scratch;
   SValue *saved_args = saved_scratch->saved_args;
   unsigned char **saved_args_cid = saved_scratch->saved_args_cid;
   int *saved_args_cid_size = saved_scratch->saved_args_cid_size;
@@ -1642,6 +2048,7 @@ static void unary_funcall_body(void)
   int can_inline_builtin = 0;
   int can_inline_eval = 0;
   int can_optimize_string_builtin = 0;
+  int strbi_id = STRBI_UNKNOWN;
   int can_optimize_fputs_family = 0;
   /* Folding/rewriting a call by its NAME is only valid when the callee is the
    * library function: not a static function of this TU that reuses the name,
@@ -1651,16 +2058,36 @@ static void unary_funcall_body(void)
   /* The callee's name, as far as any library name it is screened against
    * reaches (the longest is 26 bytes): a longer one is cut, which keeps every
    * comparison's answer, and a spilled name is not read back for good. */
-  char func_name_buf[48];
   int inl_first_obj = 0; /* frame objects of an inline expansion start here (tcc_ir_frame_scope_end) */
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+  int inl_first_var = 0, inl_first_insn = 0; /* ... and its variables (tcc_ir_exec_var_scope) */
+#endif
+
+  /* The callee's name token for the by-name screens.  A declaration imported
+   * from a yasc module is spelled M.name inside the compiler, but its C symbol
+   * -- the library function a by-name rewrite stands for -- is `name`:
+   * `import string: strlen;` calls strlen as much as `#include` of a C
+   * header does. */
+  int call_name_tok = 0;
+  /* a direct call of a function: a pointer variable or parameter that happens to be called `sqrt` is no library call */
+  if (call_func_sym && call_func_sym->v >= TOK_IDENT && (call_func_sym->type.t & VT_BTYPE) == VT_FUNC)
+  {
+    call_name_tok = yasc_ns_plain_tok(call_func_sym->v);
+    if (!call_name_tok)
+      call_name_tok = call_func_sym->v;
+  }
 
   /* Check if we have a named function that might be foldable */
-  if (call_func_sym && call_func_sym->v >= TOK_IDENT)
+  if (call_name_tok)
   {
-    pstrcpy(func_name_buf, sizeof func_name_buf, tok_name_tmp(call_func_sym->v));
-    func_name = func_name_buf;
+    /* in the heap scratch, not this frame: the frame recurses with inline
+       expansions (tests/selfhost/test_parser_stack_frames.py) */
+    pstrcpy(saved_scratch->func_name_buf, sizeof saved_scratch->func_name_buf, tok_name_tmp(call_name_tok));
+    func_name = saved_scratch->func_name_buf;
+    /* an asm label naming another symbol: the call goes there */
     if (func_name && strncmp(func_name, "__builtin_", 10) != 0 &&
-        ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL)))
+        ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) ||
+         (call_func_sym->asm_label && strcmp(get_tok_str(call_func_sym->asm_label, NULL), func_name) != 0)))
       libcall_by_name_ok = 0;
 
     /* Calling alloca() (library version) modifies SP; the caller
@@ -1683,7 +2110,8 @@ static void unary_funcall_body(void)
           !strcmp(func_name, "__multi3"); /* try_inline_multi3 */
     }
 
-    can_optimize_string_builtin = resolve_str_builtin_id(call_func_sym->v, func_name) != STRBI_UNKNOWN;
+    strbi_id = resolve_str_builtin_id(call_name_tok, func_name);
+    can_optimize_string_builtin = strbi_id != STRBI_UNKNOWN;
 
     /* The fputs lowering below needs the arguments saved.  can_try_fold's
      * first-letter screen passes fputs and fputs_unlocked but not
@@ -1718,6 +2146,9 @@ static void unary_funcall_body(void)
    * test and are emitted as ordinary calls.  That refusal happens at the gate
    * below, before any of the callee's IR is emitted -- the partial-expansion
    * leftover the old unconditional refusal was written against. */
+  /* counted for the tail-recursion gate below: parsed self-calls of this
+     body (an expansion's own calls belong to the expanded body) */
+  const int self_call_here = call_func_sym == tcc_state->cur_func_sym && !tcc_state->in_inline_expansion;
   int self_inline_ok = 0;
   if (can_inline_eval && call_func_sym == tcc_state->cur_func_sym &&
       !tcc_state->in_inline_expansion && TCC_OPT(tcc_state, opt_inline_functions) &&
@@ -1777,7 +2208,10 @@ static void unary_funcall_body(void)
   CallArgChecks *ck = call_arg_checks_begin(
       call_func_sym,
       call_func_sym && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM) ? call_func_sym : NULL);
-  if (tok != ')' || self_pending)
+  /* the arguments written are all there: the rest are defaults */
+#define DFLT_NEXT() (sa && !tcc_state->reverse_funcargs && yasc_default_have(dflt_fn, nb_args - nb_implicit_args))
+  int dflt_fill = tok == ')' && !self_pending && DFLT_NEXT();
+  if (tok != ')' || self_pending || dflt_fill)
   {
     r = tcc_state->reverse_funcargs;
     SValue num;
@@ -1795,17 +2229,25 @@ static void unary_funcall_body(void)
         /* IR expects 0-based parameter indices.
          * Keep FUNCPARAMVAL numbering consistent across all call sites. */
         if (ck && (ck->fc->state | ck->fc->fa_idx))
-          attr_format_before(ck->fc, nb_args);
+          attr_format_before(ck->fc, nb_args - nb_implicit_args);
         if (oc)
           objsize_call_arg_before(oc, nb_args);
         if (fc)
           fortify_arg_before(fc, nb_args);
         if (self_pending)
           vpushv(&funcall_self_arg);
+        else if (dflt_fill)
+          yasc_default_push(dflt_fn, nb_args - nb_implicit_args, call_line);
         else if (ck && ck->ma.fn)
           call_arg_memaccess(ck, nb_args);
         else
           expr_eq();
+        if (ra_mask && nb_args < YASC_BORROWS_MAX_PARAMS && ((ra_mask >> nb_args) & 1))
+        {
+          ra_args[nb_args] = vtop->type, ra_seen |= 1u << nb_args;
+          if (ra_mask & YASC_RA_SEL)
+            yasc_sel_arg(&ra_args[YASC_BORROWS_MAX_PARAMS]);
+        }
         if (yasc_pp_live)
           yasc_pp_arg(vtop, call_func_sym, sa, nb_args); /* plain_param.c */
         if (fc)
@@ -1813,11 +2255,11 @@ static void unary_funcall_body(void)
         if (oc)
           objsize_call_arg(oc, nb_args);
         if (ck && (ck->fc->state | ck->fc->fa_idx))
-          attr_format_arg(ck->fc, nb_args);
+          attr_format_arg(ck->fc, nb_args - nb_implicit_args);
         /* Materialize comparisons before applying the parameter conversion. */
         if (!NOEVAL_WANTED)
           tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
-        gfunc_param_typed(s, sa);
+        gfunc_param_typed(s, sa, call_func_sym);
         /* Conversion to _Bool can leave a new VT_CMP on the value stack. */
         if (!NOEVAL_WANTED)
           tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
@@ -1843,64 +2285,11 @@ static void unary_funcall_body(void)
         if (!NOEVAL_WANTED && (vtop->type.t & VT_COMPLEX) &&
             ((vtop->type.t & VT_BTYPE) == VT_DOUBLE || (vtop->type.t & VT_BTYPE) == VT_LDOUBLE) &&
             (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
-        {
-          int elem_size = 8;
-          int complex_size = elem_size * 2;
-          CType elem_type;
-          elem_type.t = VT_DOUBLE;
-          elem_type.ref = NULL;
-
-          double src_real, src_imag;
-          memcpy(&src_real, &vtop->c, 8);
-          memcpy(&src_imag, (char *)&vtop->c + 8, 8);
-          CType orig_type = vtop->type;
-          vpop();
-
-          int mat_vr;
-          int mat_loc = get_temp_local_var(complex_size, 8, &mat_vr);
-
-          /* Store real part */
-          {
-            SValue dst;
-            memset(&dst, 0, sizeof(dst));
-            dst.type = elem_type;
-            dst.r = VT_LOCAL | VT_LVAL;
-            dst.vr = mat_vr;
-            dst.c.i = mat_loc;
-            vpushv(&dst);
-            CValue cv;
-            memset(&cv, 0, sizeof(cv));
-            cv.d = src_real;
-            vsetc(&elem_type, VT_CONST, &cv);
-            vstore();
-            vpop();
-          }
-          /* Store imag part */
-          {
-            SValue dst;
-            memset(&dst, 0, sizeof(dst));
-            dst.type = elem_type;
-            dst.r = VT_LOCAL | VT_LVAL;
-            dst.vr = mat_vr;
-            dst.c.i = mat_loc + elem_size;
-            vpushv(&dst);
-            CValue cv;
-            memset(&cv, 0, sizeof(cv));
-            cv.d = src_imag;
-            vsetc(&elem_type, VT_CONST, &cv);
-            vstore();
-            vpop();
-          }
-
-          /* Push materialized local as the complex value */
-          SValue mat_sv;
-          memset(&mat_sv, 0, sizeof(mat_sv));
-          mat_sv.type = orig_type;
-          mat_sv.r = VT_LOCAL | VT_LVAL;
-          mat_sv.vr = mat_vr;
-          mat_sv.c.i = mat_loc;
-          vpushv(&mat_sv);
-        }
+          funcall_materialize_const_cplx_arg();
+#ifdef TCC_TARGET_X86_64
+        if (!NOEVAL_WANTED && type_is_half(&vtop->type))
+          x86_half_to_xmm();
+#endif
 
         if (!NOEVAL_WANTED)
         {
@@ -1919,22 +2308,39 @@ static void unary_funcall_body(void)
       nb_args++;
       if (sa)
         sa = sa->next;
+      if (dflt_fill)
+      {
+        if (DFLT_NEXT())
+          continue;
+        break;
+      }
       if (self_pending)
       {
         self_pending = 0;
         if (tok == ')')
+        {
+          if ((dflt_fill = DFLT_NEXT()))
+            continue;
           break;
+        }
         continue;
       }
       if (tok == ')')
+      {
+        if ((dflt_fill = DFLT_NEXT()))
+          continue;
         break;
+      }
       skip(',');
     }
   }
+#undef DFLT_NEXT
   if (sa && s->f.func_type != FUNC_OLD)
     tcc_error("too few arguments to function");
   if (ck)
-    call_arg_checks_end(ck, nb_args);
+    call_arg_checks_end(ck, nb_args - nb_implicit_args);
+  if (oc && fc && fortify_call_warned(fc))
+    objsize_call_overflow_said(oc); /* one warning, the one that says it traps */
   if (oc)
     objsize_call_args_end(oc);
 
@@ -1950,7 +2356,15 @@ static void unary_funcall_body(void)
       p2 = p->prev;
       begin_macro(p, 1), next();
       expr_eq();
-      gfunc_param_typed(s, sa);
+      if (ra_mask && nb_args - 1 - n < YASC_BORROWS_MAX_PARAMS && ((ra_mask >> (nb_args - 1 - n)) & 1))
+      {
+        ra_args[nb_args - 1 - n] = vtop->type, ra_seen |= 1u << (nb_args - 1 - n);
+        if (ra_mask & YASC_RA_SEL)
+          yasc_sel_arg(&ra_args[YASC_BORROWS_MAX_PARAMS]);
+      }
+      if (!NOEVAL_WANTED)
+        tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+      gfunc_param_typed(s, sa, call_func_sym);
       if (!NOEVAL_WANTED)
         tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
 
@@ -1967,6 +2381,16 @@ static void unary_funcall_body(void)
           saved_scratch->saved_arg_count = saved_arg_count;
         }
       }
+
+      /* Materialize constant complex double/ldouble to a temp local (as in the forward loop). */
+      if (!NOEVAL_WANTED && (vtop->type.t & VT_COMPLEX) &&
+          ((vtop->type.t & VT_BTYPE) == VT_DOUBLE || (vtop->type.t & VT_BTYPE) == VT_LDOUBLE) &&
+          (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+        funcall_materialize_const_cplx_arg();
+#ifdef TCC_TARGET_X86_64
+      if (!NOEVAL_WANTED && type_is_half(&vtop->type))
+        x86_half_to_xmm();
+#endif
 
       /* We evaluate right-to-left; assign 0-based parameter indices
        * corresponding to original left-to-right argument positions.
@@ -1993,13 +2417,23 @@ static void unary_funcall_body(void)
 
   next();
   // gfunc_call(nb_args);
+  if (ra_mask)
+  {
+    if (ra_mask & YASC_RA_SEL)
+      yasc_call_select(&saved_scratch->ret.type, ra_args, ra_mask & ~YASC_RA_SEL, ra_seen, NOEVAL_WANTED ? -1 : call_id,
+                       call_func_sym);
+    else
+      yasc_call_result_access(&saved_scratch->ret.type, ra_args, ra_mask, ra_seen);
+    tcc_free(ra_args);
+  }
 
   /* Try constant folding for math functions */
   int folded = 0;
   int nb_real_args = nb_args - nb_implicit_args;
   if (can_try_fold && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
   {
-    folded = try_fold_math_call(func_name, saved_args, saved_arg_count);
+    if (fold_math_callee_ok(func_name, call_func_sym))
+      folded = try_fold_math_call(func_name, saved_args, saved_arg_count);
     if (!folded)
       folded = try_fold_complex_call(func_name, saved_args, saved_arg_count);
   }
@@ -2045,7 +2479,8 @@ static void unary_funcall_body(void)
   }
 
   if (!folded && !inlined && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED &&
-      try_inline_multi3(func_name, call_func_sym, saved_args, saved_arg_count, &ret, ret_nregs, vfp_ret_words,
+      try_inline_multi3(func_name, call_func_sym, saved_args, saved_arg_count, &saved_scratch->ret, ret_nregs,
+                        vfp_ret_words,
                         nrvo_call_vreg, nrvo_call_ptr_vreg, call_id))
   {
     /* Move result over function pointer */
@@ -2068,7 +2503,6 @@ static void unary_funcall_body(void)
       /* Result is on vtop; move over function pointer and roll back IR */
       vtop[-1] = vtop[0];
       --vtop;
-      tcc_state->ir->next_instruction_index = ir_idx_before_args;
       if (call_nf && call_nf->nb_real_calls > 0)
         call_nf->nb_real_calls--;
       inline_evaled = 1;
@@ -2082,58 +2516,10 @@ static void unary_funcall_body(void)
    * These can be lowered to a helper that copies the final string and
    * returns the number of bytes written (excluding the trailing '\0'). */
   int sprintf_family_optimized = 0;
-  if (!folded && !inlined && !inline_evaled && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED &&
-      strcmp(func_name, "sprintf") == 0 && nb_real_args >= 2)
-  {
-    int fmt_len = 0;
-    const char *fmt = try_get_constant_string(&saved_args[1], &fmt_len);
-    SValue *copy_src_sv = NULL;
-
-    if (fmt)
-    {
-      if (strchr(fmt, '%') == NULL)
-      {
-        copy_src_sv = &saved_args[1];
-      }
-      else if (nb_real_args == 3 && strcmp(fmt, "%s") == 0)
-      {
-        copy_src_sv = &saved_args[2];
-      }
-    }
-
-    if (copy_src_sv)
-    {
-      if (ir_idx_before_first_param >= 0)
-      {
-        int current_end = tcc_state->ir->next_instruction_index;
-        for (int i = ir_idx_before_first_param; i < current_end; i++)
-        {
-          if (tcc_state->ir->compact_instructions[i].op == TCCIR_OP_FUNCPARAMVAL)
-          {
-            IROperand src2 = tcc_ir_get_src2(tcc_state->ir, i);
-            int encoded_call_id = TCCIR_DECODE_CALL_ID((uint32_t)irop_get_imm64_ex(tcc_state->ir, src2));
-            if (encoded_call_id == call_id)
-              tcc_state->ir->compact_instructions[i].op = TCCIR_OP_NOP;
-          }
-        }
-      }
-      else
-      {
-        tcc_state->ir->next_instruction_index = ir_idx_before_args;
-      }
-
-      {
-        SValue sc_args[2];
-        sc_args[0] = saved_args[0];
-        sc_args[1] = *copy_src_sv;
-        CType rt = {VT_INT, NULL};
-        gen_ir_call_args(sc_args, 2, tok_alloc_const("__tcc_strcpy_count"), &rt);
-        vtop[-1] = vtop[0];
-        --vtop;
-        sprintf_family_optimized = 1;
-      }
-    }
-  }
+  if (!folded && !inlined && !inline_evaled && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args &&
+      !NOEVAL_WANTED && strcmp(func_name, "sprintf") == 0 && nb_real_args >= 2)
+    sprintf_family_optimized =
+        funcall_sprintf_family(saved_args, nb_real_args, call_id, ir_idx_before_first_param, ir_idx_before_args);
 
   /* Try optimizing printf-family calls with simple constant format strings.
    * GCC optimizes these patterns when the return value is not used:
@@ -2144,8 +2530,8 @@ static void unary_funcall_body(void)
    * Also handles __printf_chk/__fprintf_chk (extra flag argument).
    * Only optimize when the call is a whole expression statement. */
   int printf_family_optimized = 0;
-  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && pf && saved_arg_count == nb_real_args &&
-      nb_args >= pf->min_args && !nocode_wanted && call_result_discarded())
+  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && libcall_by_name_ok && pf &&
+      saved_arg_count == nb_real_args && nb_args >= pf->min_args && !nocode_wanted && call_result_discarded())
     printf_family_optimized =
         funcall_printf_family(pf, saved_args, nb_args, call_id, ir_idx_before_first_param, ir_idx_before_args);
 
@@ -2155,97 +2541,23 @@ static void unary_funcall_body(void)
    * GCC torture tests.  Constant strings could be reduced further to NOP
    * or fputc, but the generic lowering is sufficient and correct here. */
   int fputs_family_optimized = 0;
-  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && !printf_family_optimized && func_name &&
-      saved_arg_count == nb_real_args && nb_args >= 2 && !nocode_wanted && call_result_discarded() &&
-      can_optimize_fputs_family)
-  {
-    if (ir_idx_before_first_param >= 0)
-    {
-      int current_end = tcc_state->ir->next_instruction_index;
-      for (int i = ir_idx_before_first_param; i < current_end; i++)
-      {
-        if (tcc_state->ir->compact_instructions[i].op == TCCIR_OP_FUNCPARAMVAL)
-        {
-          IROperand src2 = tcc_ir_get_src2(tcc_state->ir, i);
-          int encoded_call_id = TCCIR_DECODE_CALL_ID((uint32_t)irop_get_imm64_ex(tcc_state->ir, src2));
-          if (encoded_call_id == call_id)
-            tcc_state->ir->compact_instructions[i].op = TCCIR_OP_NOP;
-        }
-      }
-    }
-    else
-    {
-      tcc_state->ir->next_instruction_index = ir_idx_before_args;
-    }
-
-    {
-      SValue param_num;
-      SValue strlen_dest;
-      const int strlen_call_id = tcc_state->ir->next_call_id++;
-      const int fwrite_call_id = tcc_state->ir->next_call_id++;
-
-      svalue_init(&param_num);
-      param_num.vr = -1;
-      param_num.r = VT_CONST;
-
-      param_num.c.i = TCCIR_ENCODE_PARAM(strlen_call_id, 0);
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &saved_args[0], &param_num, NULL);
-
-      vpush_typed_helper_func(tok_alloc_const("strlen"), &func_old_size_t_type);
-
-      svalue_init(&strlen_dest);
-      strlen_dest.type.t = VT_SIZE_T;
-      strlen_dest.type.ref = NULL;
-      strlen_dest.r = 0;
-      strlen_dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-      {
-        SValue call_id_sv = tcc_ir_svalue_call_id_argc(strlen_call_id, 1);
-        tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &vtop[0], &call_id_sv, &strlen_dest);
-      }
-      --vtop;
-
-      param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 0);
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &saved_args[0], &param_num, NULL);
-
-      {
-        SValue one_sv;
-        svalue_init(&one_sv);
-        one_sv.r = VT_CONST;
-        one_sv.c.i = 1;
-        one_sv.type.t = VT_INT;
-        one_sv.type.ref = NULL;
-        one_sv.vr = -1;
-        param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 1);
-        tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &one_sv, &param_num, NULL);
-      }
-
-      param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 2);
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &strlen_dest, &param_num, NULL);
-
-      param_num.c.i = TCCIR_ENCODE_PARAM(fwrite_call_id, 3);
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &saved_args[1], &param_num, NULL);
-
-      vpush_helper_func(tok_alloc_const("fwrite"));
-      {
-        SValue call_id_sv = tcc_ir_svalue_call_id_argc(fwrite_call_id, 4);
-        tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, NULL);
-      }
-      --vtop;
-      vpushi(0);
-      vtop[-1] = vtop[0];
-      --vtop;
-    }
-    fputs_family_optimized = 1;
-  }
+  if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && !printf_family_optimized &&
+      libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && nb_args >= 2 && !nocode_wanted &&
+      call_result_discarded() && can_optimize_fputs_family)
+    fputs_family_optimized =
+        funcall_fputs_family(saved_args, call_id, ir_idx_before_first_param, ir_idx_before_args);
 
   int string_builtin_optimized = 0;
   if (!folded && !inlined && !inline_evaled && !sprintf_family_optimized && !printf_family_optimized &&
-      !fputs_family_optimized && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED)
+      !fputs_family_optimized && libcall_by_name_ok && func_name && saved_arg_count == nb_real_args && !NOEVAL_WANTED &&
+      str_builtin_decl_matches(call_func_sym, strbi_id)) /* a program may define its own bcopy, index, stpncpy, ... */
   {
     string_builtin_optimized =
-        unary_funcall_opt_string_builtins(call_func_sym ? call_func_sym->v : 0, func_name, saved_args, nb_real_args,
-                                          call_id, ir_idx_before_first_param, ir_idx_before_args, &ret.type);
+        unary_funcall_opt_string_builtins(call_name_tok, func_name, saved_args, nb_real_args,
+                                          call_id, ir_idx_before_first_param, ir_idx_before_args, &saved_scratch->ret.type);
   }
+  if (folded || inline_evaled) /* the call itself goes, its arguments' code stays */
+    funcall_drop_folded_call(call_id, ir_idx_before_first_param, ir_idx_before_args, sret_param_idx);
   if (folded)
   {
     /* Constant folding succeeded – skip IR emission.
@@ -2254,9 +2566,6 @@ static void unary_funcall_body(void)
      * Move the result over the function pointer and pop the dup. */
     vtop[-1] = vtop[0];
     --vtop;
-    /* Roll back the IR stream to discard the orphaned FUNCPARAMVAL
-     * ops that were emitted for the (now-folded) arguments. */
-    tcc_state->ir->next_instruction_index = ir_idx_before_args;
   }
   else if (inlined || inline_evaled || sprintf_family_optimized || printf_family_optimized || fputs_family_optimized ||
            string_builtin_optimized)
@@ -2273,7 +2582,13 @@ static void unary_funcall_body(void)
             * load of g -- invisible for a plain global (CSE folds it), a
             * duplicated access when g is volatile.  self_inline_ok is false at
             * every depth but 0, so the nested attempt never starts. */
-           (call_func_sym != tcc_state->cur_func_sym || self_inline_ok) &&
+           /* ...but not the self-call a return's expression ends with: it stays a
+            * call, and tcc_ir_opt_tail_recursion makes a loop of it.  The other
+            * self-call of `f(n - 1) + f(n - 2)` still expands one level, and the
+            * pass loops that copy's own tail call too (ir->self_exp). */
+           (call_func_sym != tcc_state->cur_func_sym ||
+            (self_inline_ok && !(tcc_state->tre_return_expr && tok == ';' && TCC_OPT(tcc_state, optimize) >= 2 &&
+                                 !tcc_ir_opt_pass_disabled("tail_recursion")))) &&
            /* Allow nested inlining under controlled conditions:
             * - Void/struct/integer return (bool too: zig.h's overflow
             *   helpers), never a function already being expanded (mutual
@@ -2287,12 +2602,14 @@ static void unary_funcall_body(void)
             *   which no longer reproduces nested (test 512), and it left
             *   every Zig CBE accessor (`header()`, `acquire()`) called from
             *   `view()`/`itemPtr()` expansions as a real call. */
+           /* A nested callee skips only the return-type list: l1 -> l2 -> l1
+            * is a cycle like any other. */
            (!tcc_state->in_inline_expansion ||
-            call_func_sym->a.nested_func ||
             (tcc_state->inline_expansion_depth < INLINE_NEST_MAX &&
              !inline_expansion_in_progress(call_func_sym) &&
              call_func_sym->type.ref &&
-             ((call_func_sym->type.ref->type.t & VT_BTYPE) == VT_VOID ||
+             (call_func_sym->a.nested_func ||
+              (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_VOID ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_STRUCT ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_PTR ||
               (call_func_sym->type.ref->type.t & VT_BTYPE) == VT_BOOL ||
@@ -2310,17 +2627,35 @@ static void unary_funcall_body(void)
     /* A body parsed for its diagnostics only expands nothing: the call is
      * enough to check, and an expansion could consume a body a live call
      * site still owes. */
-    inline_fn = tcc_state->check_only ? NULL : inline_fn_lookup(tcc_state, call_func_sym);
+    /* An expansion has no closing `}` to give main its `return 0`. */
+    inline_fn = tcc_state->check_only || call_func_sym->v == tok_alloc_const("main")
+                    ? NULL
+                    : inline_fn_lookup(tcc_state, call_func_sym);
     if (inline_fn && inline_fn->func_str)
       inline_scan_body_features(inline_fn->func_str, &has_addr_of_label, &has_inline_asm);
     if (call_func_sym->type.ref && call_func_sym->type.ref->f.func_alwinl &&
         !(inline_fn && inline_fn->func_str && inline_body_has_loops(inline_fn->func_str)))
       force_always_inline = 1;
+    /* A _Complex or vector parameter/return cannot be bound by the expansion's
+     * scalar store: keep such an always_inline function a normal call, as the
+     * auto-inline and called-once routes already do (see
+     * inline_sig_has_unbindable_type). */
+    if (force_always_inline && call_func_sym->type.ref && inline_sig_has_unbindable_type(call_func_sym->type.ref))
+      force_always_inline = 0;
     /* Token replay binds the body's names in the caller's scope and gives a
      * `static` local per site, so such an always_inline body stays a call. */
     if (force_always_inline && inline_fn && inline_fn->func_str &&
         (inline_body_has_static_local(inline_fn->func_str) ||
          inline_body_has_unsafe_shadowed_ident(inline_fn->func_str, call_func_sym)))
+      force_always_inline = 0;
+    /* A body that uses __builtin_return / __builtin_apply / __builtin_apply_args
+     * returns from, or captures the frame of, the function that contains it:
+     * expanded into a caller, those return from / capture the caller.  The
+     * auto-inline, called-once and nested routes decline such bodies through
+     * inline_body_has_apply_args; this route must decline them too
+     * (docs/bugs/builtin-return-in-inlined-body-returns-from-caller.md). */
+    if (force_always_inline && inline_fn && inline_fn->func_str &&
+        (inline_body_has_apply_args(inline_fn->func_str) || body_uses_frame_builtins(inline_fn->func_str)))
       force_always_inline = 0;
     /* Note: has_inline_asm no longer blocks always_inline expansion.
      * tccasm.c's maybe_substitute_inline_const_arg() substitutes constant
@@ -2459,7 +2794,7 @@ static void unary_funcall_body(void)
         /* Nothing runs after a call that does not return, so there is no call cost
          * to save: the expansion only adds its arguments to the caller, at every
          * site. always_inline does not come through here. */
-        !call_func_sym->type.ref->f.func_noreturn &&
+        !sym_func_noreturn(call_func_sym) &&
         !call_func_sym->type.ref->f.func_noinline && (TCC_OPT(tcc_state, opt_inline_functions) || TCC_OPT(tcc_state, opt_inline_small)) &&
         !strbi_is_redirect_target(resolve_str_builtin_id(0, func_name)) &&
         /* Don't inline a nested function with parent-scope captures unless
@@ -2513,6 +2848,7 @@ static void unary_funcall_body(void)
           !inline_body_has_unsafe_shadowed_ident(inline_fn->func_str, call_func_sym) &&
           !inline_body_has_static_local(inline_fn->func_str) &&
           !inline_body_has_apply_args(inline_fn->func_str) &&
+          !body_uses_frame_builtins(inline_fn->func_str) &&
           auto_inline_nonstatic_struct_body_ok(call_func_sym, inline_fn->func_str))
       {
         {
@@ -2557,7 +2893,8 @@ static void unary_funcall_body(void)
         int macro_in = !(!macro_ptr || macro_ptr < _fsb || macro_ptr >= _fsb + _fsl);
         int sh = inline_body_has_unsafe_shadowed_ident(inline_fn->func_str, call_func_sym);
         int sl = inline_body_has_static_local(inline_fn->func_str);
-        int aa = inline_body_has_apply_args(inline_fn->func_str);
+        int aa = inline_body_has_apply_args(inline_fn->func_str) ||
+                 body_uses_frame_builtins(inline_fn->func_str);
         fprintf(stderr,
                 "[auto-inline] callsite: skipping inline of %s "
                 "(macro_in=%d shadow=%d static_local=%d apply_args=%d)\n",
@@ -2591,11 +2928,13 @@ static void unary_funcall_body(void)
                         get_tok_str(call_func_sym->v & ~SYM_FIELD, NULL), has_addr_of_label,
                         call_func_sym->type.ref->f.func_auto_inline);
     }
+    if (self_call_here && tcc_state->self_calls_seen < 0xFFFF)
+      tcc_state->self_calls_seen++; /* the next self-call is no longer the body's first */
     /* Guard head (docs/inline_guard_heads.md): its own call stays a call, being in progress. */
     if (!force_always_inline && !has_addr_of_label && !func_has_label_addr && call_func_sym->a.guard_head &&
         !tcc_state->check_only && !nocode_wanted && TCC_OPT(tcc_state, optimize) >= 2 &&
         !TCC_OPT(tcc_state, optimize_size) && !tcc_ir_opt_pass_disabled("inline:guard_head") &&
-        call_func_sym->type.ref && !call_func_sym->type.ref->f.func_noreturn &&
+        call_func_sym->type.ref && !sym_func_noreturn(call_func_sym) &&
         !call_func_sym->type.ref->f.func_noinline &&
         tcc_state->inline_expansion_depth < INLINE_NEST_MAX && !inline_expansion_in_progress(call_func_sym) &&
         auto_inline_param_count(call_func_sym) == (nb_args - nb_implicit_args))
@@ -2608,7 +2947,10 @@ static void unary_funcall_body(void)
         force_always_inline = 1;
       }
     }
-    if (inline_fn && inline_fn->func_str && (has_addr_of_label || force_always_inline))
+    /* (the address-of-label route binds as the always_inline one does: not a
+     * _Complex or vector signature) */
+    if (inline_fn && inline_fn->func_str &&
+        ((has_addr_of_label && !inline_sig_has_unbindable_type(call_func_sym->type.ref)) || force_always_inline))
     {
       /* The frame objects this expansion allocates, its parameter copies
        * first, die with it (tcc_ir_frame_scope_end). Taken here, where every
@@ -2618,6 +2960,10 @@ static void unary_funcall_body(void)
        * target_environment laid its locals over its live hash table and
        * corrupted the heap. */
       inl_first_obj = tcc_state->ir ? tcc_state->ir->frame_obj_count : 0;
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+      inl_first_var = tcc_state->ir ? tcc_state->ir->next_local_variable : 0;
+      inl_first_insn = tcc_state->ir ? tcc_state->ir->next_instruction_index : 0;
+#endif
       /* --- 1. NOP out FUNCPARAMVALs for this call --- */
       if (ir_idx_before_first_param >= 0)
       {
@@ -2663,6 +3009,11 @@ static void unary_funcall_body(void)
                          : s;
       const int saved_param_bounds = ubsan_param_bounds_mark(); /* -fsanitize=bounds */
       Sym *param_sym = sym_first(def_ref); /* first parameter from function type */
+      /* a self-call expanded one level: its parameters, for tail recursion inside it.
+         They go straight to the record the expansion claims below (nothing in
+         the replay claims one: a self-call expands at depth 0 only), not into
+         an array in this frame, which is on the parser's recursive path. */
+      int self_exp_np = 0;
       for (int pi = 0; pi < nb_args && param_sym; pi++, param_sym = param_sym->next)
       {
         int psize, palign;
@@ -2680,8 +3031,16 @@ static void unary_funcall_body(void)
         int pv = param_sym->v & ~SYM_FIELD;
         if (pv == 0)
           pv = anon_sym++;
-        Sym *psym = sym_push(pv, &param_sym->type, VT_LOCAL | VT_LVAL, loc);
+        /* The prototype's type drops `volatile`; the body's parameter keeps it. */
+        CType bind_type = param_sym->type;
+        if (param_sym->a.param_volatile)
+          bind_type.t |= VT_VOLATILE;
+        Sym *psym = sym_push(pv, &bind_type, VT_LOCAL | VT_LVAL, loc);
+        if (self_call_here && self_exp_np < 16 && tcc_state->ir && tcc_state->ir->nb_self_exp < 4)
+          tcc_state->ir->self_exp[tcc_state->ir->nb_self_exp].pvr[self_exp_np] = psym->vreg;
+        self_exp_np++;
         psym->a.param_array = param_sym->a.param_array; /* -Wsizeof-array-argument */
+        psym->yasc = YASC_BODY_PARAM;
         /* -Wlifetime: the callee's parameter, its compile reports what the
            body does with it; binding the argument is the call's */
         if (tcc_state->ir->lt_on)
@@ -2737,7 +3096,7 @@ static void unary_funcall_body(void)
         }
         SValue store_dst;
         svalue_init(&store_dst);
-        store_dst.type = param_sym->type;
+        store_dst.type = bind_type;
         store_dst.r = VT_LOCAL | VT_LVAL;
         store_dst.vr = psym->vreg;
         store_dst.c.i = loc;
@@ -2783,6 +3142,10 @@ static void unary_funcall_body(void)
           }
         }
       }
+      /* -Wlifetime: the arguments are bound; an inout one's members are
+         forgotten from here, as at a call after its arguments */
+      if (tcc_state->ir->lt_on)
+        tcc_ir_lt_inline_bound(tcc_state->ir);
 
       /* --- 3. Save parser/codegen state --- */
       CType saved_func_vt = func_vt;
@@ -2833,13 +3196,14 @@ static void unary_funcall_body(void)
          * registers and the caller's frame: gcc.c-torture builtins/pr22237
          * memmove'd 256 bytes to [sp] under a `push {r4, lr}` and returned
          * through a clobbered lr. */
-        if (ret_nregs == 0 && ret.c.i != 0)
+        if (ret_nregs == 0 && saved_scratch->ret.c.i != 0)
         {
           /* Struct return via sret: reuse the sret buffer that was already
            * allocated (at ret.c.i) instead of allocating a separate slot.
            * This avoids a redundant memmove from inline_ret_loc → sret. */
-          inline_ret_loc = ret.c.i;
-          LOG_INLINE_STRUCT("[inline-struct] reusing sret buffer at %d as inline_ret_loc", (int)ret.c.i);
+          inline_ret_loc = saved_scratch->ret.c.i;
+          LOG_INLINE_STRUCT("[inline-struct] reusing sret buffer at %d as inline_ret_loc",
+                            (int)saved_scratch->ret.c.i);
         }
         else
         {
@@ -2880,6 +3244,11 @@ static void unary_funcall_body(void)
           {
             tcc_ir_assign_physical_register(tcc_state->ir, inline_ret_vr, inline_ret_loc, -1, -1);
             tcc_ir_set_original_offset(tcc_state->ir, inline_ret_vr, inline_ret_loc);
+            /* LP64: a pointer result is 64-bit -- untyped, the vreg got a
+               4-byte home the 8-byte value overran (mibench_stringsearch: an
+               inlined `char *run_search()` overwrote the checksum beside it) */
+            if (PTR_SIZE == 8 && rbt == VT_PTR)
+              tcc_ir_set_llong_type(tcc_state->ir, inline_ret_vr);
           }
         }
       }
@@ -2900,11 +3269,16 @@ static void unary_funcall_body(void)
       tcc_state->inline_return_redirected = 0;
       tcc_state->inline_return_copied = 0;
       if (tcc_state->inline_expansion_depth < INLINE_NEST_MAX)
+      {
         tcc_state->inline_expansion_syms[tcc_state->inline_expansion_depth] = call_func_sym;
+        tcc_state->inline_src_funcs[tcc_state->inline_expansion_depth] = call_func_sym->v & ~SYM_FIELD;
+        tcc_state->inline_src_files[tcc_state->inline_expansion_depth] = inline_fn->filename;
+      }
       tcc_state->inline_expansion_depth++;
       root_scope = cur_scope;
 
       /* --- 4. Replay inline function body --- */
+      const int self_exp_head = tcc_state->ir ? tcc_state->ir->next_instruction_index : -1;
       int saved_tok = tok;
       CValue saved_tokc = tokc;
       int *inline_label_tokens = NULL;
@@ -2919,8 +3293,11 @@ static void unary_funcall_body(void)
       inline_ts->src = inline_fn->func_str; /* its warnings' quiet ranges */
       int saved_pack[PACK_STACK_SIZE + 1];
       pp_pack_enter(tcc_state, inline_fn->pack, saved_pack);
+      OptSnap saved_snap;
+      opt_snap_enter(tcc_state, &inline_fn->opts, &saved_snap);
       const int saved_anchor = tcc_diag_anchor_enter(tcc_state, inline_fn->anchor); /* the callee speaks */
       replay_body_recovering(inline_ts, call_func_sym); /* begin_macro, block(0), end_macro */
+      opt_snap_leave(tcc_state, &saved_snap);
       tcc_state->diag_anchor = saved_anchor;
       pp_pack_leave(tcc_state, saved_pack);
       inline_restore_label_bindings(inline_label_tokens, saved_inline_labels, nb_inline_label_tokens);
@@ -2930,6 +3307,18 @@ static void unary_funcall_body(void)
 
       /* --- 5. Backpatch return jumps --- */
       tcc_ir_backpatch_to_here(tcc_state->ir, rsym);
+      /* the one level of a self-call: where its body and returns are */
+      if (call_func_sym == tcc_state->cur_func_sym && !saved_in_inline_expansion && inline_ret_vr >= 0 &&
+          tcc_state->ir && tcc_state->ir->nb_self_exp < 4 && self_exp_np == nb_args && self_exp_np <= 16 &&
+          self_exp_head >= 0 && TCC_OPT(tcc_state, optimize) >= 2)
+      {
+        TCCIRState *xir = tcc_state->ir;
+        int k = xir->nb_self_exp++;
+        xir->self_exp[k].head = self_exp_head;
+        xir->self_exp[k].end = xir->next_instruction_index;
+        xir->self_exp[k].ret_vr = inline_ret_vr;
+        xir->self_exp[k].nparams = self_exp_np;
+      }
       /* -Wlifetime: the result is as maybe as the call's type says */
       if (!saved_in_inline_expansion && inline_ret_vr >= 0 && tcc_state->ir && tcc_state->ir->lt_on)
         tcc_ir_lt_inline_result(tcc_state->ir, inline_ret_vr, s);
@@ -2948,6 +3337,8 @@ static void unary_funcall_body(void)
       if (tcc_state->ir)
         tcc_ir_frame_scope_end(tcc_state->ir, inl_first_obj, tcc_state->ir->next_instruction_index,
                                tcc_state->inline_return_redirected ? inline_ret_loc : 1);
+      if (tcc_state->ir)
+        tcc_ir_exec_var_scope(tcc_state->ir, inl_first_var, inl_first_insn);
       if (!saved_in_inline_expansion && tcc_state->in_inline_expansion && tcc_state->ir && (tcc_state->ir->lt_on || tcc_state->ir->ab_on))
         tcc_ir_lt_inline_mark(tcc_state->ir, 0);
       tcc_state->in_inline_expansion = saved_in_inline_expansion;
@@ -2986,8 +3377,10 @@ static void unary_funcall_body(void)
          * Clear sym: the original entry had sym=call_func_sym (the inlined
          * function).  If left non-NULL it would be visible to downstream
          * call processing (e.g. (*foo())->bar(0) would see sym=foo when
-         * processing the bar call), triggering a spurious second inline. */
-        vtop->type = s->type;
+         * processing the bar call), triggering a spurious second inline.
+         * A view result borrowing parameters: as writable as the arguments
+         * (yasc_call_result_access), as a real call's. */
+        vtop->type = ra_mask ? saved_scratch->ret.type : s->type;
         vtop->r = VT_LOCAL | VT_LVAL;
         vtop->vr = inline_ret_vr;
         vtop->c.i = inline_ret_loc;
@@ -3045,10 +3438,12 @@ static void unary_funcall_body(void)
         call_target = load_dest;
         call_target.r &= ~VT_LVAL; /* Clear VT_LVAL since we now have the value */
       }
-      emit_set_chain(set_chain_level);
+      nested_emit_set_chain(set_chain_level);
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &call_target, &call_id_sv, NULL);
       tcc_state->regpair_direct_call = NULL;
+      if (s && s->f.func_type == FUNC_ELLIPSIS && tcc_state->ir && tcc_state->ir->next_instruction_index > 0)
+        tcc_state->ir->compact_instructions[tcc_state->ir->next_instruction_index - 1].is_variadic_call = 1;
       --vtop;
     }
     else
@@ -3062,7 +3457,7 @@ static void unary_funcall_body(void)
       }
       /* Use the actual return type so 64-bit/float returns are modeled correctly
        * (e.g., __aeabi_f2d returns a double in R0:R1). */
-      dest.type = ret.type;
+      dest.type = saved_scratch->ret.type;
       dest.r = 0;
       dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
       return_vreg = dest.vr;
@@ -3081,16 +3476,18 @@ static void unary_funcall_body(void)
         call_target = load_dest;
         call_target.r &= ~VT_LVAL; /* Clear VT_LVAL since we now have the value */
       }
-      emit_set_chain(set_chain_level);
+      nested_emit_set_chain(set_chain_level);
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &call_target, &call_id_sv, &dest);
       tcc_state->regpair_direct_call = NULL;
+      if (s && s->f.func_type == FUNC_ELLIPSIS && tcc_state->ir && tcc_state->ir->next_instruction_index > 0)
+        tcc_state->ir->compact_instructions[tcc_state->ir->next_instruction_index - 1].is_variadic_call = 1;
       --vtop;
     }
 
     if (ret_nregs < 0)
     {
-      vsetc(&ret.type, ret.r, &ret.c);
+      vsetc(&saved_scratch->ret.type, saved_scratch->ret.r, &saved_scratch->ret.c);
 #ifdef TCC_TARGET_RISCV64
       arch_transfer_ret_regs(1);
 #endif
@@ -3101,12 +3498,12 @@ static void unary_funcall_body(void)
        * else can run (the store must follow the call directly). */
       if (vfp_ret_words && !NOEVAL_WANTED)
       {
-        const int cid = gen_vfp_ret_transfer(&vfp_ret_ptr, vfp_ret_words, 0);
+        const int cid = gen_vfp_ret_transfer(&saved_scratch->vfp_ret_ptr, vfp_ret_words, 0);
         tcc_ir_frame_note_sret_call(cid, type_size(&s->type, &align));
       }
       /* Struct returned via sret pointer: the callee already wrote to the
        * sret buffer. Just push the buffer location as an lvalue. */
-      vsetc(&ret.type, ret.r, &ret.c);
+      vsetc(&saved_scratch->ret.type, saved_scratch->ret.r, &saved_scratch->ret.c);
       /* Do NOT set vtop->vr = return_vreg - there's no return register for sret.
        * If NRVO redirected the sret buffer to a named local, tag the result
        * with that local's vreg so IR analyses see writes (via the call) and
@@ -3126,7 +3523,7 @@ static void unary_funcall_body(void)
       n = ret_nregs;
       while (n > 1)
       {
-        int rc = RC_RET(ret.type.t);
+        int rc = RC_RET(saved_scratch->ret.type.t);
         /* We assume that when a structure is returned in multiple
            registers, their classes are consecutive values of the
            suite s(n) = 2^n */
@@ -3134,19 +3531,30 @@ static void unary_funcall_body(void)
         for (r = 0; r < NB_REGS; ++r)
           if (reg_classes[r] & rc)
             break;
-        vsetc(&ret.type, r, &ret.c);
+        vsetc(&saved_scratch->ret.type, r, &saved_scratch->ret.c);
         vtop->vr = return_vreg;
       }
-      vsetc(&ret.type, ret.r, &ret.c);
+      vsetc(&saved_scratch->ret.type, saved_scratch->ret.r, &saved_scratch->ret.c);
       vtop->vr = return_vreg;
 
+#ifdef TCC_TARGET_X86_64
+      if (type_is_half(&s->type) && !(s->type.t & VT_COMPLEX))
+      {
+        CType half = {s->type.t & ~(VT_CONSTANT | VT_VOLATILE), NULL};
+        if (NOEVAL_WANTED)
+          vtop->type = half;
+        else
+          gen_reinterpret(&half);
+      }
+#endif
       /* handle packed struct return */
-      /* A _Complex float returned in a register (hard-float: d0) is wider than
-       * one core register, so like a small struct it is parked in a frame
-       * temporary and then used as an lvalue; complex arithmetic and
-       * __real__/__imag__ address the value in memory. */
-      if ((((s->type.t & VT_BTYPE) == VT_STRUCT) ||
-           ((s->type.t & VT_COMPLEX) && type_size(&s->type, &align) > 4)) && ret_nregs)
+      /* A _Complex returned in a register is parked in a frame temporary like
+       * a small struct and then used as an lvalue; complex arithmetic,
+       * __real__/__imag__ and stores address the value in memory.  A packed
+       * _Complex char/short left in its register was stored as if the value
+       * were the address of one (`_Complex short r = f();` copied from the
+       * address 0x00100007). */
+      if ((((s->type.t & VT_BTYPE) == VT_STRUCT) || (s->type.t & VT_COMPLEX)) && ret_nregs)
       {
         int addr, offset;
 
@@ -3167,7 +3575,7 @@ static void unary_funcall_body(void)
         }
         while (ret_nregs)
         {
-          vset(&ret.type, VT_LOCAL | VT_LVAL, addr + offset);
+          vset(&saved_scratch->ret.type, VT_LOCAL | VT_LVAL, addr + offset);
           vswap();
           vstore();
           vtop--;
@@ -3179,18 +3587,16 @@ static void unary_funcall_body(void)
         vset(&s->type, VT_LOCAL | VT_LVAL, addr);
       }
 
-      /* Promote char/short return values. This is matters only
-         for calling function that were not compiled by TCC and
-         only on some architectures.  For those where it doesn't
-         matter we expect things to be already promoted to int,
-         but not larger.  */
+      /* A char/short/_Bool call has the function's return type.  Where the
+         callee may leave the register's upper bits dirty (PROMOTE_RET) the
+         value is also cast again before use; elsewhere it arrives extended. */
       t = s->type.t & VT_BTYPE;
       if (t == VT_BYTE || t == VT_SHORT || t == VT_BOOL)
       {
+        vtop->type = s->type;
+        vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
 #ifdef PROMOTE_RET
         vtop->r |= BFVAL(VT_MUSTCAST, 1);
-#else
-        vtop->type.t = VT_INT;
 #endif
       }
 
@@ -3209,7 +3615,8 @@ static void unary_funcall_body(void)
   } /* end of else block for non-folded function calls */
   saved_scratch->saved_arg_count = saved_arg_count;
   funcall_scratch_pop_free(saved_scratch);
-  if (s->f.func_noreturn)
+  if (s->f.func_noreturn ||
+      (call_func_sym && (call_func_sym->type.t & VT_BTYPE) == VT_FUNC && sym_flag(call_func_sym, SYMF_NORETURN_FOUND)))
   {
     if (debug_modes)
       tcc_tcov_block_end(tcc_state, -1);
@@ -3226,6 +3633,14 @@ void unary_funcall(void)
   Sym *fsym = vtop->sym; /* the function, or the pointer variable called through */
   const int direct = (vtop->type.t & VT_BTYPE) == VT_FUNC &&
                      (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM);
+  /* -ffortify: sprintf / vsprintf, checked against the destination's size
+     (builtin/chk.c) */
+  if (direct && chk_implicit_call(fsym))
+  {
+    pending_call_temp_slots = saved_pending;
+    attr_call_result(fsym);
+    return;
+  }
   /* object sizes: allocations, and the checks at memcpy, free, ... */
   ObjCall *oc = direct ? objsize_call_begin(fsym) : NULL;
   /* -ffortify: the checks its declaration's attributes ask for */

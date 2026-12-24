@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -88,6 +89,7 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   jmp_buf saved_jmp_buf;
   int saved_nb_errors;
   int saved_pack[PACK_STACK_SIZE + 1];
+  OptSnap saved_snap;
   void (*saved_error_func)(void *opaque, const char *msg);
   unsigned char saved_fe_speculative, saved_spec_dropped;
   void *saved_error_opaque;
@@ -138,7 +140,7 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
           int align;
           int sz = type_size(&args[i].type, &align);
           unsigned long off = (unsigned long)(esym->st_value + (unsigned long long)args[i].c.i);
-          if (sec && sec->data && sz > 0 && off + (unsigned long)sz <= sec->data_offset)
+          if (sec && sec->data && sz > 0 && !label_diff_pending(sec, off, sz) && off + (unsigned long)sz <= sec->data_offset)
           {
             const unsigned char *ptr = sec->data + off;
             int64_t val = 0;
@@ -199,6 +201,23 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
       fprintf(stderr, "[inline-eval] FAIL %s: body has side effects\n", get_tok_str(func_sym->v & ~SYM_FIELD, NULL));
     tcc_free(local_args);
     return 0;
+  }
+
+  /* The body is replayed in the caller: a &&label in it would push a
+   * forward label that only the callee's own definition could resolve, so
+   * the caller ends up with "label used but not defined".  Leave such
+   * bodies to the call-site expansion, which handles them in place. */
+  {
+    int has_addr_of_label = 0;
+    int has_inline_asm = 0;
+    inline_scan_body_features(fn->func_str, &has_addr_of_label, &has_inline_asm);
+    if (has_addr_of_label)
+    {
+      if (TCC_LOG_INLINE_STRUCT)
+        fprintf(stderr, "[inline-eval] FAIL %s: body has address of label\n", get_tok_str(func_sym->v & ~SYM_FIELD, NULL));
+      tcc_free(local_args);
+      return 0;
+    }
   }
 
   /* The body is replayed in the caller's scope: a caller-local enum
@@ -297,7 +316,8 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
       tok_get(&tv2, &tp2, &tcv2);
       if (tv2 == TOK_EOF || tv2 == 0)
         break;
-      if (tv2 == TOK_FLOAT || tv2 == TOK_DOUBLE)
+      if (tv2 == TOK_FLOAT || tv2 == TOK_DOUBLE || tv2 == TOK_FLOAT32 || tv2 == TOK_FLOAT64 || tv2 == TOK_FLOAT32X ||
+          tv2 == TOK_FLOAT16 || tv2 == TOK_FP16 || tv2 == TOK_BF16)
       {
         if (TCC_LOG_INLINE_STRUCT)
           fprintf(stderr, "[inline-eval] FAIL %s: body contains FP type\n",
@@ -383,6 +403,7 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   ts->allocated_len = 1; /* pretend heap so tok_str_buf returns data.str */
   ts->len = fn->func_str->len;
   pp_pack_enter(tcc_state, fn->pack, saved_pack);
+  opt_snap_enter(tcc_state, &fn->opts, &saved_snap);
   begin_macro(ts, 2);
 
   /* Set up error recovery: expressions like x++ on a constant parameter
@@ -395,6 +416,8 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
   tcc_state->error_opaque = NULL;
   saved_fe_speculative = tcc_state->fe_speculative;
   tcc_state->fe_speculative = 1;
+  /* a speculative error keeps the caller's buffers; drop only our own */
+  const int saved_nb_stk_data = nb_stk_data;
   saved_spec_dropped = tcc_state->diag_spec_dropped;
   tcc_state->diag_spec_dropped = 0;
 
@@ -530,6 +553,9 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
         }
         next();
         expr_eq();
+        /* `unsigned char c = 300;` holds 44 */
+        if ((vtop->r & (VT_VALMASK | VT_LVAL)) == VT_CONST && !(vtop->r & VT_SYM))
+          gen_cast(&type);
         if ((vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST || (vtop->r & VT_SYM))
         {
           vtop--;
@@ -590,6 +616,9 @@ int try_inline_const_eval(Sym *func_sym, SValue *args, int nb_args)
          * caller doesn't see the return value tagged as an enum. */
         if ((result.type.t & VT_STRUCT_MASK) == VT_ENUM_VAL)
           result.type.t &= ~VT_STRUCT_MASK;
+        /* a call is never a constant expression, and -O0 never folds it:
+         * a condition on it keeps both arms (condition_3way) */
+        result.r |= VT_NONCONST;
         success = 1;
         fn->folded = 1; /* its checks: check_uncompiled_inline_functions */
       }
@@ -608,6 +637,8 @@ cleanup:
   tcc_state->error_func = saved_error_func;
   tcc_state->error_opaque = saved_error_opaque;
   tcc_state->fe_speculative = saved_fe_speculative;
+  while (nb_stk_data > saved_nb_stk_data)
+    tcc_free(*(void **)stk_data[--nb_stk_data]);
   tcc_state->nb_errors = saved_nb_errors;
   /* a warning the speculation could not say, and the call folds: the body
      may never be parsed again -- its check-only parse says it
@@ -627,6 +658,7 @@ cleanup:
    * (e.g. string literals via decl_initializer_alloc) may push extra macro
    * stack entries (unget_tok) that aren't popped before we reach cleanup. */
   end_macro_to(ts);
+  opt_snap_leave(tcc_state, &saved_snap);
   pp_pack_leave(tcc_state, saved_pack);
 
   /* Restore state */

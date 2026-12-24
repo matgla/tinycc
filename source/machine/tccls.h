@@ -32,6 +32,15 @@
 #define LS_REG_TYPE_DOUBLE_SOFT 4
 #define LS_REG_TYPE_COMPLEX_FLOAT 5
 #define LS_REG_TYPE_COMPLEX_DOUBLE 6
+#define LS_REG_TYPE_COMPLEX_LDOUBLE 7 /* x86_64 _Complex long double: 32 bytes, always in memory */
+
+/* The smallest spill slot: a GPR's width.  x86_64's INT class also holds
+ * 64-bit values (tcc_ir_vreg_type_get), so every slot is 8 bytes there. */
+#ifdef TCC_TARGET_X86_64
+#define RA_GPR_SLOT 8
+#else
+#define RA_GPR_SLOT 4
+#endif
 
 /* VFP register marker */
 #define LS_VFP_REG_BASE 0x40
@@ -54,6 +63,7 @@ typedef struct LSLiveInterval
   uint8_t lvalue;
   uint8_t co_member; /* part of a graph-coalesced class — post-RA move coalescing must not reassign it */
   uint8_t caller_save; /* crosses calls in a caller-saved register the call lowering saves around them */
+  uint8_t align;      /* home-slot alignment in bytes (explicit `aligned` / `_Alignas`); 0 = none */
 } LSLiveInterval;
 
 typedef struct LSLiveIntervalState
@@ -104,6 +114,8 @@ void tcc_ls_compact_stack_locations(LSLiveIntervalState *ls, int spill_base);
 /* The same, with the slots ordered by weights[i] (per interval, summed over
  * the intervals sharing a slot) per byte: the heaviest nearest SP. */
 void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights);
+void tcc_ls_compact_stack_locations_weighted_ex(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights,
+                                                const int *min_sizes);
 
 void tcc_ls_reset_scratch_cache(LSLiveIntervalState *ls);
 

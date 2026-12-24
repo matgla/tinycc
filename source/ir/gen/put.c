@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -89,7 +99,8 @@ static SValue *ir_put_sso_load(SValue *sv, SValue *tmp)
 int ir_put_soft_call_fpu_if_needed(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *dest);
 
 /* C11 6.5p7 alias-class marking, consumed by LICM's invariant field-pointer
- * hoist (licm.c).  An lvalue operand whose access provably reads a POINTER
+ * hoist (licm.c) and ssa:load_cse (load_cse.c); -fno-strict-aliasing sets
+ * none.  An lvalue operand whose access provably reads a POINTER
  * object, or writes a NON-pointer scalar object, carries IROP_AUX_ALIAS_PTR so
  * the hoist can reason that such a write can never legally modify such a read
  * (an int store over a pointer-typed member is a strict-aliasing violation).
@@ -109,13 +120,13 @@ int ir_put_soft_call_fpu_if_needed(TCCIRState *ir, TccIrOp op, SValue *src1, SVa
  * declines the hoist. */
 static int ir_put_lvalue_reads_pointer(const SValue *sv)
 {
-  return (sv->r & VT_LVAL) && !sv->union_member && (sv->type.t & VT_BTYPE) == VT_PTR &&
+  return !tcc_state->no_strict_aliasing && (sv->r & VT_LVAL) && !sv->union_member && (sv->type.t & VT_BTYPE) == VT_PTR &&
          !(sv->type.t & (VT_BITFIELD | VT_ARRAY));
 }
 
 static int ir_put_lvalue_writes_nonpointer(const SValue *sv)
 {
-  if (!(sv->r & VT_LVAL) || sv->union_member)
+  if (tcc_state->no_strict_aliasing || !(sv->r & VT_LVAL) || sv->union_member)
     return 0;
   int bt = sv->type.t & VT_BTYPE;
   return (sv->type.t & VT_BITFIELD) == 0 &&
@@ -165,6 +176,11 @@ int tcc_ir_put(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *d
     if (nocode_wanted & ~0x20000000)
       return -1;
   }
+  /* -Wuninitialized: an operand read from the local whose initializer is
+     being parsed (frontend/gen/init/initializer.c) */
+  if (init_self_on)
+    init_self_ir(op, irop_config[op].has_src1 ? src1 : NULL, irop_config[op].has_src2 ? src2 : NULL,
+                 irop_config[op].has_dest ? dest : NULL);
   /* yasc register fields: a call handed a pointer to volatile memory may
      read a register through it (ir/regaccess.c) -- only in a unit with
      register types (not gated on the warning: unsafe turns it off for a
@@ -292,22 +308,25 @@ int tcc_ir_put(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2, SValue *d
         dest->type = src1->type;
       }
 
-      /* For STORE ops the dest vreg holds a 32-bit address; dest->type
-       * describes the stored value, not the pointer.  Don't promote the
-       * address vreg to float/64-bit/complex. */
+      /* For STORE ops (and pointer-deref ASM_OUTPUT ops) the dest vreg holds a
+       * pointer address; dest->type describes the stored value, not the pointer.
+       * Don't promote the address vreg to float/64-bit/complex. */
       int dest_is_store = (op == TCCIR_OP_STORE || op == TCCIR_OP_STORE_INDEXED ||
-                           op == TCCIR_OP_STORE_POSTINC);
+                           op == TCCIR_OP_STORE_POSTINC ||
+                           (op == TCCIR_OP_ASM_OUTPUT && (dest->r & VT_LVAL) &&
+                            (dest->r & VT_VALMASK) != VT_LOCAL));
       if (!dest_is_store) {
         if (tcc_ir_type_is_float(dest->type.t))
         {
           tcc_ir_vreg_type_set_fp(ir, dest->vr, 1, tcc_ir_type_is_double(dest->type.t));
         }
-        else if ((dest->type.t & VT_BTYPE) == VT_LLONG)
+        else if ((dest->type.t & VT_BTYPE) == VT_LLONG || (PTR_SIZE == 8 && (dest->type.t & VT_BTYPE) == VT_PTR))
         {
           tcc_ir_vreg_type_set_64bit(ir, dest->vr);
         }
-        /* Phase 3: Set complex flag for complex types */
-        if (dest->type.t & VT_COMPLEX)
+        /* Phase 3: Set complex flag for complex types (and x87 long double:
+         * 16 bytes in memory, the same storage) */
+        if ((dest->type.t & VT_COMPLEX) || TYPE_IS_X87_LDOUBLE(dest->type.t))
         {
           tcc_ir_vreg_type_set_complex(ir, dest->vr);
         }

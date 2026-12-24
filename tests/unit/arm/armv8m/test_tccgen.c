@@ -49,6 +49,7 @@
 #include "source/frontend/gen/type/cast.c"
 #include "source/frontend/gen/type/size.c"
 #include "source/frontend/gen/op/vector.c"
+#include "source/frontend/gen/op/wide_bitint.c"
 #include "source/frontend/gen/store/struct_copy.c"
 #include "source/frontend/gen/type/assign_check.c"
 #include "source/frontend/gen/store/vstore.c"
@@ -57,6 +58,20 @@
 #include "source/frontend/gen/decl/btype.c"
 #include "source/frontend/gen/decl/predef_protos.c"
 #include "source/frontend/gen/decl/declarator.c"
+/* builtin/objsize.c and op/ubsan.c are not part of this binary: indir.c only
+ * reaches them behind a sanitizer / __builtin_object_size context, which these
+ * tests never switch on. */
+int objsize_rec_is(const SValue *sv)
+{
+  (void)sv;
+  return 0;
+}
+void objsize_after_indir(void)
+{
+}
+void ubsan_deref(void)
+{
+}
 #include "source/frontend/gen/expr/indir.c"
 #include "source/frontend/gen/expr/atomic.c"
 #include "source/frontend/gen/expr/attr_checks.c"
@@ -124,6 +139,11 @@ void tcc_ir_codegen_cmp_jmp_set(struct TCCIRState *ir)
   (void)ir;
 }
 
+void tcc_ir_codegen_bb_start(struct TCCIRState *ir)
+{
+  (void)ir;
+}
+
 void tcc_ir_backpatch_to_here(struct TCCIRState *ir, int t)
 {
   (void)ir;
@@ -162,6 +182,19 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   (void)ir;
   (void)vreg;
   (void)sym;
+}
+
+/* indir notes `*r` of an owned pointer's address */
+void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int ntok, int owned, int esize)
+{
+  (void)ir, (void)vreg, (void)offset, (void)tok, (void)ntok, (void)owned, (void)esize;
+}
+
+/* vstore: does a struct type hold owned members */
+int tcc_ir_lt_type_has_owned(const CType *t)
+{
+  (void)t;
+  return 0;
 }
 
 /* -Warray-bounds=2 (ir/bounds.c): sym_push registers a local object */
@@ -208,6 +241,23 @@ void tcc_ir_taint_add_local(TCCIRState *ir, Sym *sym)
 {
   (void)ir;
   (void)sym;
+}
+
+void tcc_recover_scope_opened(const struct scope *o)
+{
+  (void)o;
+}
+
+void tcc_recover_scopes_free(void)
+{
+}
+
+void tcc_ir_taint_note_call(TCCIRState *ir, int call_id, Sym *callee, Sym *ftype)
+{
+  (void)ir;
+  (void)call_id;
+  (void)callee;
+  (void)ftype;
 }
 
 IRLiveInterval *tcc_ir_vreg_live_interval(TCCIRState *ir, int vreg)
@@ -381,6 +431,7 @@ const char *tcc_filename_intern(const char *name)
 /* the other frontend checks' reporting (libtcc.c), the preprocessor's #if
    flag (tccpp.c) and the -Wlifetime field hook (ir/lifetime.c) */
 int pp_expr;
+int tok; /* tccpp.c: the token gen_cast looks at after a cast */
 unsigned tok_macro_serial; /* tccpp.c: begin_macro's count (error recovery) */
 
 void _tcc_warning_once(int woff, int line, const char *fmt, ...)
@@ -424,6 +475,121 @@ void yasc_pp_store(const SValue *dst, const SValue *val)
 {
   (void)dst;
   (void)val;
+}
+
+/* decl/plain_param.c: `&p` of a local is never deferred here */
+int yasc_pp_defer_addr(const SValue *sv, int line, const char *msg)
+{
+  (void)sv;
+  (void)line;
+  (void)msg;
+  return 0;
+}
+
+/* decl/module.c: no module compiled, no globals noted, no tags shared */
+int yasc_self_ns;
+void yasc_note_global(int v)
+{
+  (void)v;
+}
+int yasc_ns_plain_tok(int v)
+{
+  (void)v;
+  return 0; /* no module */
+}
+
+int yasc_tags_one_type(Sym *s1, Sym *s2)
+{
+  (void)s1;
+  (void)s2;
+  return 0;
+}
+/* decl/module.c: no modules here, every tag is complete where declared */
+void yasc_tag_complete(CType *type)
+{
+  (void)type;
+}
+/* ir/codegen.c: no folded calls here, a constant condition drops its arm */
+int tcc_ir_codegen_cond_nonconst(void)
+{
+  return 0;
+}
+
+/* decl/c_api.c: no c_api(...) declarations here */
+Sym *yasc_capi_of(Sym *fref)
+{
+  (void)fref;
+  return NULL;
+}
+Sym *yasc_capi_yasc_type(Sym *f)
+{
+  (void)f;
+  return NULL;
+}
+int yasc_capi_redecl(Sym *sym, CType *type)
+{
+  (void)sym;
+  (void)type;
+  return 0;
+}
+void yasc_capi_merge(Sym *sym, Sym *ca_old, Sym *ca_new, Sym *ya_old, Sym *ya_new)
+{
+  (void)sym;
+  (void)ca_old;
+  (void)ca_new;
+  (void)ya_old;
+  (void)ya_new;
+}
+int yasc_capi_fnptr_ok(CType *dst, CType *src)
+{
+  (void)dst;
+  (void)src;
+  return 0;
+}
+
+/* tccpp.c: the tokenizer's state, never reading a file here */
+int tok_flags;
+const int *macro_ptr;
+
+/* libtcc.c: diagnostics' places and notes */
+const char *tcc_diag_file(BufferedFile **pf)
+{
+  if (pf)
+    *pf = NULL;
+  return NULL;
+}
+void tcc_note_next(int line, const char *file, const char *note)
+{
+  (void)line;
+  (void)file;
+  (void)note;
+}
+void tcc_fixit_next_at(const char *file)
+{
+  (void)file;
+}
+
+/* ir/lifetime.c + ir dump: no IR checks here */
+void tcc_ir_lt_note_ro(TCCIRState *ir, int from, int to, int kind)
+{
+  (void)ir;
+  (void)from;
+  (void)to;
+  (void)kind;
+}
+void tcc_ir_dp_add_frame_name(TCCIRState *ir, struct Sym *sym)
+{
+  (void)ir;
+  (void)sym;
+}
+
+/* decl/module.c: no `import M *` names here */
+int yasc_star_len;
+Sym *yasc_star_sym(int v, int tag)
+{
+  (void)v;
+  (void)tag;
+  return NULL;
 }
 
 /* op/ubsan.c: -fsanitize handlers, a store's kind */
@@ -487,6 +653,13 @@ void tcc_ir_lt_note_field_store(TCCIRState *ir, int from, int to, int entry)
   (void)from;
   (void)to;
   (void)entry;
+}
+
+int tcc_ir_vreg_flag_addrtaken_get(struct TCCIRState *ir, int vreg)
+{
+  (void)ir;
+  (void)vreg;
+  return 0;
 }
 
 int tcc_diag_first(TCCState *s1, int line, int key)
@@ -613,6 +786,15 @@ SValue svalue_call_id_argc(int call_id, int argc)
   (void)argc;
   return sv;
 }
+/* no relocations in the sections these tests build */
+int section_range_relocated(Section *sec, addr_t off, addr_t len)
+{
+  (void)sec;
+  (void)off;
+  (void)len;
+  return 0;
+}
+
 size_t section_add(Section *sec, addr_t size, int align)
 {
   (void)sec;
@@ -637,6 +819,12 @@ int gfunc_regpair_ret(Sym *fsym)
  * without dragging in the full compiler.
  * --------------------------------------------------------------------------- */
 
+/* tccpp.c: patch_type frees a replaced inline body */
+void tok_str_free(TokenString *str)
+{
+  (void)str;
+}
+
 /* builtin/objsize.c: gen_op and vstore call into it */
 int objsize_ctx, objsize_ab_watch;
 int objsize_op_begin(ObjOpHook *h, int op)
@@ -648,9 +836,14 @@ void objsize_op_end(ObjOpHook *h)
 {
   (void)h;
 }
-void objsize_ab_op(int op, int after)
+int objsize_ab_op_begin(AbOpHook *h, int op)
 {
-  (void)op, (void)after;
+  (void)h, (void)op;
+  return 0;
+}
+void objsize_ab_op_end(const AbOpHook *h, int op)
+{
+  (void)h, (void)op;
 }
 void objsize_store(SValue *dst, SValue *src)
 {
@@ -659,6 +852,10 @@ void objsize_store(SValue *dst, SValue *src)
 void objsize_ab_store(SValue *dst, SValue *src)
 {
   (void)dst, (void)src;
+}
+void objsize_ab_inc(const SValue *lv)
+{
+  (void)lv;
 }
 
 /* Bump allocator used by the symbol allocator in tccgen.c.  We avoid the
@@ -2509,11 +2706,16 @@ UT_TEST(test_merge_symattr)
   UT_ASSERT_EQ(a.dllexport, 1);
   UT_ASSERT_EQ(a.transparent_union, 1);
 
-  /* an already-set alignment is not overwritten */
+  /* aligned keeps the larger of the two alignments (GCC redeclaration rule) */
   a.aligned = 2;
   b.aligned = 5;
   merge_symattr(&a, &b);
-  UT_ASSERT_EQ(a.aligned, 2);
+  UT_ASSERT_EQ(a.aligned, 5);
+
+  a.aligned = 6;
+  b.aligned = 3;
+  merge_symattr(&a, &b);
+  UT_ASSERT_EQ(a.aligned, 6);
   return 0;
 }
 
@@ -3782,8 +3984,8 @@ UT_TEST(test_struct_is_small_bitfield_word)
 
 UT_TEST(test_promote_bitfield_expr_type)
 {
-  /* build a bitfield btype: base | VT_BITFIELD | (size << (STRUCT_SHIFT+6)) */
-#define BF(base, size) ((base) | VT_BITFIELD | (int)((unsigned)(size) << (VT_STRUCT_SHIFT + 6)))
+  /* build a bitfield CType literal: base | VT_BITFIELD | (size << (STRUCT_SHIFT+6)) */
+#define BF(base, size) (&(CType){ .t = ((base) | VT_BITFIELD | (int)((unsigned)(size) << (VT_STRUCT_SHIFT + 6))) })
 
   /* signed int:5 -> int (bitfield bits stripped) */
   UT_ASSERT_EQ(promote_bitfield_expr_type(BF(VT_INT, 5)), VT_INT);
@@ -3851,9 +4053,8 @@ UT_TEST(test_objsize_vreg_facts)
   static TCCIRState other_ir;
   unsigned long long m;
 
-  /* start from a clean fact table bound to no IR */
-  objsize_fact_ir = NULL;
-  objsize_vreg_fact_count = 0;
+  /* the fact table lives in the IR state: start from an empty one */
+  ut_fake_ir.objsize_vreg_fact_count = 0;
 
   /* record a max-only fact for vreg 5 */
   objsize_vreg_fact_record(&ut_fake_ir, 5, 1, 100, 0, 0);
@@ -3864,7 +4065,7 @@ UT_TEST(test_objsize_vreg_facts)
 
   /* updating the same vreg overwrites in place (no new slot) */
   objsize_vreg_fact_record(&ut_fake_ir, 5, 1, 200, 1, 7);
-  UT_ASSERT_EQ(objsize_vreg_fact_count, 1);
+  UT_ASSERT_EQ(ut_fake_ir.objsize_vreg_fact_count, 1);
   UT_ASSERT(objsize_vreg_fact_get_max(&ut_fake_ir, 5, &m));
   UT_ASSERT_EQ((int)m, 200);
   UT_ASSERT(objsize_vreg_fact_get_strlen(&ut_fake_ir, 5, &m));
@@ -3878,14 +4079,14 @@ UT_TEST(test_objsize_vreg_facts)
   UT_ASSERT(!objsize_vreg_fact_get_strlen(NULL, 5, &m));
   objsize_vreg_fact_record(NULL, 5, 1, 1, 0, 0); /* no-op */
   objsize_vreg_fact_record(&ut_fake_ir, -1, 1, 1, 0, 0);
-  UT_ASSERT_EQ(objsize_vreg_fact_count, 1); /* unchanged */
+  UT_ASSERT_EQ(ut_fake_ir.objsize_vreg_fact_count, 1); /* unchanged */
 
-  /* switching to a different IR flushes the table */
+  /* the facts belong to one IR: another IR sees none of them and keeps its own */
   UT_ASSERT(!objsize_vreg_fact_get_max(&other_ir, 5, &m));
-  UT_ASSERT_EQ(objsize_vreg_fact_count, 0);
+  UT_ASSERT_EQ(other_ir.objsize_vreg_fact_count, 0);
+  UT_ASSERT_EQ(ut_fake_ir.objsize_vreg_fact_count, 1);
 
-  objsize_fact_ir = NULL;
-  objsize_vreg_fact_count = 0;
+  ut_fake_ir.objsize_vreg_fact_count = 0;
   return 0;
 }
 
@@ -4717,7 +4918,10 @@ UT_TEST(test_nested_callee_has_genuine_capture)
   fsym.type.ref = &fref; /* function with no parameters yet */
   fref.next = NULL;
   nf.sym = &fsym;
+  static int captured_tokens[1];
   nf.nb_captured = 1;
+  nf.cap_captured = 1;
+  nf.captured_tokens = captured_tokens;
   nf.captured_tokens[0] = TOK_IDENT + 5;
   nf.func_str = NULL;
 

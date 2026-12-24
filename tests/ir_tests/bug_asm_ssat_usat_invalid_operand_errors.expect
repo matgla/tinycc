@@ -1,0 +1,20 @@
+[SSAT_IMM0]
+bug_asm_ssat_usat_invalid_operand_errors.c:9: error: ssat: saturation immediate out of range: #1..#32
+
+[SSAT_IMM33]
+bug_asm_ssat_usat_invalid_operand_errors.c:12: error: ssat: saturation immediate out of range: #1..#32
+
+[USAT_IMM32]
+bug_asm_ssat_usat_invalid_operand_errors.c:15: error: usat: saturation immediate out of range: #0..#31
+
+[SSAT_ASR32]
+bug_asm_ssat_usat_invalid_operand_errors.c:18: error: ssat: shift amount out of range: lsl takes #0..#31, asr takes #1..#31
+
+[USAT_LSL40]
+bug_asm_ssat_usat_invalid_operand_errors.c:21: error: usat: shift amount out of range: lsl takes #0..#31, asr takes #1..#31
+
+[SSAT_SP]
+bug_asm_ssat_usat_invalid_operand_errors.c:24: error: ssat: register operand must not be sp or pc
+
+[SSAT_PC]
+bug_asm_ssat_usat_invalid_operand_errors.c:27: error: ssat: register operand must not be sp or pc

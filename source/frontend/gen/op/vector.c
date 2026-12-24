@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -168,13 +169,13 @@ static int64_t eval_vec_const_op(int op, int64_t a, int64_t b, int is_unsigned)
   case TOK_NE:
     return (a != b) ? (int64_t)-1 : 0;
   case TOK_LT:
-    return (a < b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a < (uint64_t)b : a < b) ? (int64_t)-1 : 0;
   case TOK_GT:
-    return (a > b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a > (uint64_t)b : a > b) ? (int64_t)-1 : 0;
   case TOK_LE:
-    return (a <= b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a <= (uint64_t)b : a <= b) ? (int64_t)-1 : 0;
   case TOK_GE:
-    return (a >= b) ? (int64_t)-1 : 0;
+    return (is_unsigned ? (uint64_t)a >= (uint64_t)b : a >= b) ? (int64_t)-1 : 0;
   case TOK_ULT:
     return ((uint64_t)a < (uint64_t)b) ? (int64_t)-1 : 0;
   case TOK_UGT:
@@ -195,6 +196,33 @@ void attach_const_init_to_temp(int frame_offset, int size, const unsigned char *
   memcpy(f->const_init_data, data, size);
   f->const_init_size = size;
   f->const_init_valid = 1;
+}
+
+/* Forget the captured initializer bytes of the local array sv names when
+ * its address decays to a pointer.  A plain local array is pushed as
+ * VT_LOCAL without VT_LVAL, so the decay never reaches gaddrof (which only
+ * invalidates VT_LOCAL|VT_LVAL values), yet the resulting pointer can be
+ * written through and desync the buffer.  Callers keep the buffer only
+ * when the decay is immediately dereferenced or subscripted, which
+ * produces an lvalue find_sv_const_init can still match by offset. */
+void const_init_forget_local_addr(const SValue *sv)
+{
+  if (nocode_wanted || unevaluated_operand)
+    return;
+  if ((sv->r & VT_VALMASK) != VT_LOCAL || !(sv->type.t & VT_ARRAY) || (sv->type.t & VT_VLA))
+    return;
+  int addr = (int)sv->c.i;
+  for (Sym *s = local_stack; s; s = s->prev)
+  {
+    SymLocalFacts *f = sym_facts_peek(s);
+    if (!f || !f->const_init_data || !f->const_init_valid || f->const_init_in_progress)
+      continue;
+    if ((int)s->c == addr)
+    {
+      f->const_init_valid = 0;
+      break;
+    }
+  }
 }
 
 /* A loop head or a label can be re-entered by a backward jump from code that
@@ -351,13 +379,10 @@ static int vec_ir_op_is_pure(TCCIRState *ir, IRQuadCompact *q)
   case TCCIR_OP_SHR:
   case TCCIR_OP_PDIV:
   case TCCIR_OP_UDIV:
-  case TCCIR_OP_CMP:
   case TCCIR_OP_SETIF:
-  case TCCIR_OP_TEST_ZERO:
   case TCCIR_OP_SELECT:
   case TCCIR_OP_LOAD:
   case TCCIR_OP_LOAD_INDEXED:
-  case TCCIR_OP_LOAD_POSTINC:
   case TCCIR_OP_LEA:
   case TCCIR_OP_UBFX:
   case TCCIR_OP_SBFX:
@@ -449,7 +474,7 @@ static int vec_recipe_elem_type_ok(const CType *t, int elem_size)
 
 /* Find the recipe describing `sv`, or -1.  `sv` must be the untouched result
  * SValue a previous gen_op_vector pushed. */
-static int vec_recipe_lookup(const SValue *sv, int elem_count, int elem_size)
+static int vec_recipe_lookup(const SValue *sv, int elem_count, int elem_size, CType elem_type)
 {
   int k;
   if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LOCAL | VT_LVAL))
@@ -464,6 +489,8 @@ static int vec_recipe_lookup(const SValue *sv, int elem_count, int elem_size)
     if (r->res_vr != sv->vr || r->res_loc != (int)sv->c.i)
       continue;
     if (r->elem_count != elem_count || r->elem_size != elem_size)
+      continue;
+    if (((elem_type.t ^ r->res_elem_type.t) & (VT_UNSIGNED | VT_BTYPE)) != 0)
       continue;
     if (!vec_range_is_noppable(r->ir_start, r->ir_end))
       continue;
@@ -725,9 +752,9 @@ void gen_op_vector(int op)
   if (!nocode_wanted && vec_recipe_elem_type_ok(&elem_type, elem_size))
   {
     if (!scalar_left)
-      left_node = vec_recipe_lookup(&left_sv, elem_count, elem_size);
+      left_node = vec_recipe_lookup(&left_sv, elem_count, elem_size, elem_type);
     if (!scalar_right)
-      right_node = vec_recipe_lookup(&right_sv, elem_count, elem_size);
+      right_node = vec_recipe_lookup(&right_sv, elem_count, elem_size, elem_type);
   }
 
   /* Allocate a temp stack slot for the result vector */
@@ -895,11 +922,74 @@ void gen_op_vector(int op)
   }
 }
 
+/* Element-wise unary floating negation on a GCC vector, preserving signed zero. */
+void gen_vec_fneg(void)
+{
+  CType vec_type = vtop->type;
+  CType elem_type = vec_type.ref->type;
+  int elem_align;
+  int elem_size = type_size(&elem_type, &elem_align);
+  int elem_count = vector_elem_count(&vec_type);
+  int vec_size = vec_type.ref->c;
+  int res_vr, res_loc;
+  int elem_bt = elem_type.t & VT_BTYPE;
+  SValue src_sv = vtop[0];
+  vtop--;
+
+  res_loc = get_temp_local_var(vec_size, vec_size > 8 ? 8 : vec_size, &res_vr);
+
+  for (int i = 0; i < elem_count; i++)
+  {
+    int offset = i * elem_size;
+    SValue res_base_sv;
+
+    vec_push_operand_elem(&src_sv, 0, 0, NULL, &elem_type, elem_size, 0, i);
+
+    if (elem_bt == VT_HALF || elem_bt == VT_BF16)
+    {
+      gen_cast_s(VT_FLOAT);
+      gen_opif(TOK_NEG);
+      gen_cast(&elem_type);
+    }
+    else
+    {
+      gen_opif(TOK_NEG);
+    }
+
+    memset(&res_base_sv, 0, sizeof(res_base_sv));
+    res_base_sv.type = vec_type;
+    res_base_sv.r = VT_LOCAL | VT_LVAL;
+    res_base_sv.vr = res_vr;
+    res_base_sv.c.i = res_loc;
+
+    vpushv(&res_base_sv);
+    gaddrof();
+    vtop->type = char_pointer_type;
+    vpushi(offset);
+    gen_op('+');
+    vtop->type = elem_type;
+    vtop->r |= VT_LVAL;
+    vswap();
+    vstore();
+    vpop();
+  }
+
+  {
+    SValue result;
+    memset(&result, 0, sizeof(result));
+    result.type = vec_type;
+    result.r = VT_LOCAL | VT_LVAL;
+    result.vr = res_vr;
+    result.c.i = res_loc;
+    vpushv(&result);
+  }
+}
+
 /* Generate vector element subscript access: vec[index] → element lvalue.
  * Called from the postfix '[]' handler when the base (vtop[-1]) is a
  * GCC vector type.  vtop[-1] = vector lvalue, vtop[0] = integer index.
  * Replaces both with a scalar lvalue of the vector's element type. */
-void gen_vec_subscript(void)
+void gen_vec_subscript(int user_addr)
 {
   CType elem_type;
   int elem_size, elem_align;
@@ -917,7 +1007,10 @@ void gen_vec_subscript(void)
   /* Stack: vtop[-1] = vector lvalue, vtop[0] = byte_offset */
   /* Swap so the vector is on top, then take its address */
   vswap();
-  gaddrof();                      /* LEA: address of vector base in a vreg */
+  if (user_addr)
+    gaddrof_user();
+  else
+    gaddrof();                      /* LEA: address of vector base in a vreg */
   vtop->type = char_pointer_type; /* treat as char* for byte arithmetic */
   vswap();                        /* restore: vtop[-1]=char*, vtop[0]=byte_offset */
 

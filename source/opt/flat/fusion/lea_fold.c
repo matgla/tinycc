@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -253,6 +263,25 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
       continue;
     if (TCCIR_DECODE_VREG_TYPE(lea_vr) != TCCIR_VREG_TYPE_TEMP)
       continue;
+    /* A second definition of lea_vr anywhere in the function (e.g. the other
+     * arm of a ternary meeting at a join label) would be dropped if this
+     * LEA were folded directly into the use. */
+    {
+      int def_cnt = 0;
+      LfCursor dcur;
+      lf_cursor_init(&dcur, &occ, lea_vr, -1, n);
+      for (int k = lf_cursor_next(&dcur); k >= 0 && def_cnt < 2; k = lf_cursor_next(&dcur))
+      {
+        IRQuadCompact *dq = &ir->compact_instructions[k];
+        if (dq->op == TCCIR_OP_NOP || !irop_config[dq->op].has_dest)
+          continue;
+        IROperand dd = tcc_ir_op_get_dest(ir, dq);
+        if (irop_dest_defines_vreg(dd) && irop_get_vreg(dd) == lea_vr)
+          def_cnt++;
+      }
+      if (def_cnt != 1)
+        continue;
+    }
     /* ir_opt_du_uses records STORE's dest slot as a definition, not a use, so
      * it undercounts real uses of T (a STORE derefs through T) and once folded
      * `LEA T; *T read; *T write` into a dangling `*T write`. Count uses by an
@@ -357,12 +386,14 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
        * side is_lval=0: a DEREF flag means the ADD reads the value stored at
        * lea_vr (loaded-pointer arithmetic), which must not fold to a slot. */
       int ok = 0;
-      if (irop_has_vreg(a1) && irop_get_vreg(a1) == lea_vr && !a1.is_lval && irop_get_tag(a2) == IROP_TAG_IMM32)
+      if (irop_has_vreg(a1) && irop_get_vreg(a1) == lea_vr && !a1.is_lval &&
+          irop_get_tag(a2) == IROP_TAG_IMM32 && !a2.is_lval)
       {
         add_offset = (int32_t)a2.u.imm32;
         ok = 1;
       }
-      else if (irop_has_vreg(a2) && irop_get_vreg(a2) == lea_vr && !a2.is_lval && irop_get_tag(a1) == IROP_TAG_IMM32)
+      else if (irop_has_vreg(a2) && irop_get_vreg(a2) == lea_vr && !a2.is_lval &&
+               irop_get_tag(a1) == IROP_TAG_IMM32 && !a1.is_lval)
       {
         add_offset = (int32_t)a1.u.imm32;
         ok = 1;
@@ -485,6 +516,7 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
                                                      width_op.btype);
               stack_op.is_unsigned = width_op.is_unsigned;
               stack_op.is_complex = width_op.is_complex;
+              irop_copy_ldouble(&stack_op, width_op);
               /* An indexed access keeps its marks on the base operand. */
               irop_carry_access_marks(&stack_op, base);
 
@@ -566,6 +598,7 @@ int tcc_ir_opt_lea_fold(TCCIRState *ir)
                                   /*is_param_flag*/ (int)lea_src.is_param, old_op.btype);
       new_op.is_unsigned = old_op.is_unsigned;
       new_op.is_complex = old_op.is_complex; /* btype FLOAT32/64 + complex = two halves */
+      irop_copy_ldouble(&new_op, old_op);
       /* The access is the same one: its volatility and alignment marks go
        * with it.  Left unmarked, it reads as volatile in any function that
        * touches volatile memory at all (tcc_ir_access_is_volatile). */

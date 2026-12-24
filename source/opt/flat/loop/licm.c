@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "licm.h"
@@ -100,6 +110,20 @@ static int vreg_addr_taken_anywhere(TCCIRState *ir, int32_t vreg)
   return 0;
 }
 
+/* Does q define a variable whose address is taken?  That writes the variable's
+ * home, which a pointer may read, and the instruction-level checks do not see
+ * it: such a def is a VAR dest, not an lvalue store. */
+static int licm_q_defines_addressed_var(TCCIRState *ir, const IRQuadCompact *q)
+{
+  if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+    return 0;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  if (!irop_dest_defines_vreg(d))
+    return 0;
+  int32_t vr = irop_get_vreg(d);
+  return vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR && vreg_addr_taken_anywhere(ir, vr);
+}
+
 /* Does the loop body contain anything that could modify memory a PURE function
  * might read?  PR20100: a PURE function (as opposed to CONST) reads global/heap
  * memory, so its result is only loop-invariant if that memory is unchanged
@@ -188,6 +212,9 @@ typedef struct {
   Sym *sym;
   int64_t addend;
   int btype;
+  int is_unsigned;  /* extension of the load: a signed and an unsigned read of
+                     * the same bytes must NOT share one temp (the second read
+                     * would be extended the wrong way) */
   IROperand src_op;   /* the exact global-deref operand, for the preheader LOAD */
   int32_t tmp;
 } GLHCand;
@@ -241,6 +268,65 @@ static int glh_single_def_of(TCCIRState *ir, int32_t vr)
  * NON-IMMEDIATE component somewhere in the chain excludes everything it can
  * produce.  A weak symbol is refused for the same reason that pass refuses
  * one: it can be interposed onto another definition. */
+/* True when op is provably a non-address displacement (cannot carry the base
+ * of another object, including via uintptr_t address differences). */
+static int glh_is_disp(TCCIRState *ir, IROperand op, int depth)
+{
+  if (irop_is_immediate(op))
+    return 1;
+  if (depth <= 0 || op.tag != IROP_TAG_VREG || irop_is_local(op))
+    return 0;
+  if (op.is_lval) {
+    int bt = irop_get_btype(op);
+    return bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
+  }
+  int32_t vr = irop_get_vreg(op);
+  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+    return 0;
+  int def = glh_single_def_of(ir, vr);
+  if (def < 0)
+    return 0;
+  IRQuadCompact *dq = &ir->compact_instructions[def];
+  IROperand s1 = tcc_ir_op_get_src1(ir, dq);
+  switch (dq->op) {
+  case TCCIR_OP_ASSIGN:
+    return glh_is_disp(ir, s1, depth - 1);
+  case TCCIR_OP_LOAD: {
+    int bt = irop_get_btype(s1);
+    return bt == IROP_BTYPE_INT8 || bt == IROP_BTYPE_INT16;
+  }
+  case TCCIR_OP_AND: {
+    IROperand s2 = tcc_ir_op_get_src2(ir, dq);
+    if (irop_is_immediate(s2) && (uint32_t)irop_get_imm32(s2) <= 0xFFFFu)
+      return 1;
+    if (irop_is_immediate(s1) && (uint32_t)irop_get_imm32(s1) <= 0xFFFFu)
+      return 1;
+    return glh_is_disp(ir, s1, depth - 1) && glh_is_disp(ir, s2, depth - 1);
+  }
+  case TCCIR_OP_SHR: {
+    IROperand s2 = tcc_ir_op_get_src2(ir, dq);
+    if (irop_is_immediate(s2) && (uint32_t)irop_get_imm32(s2) >= 16u)
+      return 1;
+    return glh_is_disp(ir, s1, depth - 1) && glh_is_disp(ir, s2, depth - 1);
+  }
+  case TCCIR_OP_ADD:
+  case TCCIR_OP_SUB:
+  case TCCIR_OP_MUL:
+  case TCCIR_OP_DIV:
+  case TCCIR_OP_UDIV:
+  case TCCIR_OP_IMOD:
+  case TCCIR_OP_UMOD:
+  case TCCIR_OP_SHL:
+  case TCCIR_OP_SAR:
+  case TCCIR_OP_OR:
+  case TCCIR_OP_XOR:
+    return glh_is_disp(ir, s1, depth - 1) &&
+           glh_is_disp(ir, tcc_ir_op_get_src2(ir, dq), depth - 1);
+  default:
+    return 0;
+  }
+}
+
 static Sym *glh_addr_confined_sym(TCCIRState *ir, IROperand addr, int saw_var, int depth)
 {
   if (irop_get_tag(addr) == IROP_TAG_SYMREF && !addr.is_lval && !irop_is_local(addr)) {
@@ -263,14 +349,27 @@ static Sym *glh_addr_confined_sym(TCCIRState *ir, IROperand addr, int saw_var, i
   if (dq->op != TCCIR_OP_ASSIGN && dq->op != TCCIR_OP_ADD && dq->op != TCCIR_OP_SUB)
     return NULL;
   IROperand s1 = tcc_ir_op_get_src1(ir, dq);
+  /* an operand read from memory is not the address it was read from */
+  if (s1.is_lval)
+    return NULL;
   if (dq->op == TCCIR_OP_ASSIGN)
     return glh_addr_confined_sym(ir, s1, saw_var, depth - 1);
   IROperand s2 = tcc_ir_op_get_src2(ir, dq);
-  /* One side carries the object, the other the displacement. */
-  if (irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval)
+  if (s2.is_lval)
+    return NULL;
+  /* One side carries the object, the other a provable displacement. */
+  if (irop_get_tag(s1) == IROP_TAG_SYMREF && !s1.is_lval) {
+    if (!glh_is_disp(ir, s2, 4))
+      return NULL;
     return glh_addr_confined_sym(ir, s1, saw_var || !irop_is_immediate(s2), depth - 1);
-  if (dq->op == TCCIR_OP_ADD && irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval)
+  }
+  if (dq->op == TCCIR_OP_ADD && irop_get_tag(s2) == IROP_TAG_SYMREF && !s2.is_lval) {
+    if (!glh_is_disp(ir, s1, 4))
+      return NULL;
     return glh_addr_confined_sym(ir, s2, saw_var || !irop_is_immediate(s1), depth - 1);
+  }
+  if (!glh_is_disp(ir, s2, 4))
+    return NULL;
   return glh_addr_confined_sym(ir, s1, saw_var || !irop_is_immediate(s2), depth - 1);
 }
 
@@ -372,7 +471,7 @@ static int glh_writes_sym(const GLHWrites *w, const Sym *sym)
   if (w->unknown)
     return 1;
   for (int i = 0; i < w->n; i++)
-    if (w->syms[i] == sym)
+    if (sym_may_same_object(w->syms[i], sym))
       return 1;
   return 0;
 }
@@ -397,6 +496,17 @@ static void glh_shift_after(IRLoops *loops, int after_li, int pos, int delta)
     if (o->preheader_idx >= pos) o->preheader_idx += delta;
   }
   tcc_ir_loops_shift_bodies(loops, after_li + 1, -1, pos, delta);
+}
+
+/* Whether q is an `asm goto` naming a label in [lo, hi]. */
+static int licm_asm_goto_into(TCCIRState *ir, const IRQuadCompact *q, int lo, int hi)
+{
+  if (q->op != TCCIR_OP_INLINE_ASM)
+    return 0;
+  for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+    if (t >= lo && t <= hi)
+      return 1;
+  return 0;
 }
 
 static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
@@ -431,7 +541,8 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         int jt = (int)tcc_ir_op_dest_imm(ir, jq);
         if (jt >= loop->header_idx && jt <= loop->end_idx)
           bad = 1;
-      } else if (jq->op == TCCIR_OP_SWITCH_TABLE || jq->op == TCCIR_OP_IJUMP) {
+      } else if (jq->op == TCCIR_OP_SWITCH_TABLE || jq->op == TCCIR_OP_IJUMP ||
+                 licm_asm_goto_into(ir, jq, loop->header_idx, loop->end_idx)) {
         bad = 1;
       }
     }
@@ -459,7 +570,7 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         if (side == 0 && !irop_config[q->op].has_src1) continue;
         if (side == 1 && !irop_config[q->op].has_src2) continue;
         IROperand op = tcc_ir_op_get_src1_or_2(ir, q, side != 0);
-        if (!glh_operand_is_global_value(op))
+        if (!glh_operand_is_global_value(op) || tcc_ir_access_is_volatile(ir, op))
           continue;
         IRPoolSymref *ref = irop_get_symref_ex(ir, op);
         if (!ref || !ref->sym || (ref->sym->type.t & VT_VOLATILE))
@@ -467,15 +578,26 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         if (ref->sym->a.weak || glh_writes_sym(&writes, ref->sym))
           continue;
         int bt = irop_get_btype(op);
+        /* Do not speculate a constant-offset global read outside the object. */
+        if (ref->addend != 0)
+        {
+          int align = 0;
+          int symsz = type_size(&ref->sym->type, &align);
+          int accsz = (bt == IROP_BTYPE_INT8) ? 1 : (bt == IROP_BTYPE_INT16) ? 2 :
+                      (bt == IROP_BTYPE_INT64 || bt == IROP_BTYPE_FLOAT64) ? 8 : 4;
+          if (ref->addend < 0 || symsz <= 0 || (int64_t)ref->addend + accsz > symsz)
+            continue;
+        }
         int seen = 0;
         for (int c = 0; c < ncand; c++)
-          if (cand[c].sym == ref->sym && cand[c].addend == ref->addend && cand[c].btype == bt) {
+          if (cand[c].sym == ref->sym && cand[c].addend == ref->addend && cand[c].btype == bt && cand[c].is_unsigned == op.is_unsigned) {
             seen = 1; break;
           }
         if (!seen && ncand < GLH_MAX_PER_LOOP) {
           cand[ncand].sym = ref->sym;
           cand[ncand].addend = ref->addend;
           cand[ncand].btype = bt;
+          cand[ncand].is_unsigned = op.is_unsigned;
           cand[ncand].src_op = op;
           cand[ncand].tmp = -1;
           ncand++;
@@ -501,14 +623,14 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
         if (side == 0 && !irop_config[q->op].has_src1) continue;
         if (side == 1 && !irop_config[q->op].has_src2) continue;
         IROperand op = tcc_ir_op_get_src1_or_2(ir, q, side != 0);
-        if (!glh_operand_is_global_value(op))
+        if (!glh_operand_is_global_value(op) || tcc_ir_access_is_volatile(ir, op))
           continue;
         IRPoolSymref *ref = irop_get_symref_ex(ir, op);
         if (!ref || !ref->sym)
           continue;
         int bt = irop_get_btype(op);
         for (int c = 0; c < ncand; c++) {
-          if (cand[c].sym == ref->sym && cand[c].addend == ref->addend && cand[c].btype == bt) {
+          if (cand[c].sym == ref->sym && cand[c].addend == ref->addend && cand[c].btype == bt && cand[c].is_unsigned == op.is_unsigned) {
             IROperand nv = irop_make_vreg(cand[c].tmp, bt);
             nv.is_unsigned = op.is_unsigned;
             if (side == 0) tcc_ir_set_src1(ir, idx, nv);
@@ -530,6 +652,7 @@ static int tcc_ir_hoist_invariant_global_loads(TCCIRState *ir, IRLoops *loops)
       dest.is_unsigned = cand[c].src_op.is_unsigned;
       IRQuadCompact ld = {0};
       ld.op = TCCIR_OP_LOAD;
+      ld.orig_index = tcc_ir_fresh_orig_index(ir);
       ld.operand_base = tcc_ir_pool_add(ir, dest);
       tcc_ir_pool_add(ir, cand[c].src_op);
       tcc_ir_pool_add(ir, IROP_NONE);
@@ -598,6 +721,14 @@ static void licm_move_jump_target_off_nop(TCCIRState *ir, int nop_pos)
     t++;
   if (t >= n)
     return;
+  /* `t` is another block when something already jumps there, an inner loop's
+   * header say: what a later hoist puts in front of it must not be skipped. */
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if ((q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) && (int)tcc_ir_op_dest_imm(ir, q) == t)
+      return;
+  }
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -687,6 +818,10 @@ static int licm_max_vreg_pos(TCCIRState *ir)
   return max;
 }
 
+/* As cfg_loop_may_clobber_memory, and a write to a VAR whose address is taken
+ * writes memory too: `p = &a; while (..) { s += *p; a++; }` kept *p in the loop. */
+static int licm_loop_may_clobber(TCCIRState *ir, IRCFG *cfg, const uint8_t *in_loop, LicmVregSet *addr_taken);
+
 /* Does q read or write vr, a real vreg?  LICM asks this for every instruction of a
  * loop, for every candidate. */
 static int licm_quad_mentions_vr(TCCIRState *ir, const IRQuadCompact *q, int32_t vr)
@@ -733,6 +868,34 @@ static int licm_addr_taken(TCCIRState *ir, LicmVregSet *set, int32_t vr)
   return set->bits[key];
 }
 
+/* cfg_loop_may_clobber_memory, and a definition of an address-taken variable:
+ * it writes the variable's home, which a pointer loaded in the loop may read
+ * (`u = ...; ... **pp` with *pp == &u).  Such a def is a VAR dest, not an
+ * lvalue store, so the instruction-level check does not see it. */
+static int licm_loop_may_clobber(TCCIRState *ir, IRCFG *cfg, const uint8_t *in_loop, LicmVregSet *addr_taken)
+{
+  if (cfg_loop_may_clobber_memory(ir, cfg, in_loop))
+    return 1;
+  for (int bi = 0; bi < cfg->num_blocks; bi++)
+  {
+    if (!in_loop[bi])
+      continue;
+    for (int ii = cfg->blocks[bi].start_idx; ii < cfg->blocks[bi].end_idx; ii++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[ii];
+      if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+        continue;
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (!irop_dest_defines_vreg(d))
+        continue;
+      int32_t vr = irop_get_vreg(d);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR && licm_addr_taken(ir, addr_taken, vr))
+        return 1;
+    }
+  }
+  return 0;
+}
+
 static int licm_is_direct_var_read(TCCIRState *ir, LicmVregSet *addr_taken, IROperand op)
 {
   int32_t vr = irop_get_vreg(op);
@@ -743,6 +906,28 @@ static int licm_is_direct_var_read(TCCIRState *ir, LicmVregSet *addr_taken, IROp
   if (irop_access_is_volatile(op))
     return 0;
   return !licm_addr_taken(ir, addr_taken, vr);
+}
+
+/* x86_64: `T <- V [LOAD]` of a named local whose address is never taken --
+ * a register value once promoted, and a slot read that cannot fault before:
+ * as speculatable as arithmetic (ssa:licm's x86 extension). */
+static int licm_x86_var_read(TCCIRState *ir, LicmVregSet *addr_taken, IRQuadCompact *q)
+{
+#ifdef TCC_TARGET_X86_64
+  if (q->op != TCCIR_OP_LOAD)
+    return 0;
+  const IROperand s = tcc_ir_op_get_src1(ir, q);
+  if (!licm_is_direct_var_read(ir, addr_taken, s))
+    return 0;
+  /* an int (a loop counter, an index): a pointer copy hoisted out of its
+     loop hid the alias of a later deref from store-load forwarding
+     (bug_ptr_local_fwd_multidef_copy: s += *q with q = &a and a++) */
+  IRLiveInterval *li = tcc_ir_get_live_interval(ir, irop_get_vreg(s));
+  return li && !li->is_llong && !li->is_float && !li->is_complex;
+#else
+  (void)ir, (void)addr_taken, (void)q;
+  return 0;
+#endif
 }
 
 /* How many instructions write each vreg.  The ones outside a loop are this less
@@ -839,7 +1024,7 @@ static LicmVInfo *licm_vt_add(LicmVTab *t, int32_t vr)
 static int licm_is_direct_slot_read(IROperand op)
 {
   return irop_get_tag(op) == IROP_TAG_STACKOFF && op.is_lval && irop_is_local(op) &&
-         !irop_is_llocal(op) && irop_get_vreg(op) == -1;
+         !irop_is_llocal(op) && irop_get_vreg(op) == -1 && !irop_access_is_volatile(op);
 }
 
 /* Callees that touch only the bytes their pointer arguments name and neither
@@ -907,6 +1092,9 @@ static int licm_slot_addr_escapes(TCCIRState *ir, IRCFG *cfg, const uint8_t *in_
   int slot_size = ir_opt_store_btype_size_bytes(irop_get_btype(slot));
   int64_t slot_end = slot_base + (slot_size > 0 ? slot_size : 1);
 
+  /* a nested function names the slot through the static chain */
+  if (ir->captured_count > 0 || ir->has_static_chain || tcc_state->nb_nested_funcs > 0)
+    return 1;
   for (int i = 0; i < ir->next_instruction_index; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -956,7 +1144,7 @@ static int licm_slot_addr_escapes(TCCIRState *ir, IRCFG *cfg, const uint8_t *in_
     if (q->op != TCCIR_OP_FUNCCALLVAL && q->op != TCCIR_OP_FUNCCALLVOID)
       continue;
     callee = tcc_ir_op_src1_sym(ir, q);
-    if (!callee || !licm_name_is_noncapturing_mem(get_tok_str(callee->v, NULL)))
+    if (!callee || !licm_name_is_noncapturing_mem(ir_opt_helper_table_name(callee)))
       continue;
     if (licm_instr_in_loop(cfg, in_loop, i))
       continue;
@@ -1227,7 +1415,7 @@ static int fph_loop_def(TCCIRState *ir, IRLoop *loop, int32_t vr, int *def_idx)
       continue;
     if (!IR_SLOT_HOLDS(dest, ir, q, vr, real))
       continue;
-    if (tcc_ir_op_dest_is_lval(ir, q))
+    if (!irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q)))
       continue;
     {
       *def_idx = idx;
@@ -1236,6 +1424,16 @@ static int fph_loop_def(TCCIRState *ir, IRLoop *loop, int32_t vr, int *def_idx)
     }
   }
   return n;
+}
+
+/* The vreg operand O is read as a value: a VREG, or a variable's own slot
+   named in place (lval STACKOFF, irop_is_vreg_value) -- the same value, a
+   local `T *p` usually comes that way.  -1 for anything else. */
+static int32_t fph_value_vreg(IROperand o)
+{
+  if (irop_is_none(o) || !irop_is_vreg_value(o))
+    return -1;
+  return irop_get_vreg(o);
 }
 
 /* Resolve an address vreg to (root, constant offset).  Root: a PARAM, a VAR
@@ -1266,27 +1464,26 @@ static int fph_strip_ex(TCCIRState *ir, IRLoop *loop, int32_t vr, int depth, int
   IRQuadCompact *q = &ir->compact_instructions[def_idx];
   if (q->op == TCCIR_OP_ASSIGN)
   {
-    IROperand s = tcc_ir_op_get_src1(ir, q);
-    if (s.is_lval || irop_get_tag(s) != IROP_TAG_VREG || irop_get_vreg(s) < 0)
+    int32_t s = fph_value_vreg(tcc_ir_op_get_src1(ir, q));
+    if (s < 0)
       return 0;
-    return fph_strip_ex(ir, loop, irop_get_vreg(s), depth - 1, acc, root, off);
+    return fph_strip_ex(ir, loop, s, depth - 1, acc, root, off);
   }
   if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
   {
     IROperand s1 = tcc_ir_op_get_src1(ir, q), s2 = tcc_ir_op_get_src2(ir, q);
     int64_t delta;
     int32_t base_vr;
-    if (irop_get_tag(s2) == IROP_TAG_IMM32 && !irop_is_sym(s2) && !s2.is_lval && irop_get_tag(s1) == IROP_TAG_VREG &&
-        !s1.is_lval)
+    if (irop_get_tag(s2) == IROP_TAG_IMM32 && !irop_is_sym(s2) && !s2.is_lval && fph_value_vreg(s1) >= 0)
     {
       delta = tcc_ir_op_src2_imm(ir, q);
-      base_vr = irop_get_vreg(s1);
+      base_vr = fph_value_vreg(s1);
     }
     else if (q->op == TCCIR_OP_ADD && irop_get_tag(s1) == IROP_TAG_IMM32 && !irop_is_sym(s1) && !s1.is_lval &&
-             irop_get_tag(s2) == IROP_TAG_VREG && !s2.is_lval)
+             fph_value_vreg(s2) >= 0)
     {
       delta = tcc_ir_op_src1_imm(ir, q);
-      base_vr = irop_get_vreg(s2);
+      base_vr = fph_value_vreg(s2);
     }
     else
       return 0;
@@ -1311,9 +1508,10 @@ static void fph_note_write_placed(TCCIRState *ir, IRLoop *loop, int qidx, FPHLoc
                                   int variable_off);
 
 /* -fyasc-facts (O4): a candidate read through an exclusive parameter
- * (`T * restrict view`, `T * owned`): nothing the loop reaches by another
- * pointer is that memory.  A call writes it only when handed a pointer that
- * may derive from the parameter, through a parameter that may write. */
+ * (`T * restrict view`, `T * owned`), or (O2) through a fresh `owned` call
+ * result: nothing the loop reaches by another pointer is that memory.  A
+ * call writes it only when handed a pointer that may derive from the root,
+ * through a parameter that may write (a `drop` parameter does). */
 static int fph_yf_excl(const struct YfAlias *ya, const FPHLoc *l)
 {
   return ya ? tcc_ir_yf_alias_excl(ya, l->root) : 0;
@@ -1342,10 +1540,12 @@ static int fph_yf_call_args(TCCIRState *ir, int call_idx, int32_t *w)
     uint32_t enc = (uint32_t)tcc_ir_op_src2_imm(ir, p);
     if (TCCIR_DECODE_CALL_ID(enc) != cid)
       continue;
-    IROperand a = tcc_ir_op_get_src1(ir, p);
-    int32_t vr = irop_is_none(a) ? -1 : irop_get_vreg(a);
+    /* the pointer handed on: a VREG or a variable read in place (a value
+       loaded from memory cannot derive from a root: storing one is not a
+       use the facts allow) */
+    int32_t vr = fph_value_vreg(tcc_ir_op_get_src1(ir, p));
     int ro = 0;
-    if (vr < 0 || a.is_lval || irop_is_immediate(a))
+    if (vr < 0)
       continue;
     if (tcc_ir_yf_param(ir, cid, TCCIR_DECODE_PARAM_IDX(enc), &ro) && ro)
       continue;
@@ -1421,6 +1621,12 @@ static void fph_note_write(TCCIRState *ir, IRLoop *loop, int qidx, FPHLoc *locs,
       kill_all = 1;
       why = "memory hazard";
     }
+  }
+  else if (licm_q_defines_addressed_var(ir, q))
+  {
+    /* `p = &a; while (..) { s += *p; a++; }`: *p is a's home */
+    kill_all = 1;
+    why = "address-taken variable";
   }
   else
   {
@@ -1616,25 +1822,39 @@ static void fph_exec_check(TCCIRState *ir, IRLoop *loop, FPHLoc *locs, int nlocs
   }
   if (hb >= 0)
   {
-    /* The fall-through into the header is the only edge from outside. */
-    int pb = cfg->instr_to_block[loop->header_idx - 1];
-    int falls = 0;
-    for (int si = 0; si < cfg->blocks[pb].num_succs; si++)
-      if (cfg->blocks[pb].succs[si] == hb)
-        falls = 1;
-    IRQuadCompact *pq = &ir->compact_instructions[loop->header_idx - 1];
-    /* A branch at the header's own index would be renumbered past the loads. */
-    if (!falls || pq->op == TCCIR_OP_JUMP ||
-        (pq->op == TCCIR_OP_JUMPIF && (int)tcc_ir_op_dest_imm(ir, pq) == loop->header_idx))
-      hb = -1;
-    for (int pi = 0; hb >= 0 && pi < cfg->blocks[hb].num_preds; pi++)
+    if (loop->header_idx == 0)
     {
-      int p = cfg->blocks[hb].preds[pi];
-      if (p != pb && !tcc_ir_cfg_dominates(cfg, hb, p))
+      /* Function entry falls straight into block 0; any predecessor of the
+       * header must be an internal back-edge dominated by hb. */
+      for (int pi = 0; hb >= 0 && pi < cfg->blocks[hb].num_preds; pi++)
+      {
+        int p = cfg->blocks[hb].preds[pi];
+        if (!tcc_ir_cfg_dominates(cfg, hb, p))
+          hb = -1;
+      }
+    }
+    else
+    {
+      /* The fall-through into the header is the only edge from outside. */
+      int pb = cfg->instr_to_block[loop->header_idx - 1];
+      int falls = 0;
+      for (int si = 0; si < cfg->blocks[pb].num_succs; si++)
+        if (cfg->blocks[pb].succs[si] == hb)
+          falls = 1;
+      IRQuadCompact *pq = &ir->compact_instructions[loop->header_idx - 1];
+      /* A branch at the header's own index would be renumbered past the loads. */
+      if (!falls || pq->op == TCCIR_OP_JUMP ||
+          (pq->op == TCCIR_OP_JUMPIF && (int)tcc_ir_op_dest_imm(ir, pq) == loop->header_idx))
+        hb = -1;
+      for (int pi = 0; hb >= 0 && pi < cfg->blocks[hb].num_preds; pi++)
+      {
+        int p = cfg->blocks[hb].preds[pi];
+        if (p != pb && !tcc_ir_cfg_dominates(cfg, hb, p))
+          hb = -1;
+      }
+      if (hb >= 0 && tcc_ir_cfg_dominates(cfg, hb, pb))
         hb = -1;
     }
-    if (hb >= 0 && tcc_ir_cfg_dominates(cfg, hb, pb))
-      hb = -1;
   }
   if (hb < 0)
   {
@@ -1766,7 +1986,9 @@ static int fph_emit_guard(TCCIRState *ir, int at, const FPHGuard *g)
 static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops)
 {
   int total = 0;
-  struct YfAlias *ya = ir->yf_nb_excl ? tcc_ir_yf_alias_new(ir, NULL) : NULL;
+  /* exclusive parameters (O4) and fresh owned call results (O2); NULL
+     when the function has neither */
+  struct YfAlias *ya = tcc_ir_yf_alias_new(ir, NULL);
   for (int li = 0; li < loops->num_loops; li++)
   {
     IRLoop *loop = &loops->loops[li];
@@ -1777,7 +1999,7 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
      * falls through to it -- from a plain preheader, or past the zero-trip
      * JUMPIF of a rotated loop.  A loop nested in another one is fine: the
      * loads then run once per outer trip. */
-    if (loop->header_idx < 1)
+    if (loop->header_idx < 0)
       continue;
     int bad = 0;
     for (int j = 0; j < ir->next_instruction_index && !bad; j++)
@@ -1785,6 +2007,10 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
       if (j >= loop->start_idx && j <= loop->end_idx)
         continue;
       IRQuadCompact *jq = &ir->compact_instructions[j];
+      /* an asm goto from outside enters past the loads, or closes a cycle
+       * the linear range does not hold */
+      if ((j < loop->start_idx || j > loop->end_idx) && licm_asm_goto_into(ir, jq, loop->header_idx, loop->end_idx))
+        bad = 1;
       if (jq->op == TCCIR_OP_JUMP || jq->op == TCCIR_OP_JUMPIF)
       {
         int jt = (int)tcc_ir_op_dest_imm(ir, jq);
@@ -1813,11 +2039,14 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
 
       if (q->op == TCCIR_OP_LOAD_INDEXED)
       {
-        /* Form A: standalone `T <- B [LOAD_INDEXED #imm]`. */
+        /* Form A: standalone `T <- B [LOAD_INDEXED #imm, #scale]`. */
         IROperand base = tcc_ir_op_get_src1(ir, q);
         IROperand s2 = tcc_ir_op_get_src2(ir, q);
+        IROperand sc = tcc_ir_op_get_scale(ir, q);
         IROperand dest = tcc_ir_op_get_dest(ir, q);
         if (irop_get_tag(s2) != IROP_TAG_IMM32 || irop_is_sym(s2) || s2.is_lval)
+          continue;
+        if (!irop_is_none(sc) && (irop_get_tag(sc) != IROP_TAG_IMM32 || irop_is_sym(sc) || sc.is_lval))
           continue;
         if (irop_get_tag(base) != IROP_TAG_VREG || base.is_lval || irop_get_vreg(base) < 0)
           continue;
@@ -1829,19 +2058,25 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
         int64_t off;
         if (!fph_strip_ex(ir, loop, irop_get_vreg(base), 4, 0, &root, &off))
           continue;
+        int shift = irop_is_none(sc) ? 2 : (int)irop_get_imm32(sc);
+        if (shift < 0 || shift > 31)
+          shift = 2;
+        int64_t byte_off = off + (int64_t)(int32_t)((uint32_t)tcc_ir_op_src2_imm32(ir, q) << shift);
+        if (byte_off < INT32_MIN || byte_off > INT32_MAX)
+          continue;
         /* Moving the def requires it to be the vreg's only one. */
         if (glh_single_def_of(ir, irop_get_vreg(dest)) != idx)
           continue;
         int found = -1;
         for (int c = 0; c < nlocs; c++)
-          if (locs[c].root == root && locs[c].off == off + tcc_ir_op_src2_imm(ir, q))
+          if (locs[c].root == root && locs[c].off == byte_off)
             found = c;
         if (found < 0 && nlocs < FPH_MAX_PER_LOOP)
         {
           found = nlocs++;
           memset(&locs[found], 0, sizeof(locs[found]));
           locs[found].root = root;
-          locs[found].off = off + tcc_ir_op_src2_imm(ir, q);
+          locs[found].off = byte_off;
           locs[found].width = ir_opt_store_btype_size_bytes(irop_get_btype(dest));
           locs[found].alive = 1;
           locs[found].marked = 1;
@@ -2022,11 +2257,13 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
       if (locs[c].form_a_idx >= 0)
       {
         /* Keep the moved instruction's identity for the backend side
-         * tables keyed by orig_index. */
-        IRQuadCompact *o = &ir->compact_instructions[locs[c].form_a_idx];
+         * tables keyed by orig_index.  The k loads so far moved it. */
+        IRQuadCompact *o = &ir->compact_instructions[locs[c].form_a_idx + (locs[c].form_a_idx >= insert_at ? k : 0)];
         lq.orig_index = o->orig_index;
         lq.line_num = o->line_num;
       }
+      else
+        lq.orig_index = tcc_ir_fresh_orig_index(ir);
       tcc_ir_insert_instruction_before(ir, insert_at + k, &lq);
       FPH_LOG("loop %d: hoisted field load (root=%d off=%lld form_a=%d) to preheader\n", li, locs[c].root,
               (long long)locs[c].off, locs[c].form_a_idx);
@@ -2041,6 +2278,7 @@ static int tcc_ir_hoist_invariant_field_ptr_loads(TCCIRState *ir, IRLoops *loops
       if (!locs[c].alive || locs[c].form_a_idx < 0)
         continue;
       int nop_pos = locs[c].form_a_idx + (locs[c].form_a_idx >= insert_at ? k : 0);
+      tcc_ir_labels_stay(ir, nop_pos);
       ir->compact_instructions[nop_pos].op = TCCIR_OP_NOP;
       licm_move_jump_target_off_nop(ir, nop_pos);
     }
@@ -2060,13 +2298,21 @@ int ssa_opt_licm_field_ptr_load(TCCIRState *ir)
 {
   if (!ir || tcc_ir_opt_pass_disabled("licm_field_ptr"))
     return 0;
-  IRLoops *loops = tcc_ir_detect_loops(ir);
-  if (!loops)
-    return 0;
   int changed = 0;
-  if (loops->num_loops > 0)
-    changed = tcc_ir_hoist_invariant_field_ptr_loads(ir, loops);
-  tcc_ir_free_loops(loops);
+  /* A second round: a header that held a load of its own (`i < c->len`) is a
+   * bare test only once that load is out, and only then can its copy guard the
+   * loads of the body. */
+  for (int round = 0; round < 2; round++)
+  {
+    IRLoops *loops = tcc_ir_detect_loops(ir);
+    if (!loops)
+      break;
+    int n = loops->num_loops > 0 ? tcc_ir_hoist_invariant_field_ptr_loads(ir, loops) : 0;
+    tcc_ir_free_loops(loops);
+    changed += n;
+    if (!n)
+      break;
+  }
   return changed;
 }
 
@@ -2172,6 +2418,12 @@ static int licm_op_is_speculatable(int op)
   case TCCIR_OP_SHL: case TCCIR_OP_SHR: case TCCIR_OP_SAR: case TCCIR_OP_ROR:
   case TCCIR_OP_ASSIGN: case TCCIR_OP_LEA:
     return 1;
+#ifdef TCC_TARGET_X86_64
+  /* x86_64: int -> long (cast.c: ZEXT, SHL/SAR 32) is one register; without
+     it every a[row][k] in an inner loop rebuilt its row base each trip */
+  case TCCIR_OP_ZEXT:
+    return 1;
+#endif
   default:
     return 0;
   }
@@ -2214,6 +2466,33 @@ static int licm_q_is_stable_load(TCCIRState *ir, IRQuadCompact *q)
     return s1.is_lval;
   IROperand s2 = tcc_ir_op_get_src2(ir, q);
   return !s1.is_lval && (licm_is_plain_reg(s2) || (irop_is_immediate(s2) && !irop_is_sym(s2) && !s2.is_lval));
+}
+
+/* An MLA `D <- A * B + C` whose product is the same on every trip: A and B
+ * immediates or registers nothing in the loop defines (or whose defs were
+ * hoisted), C anything.  The late LICM moves `T <- A * B` to the preheader
+ * and leaves `D <- T + C`: `r += d0 * 3 + x[i]` fused the invariant product
+ * into the loop's MLA (ssa:target_gens), out of reach of the plain hoist. */
+static int licm_mla_split_candidate(TCCIRState *ir, IRQuadCompact *q, const LicmVTab *defs)
+{
+  if (q->op != TCCIR_OP_MLA)
+    return 0;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  if (!licm_is_plain_reg(d) || irop_is_64bit(d))
+    return 0;
+  for (int side = 0; side < 2; side++)
+  {
+    IROperand o = tcc_ir_op_get_src1_or_2(ir, q, side != 0);
+    if (irop_is_immediate(o) && !irop_is_sym(o) && !o.is_lval && !irop_is_64bit(o))
+      continue;
+    if (!licm_is_plain_reg(o) || irop_is_64bit(o))
+      return 0;
+    const LicmVInfo *e = licm_vt_find(defs, irop_get_vreg(o));
+    if (e && !e->hoisted)
+      return 0;
+  }
+  IROperand c = tcc_ir_op_get_accum(ir, q);
+  return licm_is_plain_reg(c) && !irop_is_64bit(c);
 }
 
 /* Q is the only instruction anywhere that names each of its register sources:
@@ -2514,7 +2793,7 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
           /* One answer for the loop: asked per candidate, it walked the loop each time. */
           int may_clobber = -1;
 #define LICM_LOOP_MAY_CLOBBER() \
-  (may_clobber < 0 ? (may_clobber = cfg_loop_may_clobber_memory(ir, cfg, in_loop)) : may_clobber)
+  (may_clobber < 0 ? (may_clobber = licm_loop_may_clobber(ir, cfg, in_loop, &addr_taken)) : may_clobber)
           /* Late only: a loop that writes no memory keeps every non-volatile
            * load invariant whose address is.  One latch, no inner cycle: the
            * hoist below must see every path round the loop. */
@@ -2592,7 +2871,27 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
                 /* Only hoist side-effect-free arithmetic/assign, and the
                  * register-source LOAD that extends a narrow parameter */
                 int stable_load = 0;
-                if (!licm_q_is_speculatable(ir, q)) {
+                /* x86_64: a named local's value read by LOAD (before promotion,
+                 * an outer loop's variable -- matrix_mul's row) is as pure as
+                 * the arithmetic on it; the operand checks below prove it is not
+                 * written in this loop.  ARM keeps it in place: its extra
+                 * loop-long values measured as losses (dijkstra, above). */
+                int var_read = licm_x86_var_read(ir, &addr_taken, q);
+                /* ...and nothing in the loop writes the variable, through any
+                 * spelling: a slot STORE is no def in `defs` (volatile_copy_src:
+                 * `s += *q; a++` with q = &a forwarded to a direct read of a) */
+                if (var_read) {
+                  const int32_t vv = irop_get_vreg(tcc_ir_op_get_src1(ir, q));
+                  for (int lb2 = 0; lb2 < nblocks && var_read; lb2++)
+                    for (int k2 = cfg->blocks[loop_blocks[lb2]].start_idx;
+                         k2 < cfg->blocks[loop_blocks[lb2]].end_idx && var_read; k2++) {
+                      const IRQuadCompact *wq = &ir->compact_instructions[k2];
+                      if (wq->op != TCCIR_OP_NOP && irop_config[wq->op].has_dest &&
+                          irop_get_vreg(tcc_ir_op_get_dest(ir, wq)) == vv)
+                        var_read = 0;
+                    }
+                }
+                if (!var_read && !licm_q_is_speculatable(ir, q)) {
                   if (!load_blk_ok || !load_blk_ok[bi] || !licm_q_is_stable_load(ir, q))
                     continue;
                   stable_load = 1;
@@ -2721,6 +3020,14 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
 #undef LICM_LOOP_MAY_CLOBBER
 
           /* Nothing to hoist, which is most loops: the rest is deciding how. */
+          if (!any_invariant && late)
+            for (int lb = 0; lb < nblocks && !any_invariant; lb++)
+              for (int ii = cfg->blocks[loop_blocks[lb]].start_idx; ii < cfg->blocks[loop_blocks[lb]].end_idx; ii++)
+                if (licm_mla_split_candidate(ir, &ir->compact_instructions[ii], &defs))
+                {
+                  any_invariant = 1;
+                  break;
+                }
           if (!any_invariant)
             goto next_loop;
 
@@ -2762,9 +3069,10 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
            * and is renumbered consistently, so the hoist still dominates the
            * (shifted) header via preheader fall-through. */
           if (insert_pos < cfg->blocks[h].start_idx) {
-            int insert_targeted = 0;
+            int insert_targeted = ir->compact_instructions[insert_pos].is_jump_target;
             for (int j = 0; j < ir->next_instruction_index && !insert_targeted; j++) {
               IRQuadCompact *jq = &ir->compact_instructions[j];
+              insert_targeted |= licm_asm_goto_into(ir, jq, insert_pos, insert_pos);
               if (jq->op != TCCIR_OP_JUMP && jq->op != TCCIR_OP_JUMPIF)
                 continue;
               if ((int)tcc_ir_op_dest_imm(ir, jq) == insert_pos)
@@ -2815,7 +3123,6 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
           int has_exit = nexits > 0;
           int insert_guarded = !entry_header && insert_pos < cfg->blocks[preheader].end_idx &&
                                ir->compact_instructions[insert_pos].op == TCCIR_OP_JUMPIF;
-          int body_shift = 0;
           /* Dests actually emitted to the preheader.  is_invariant marks a
            * whole chain, but the gates below (speculation profitability, the
            * max_hoist budget) can skip a member — a later member that USES the
@@ -2825,7 +3132,7 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
           for (int lb = 0; lb < nblocks && (late || total_hoisted_here < max_hoist); lb++) {
             const int bi = loop_blocks[lb];
             for (int ii = cfg->blocks[bi].start_idx; ii < cfg->blocks[bi].end_idx; ii++) {
-              int adj_ii = ii + body_shift;
+              int adj_ii = ii + (ii >= insert_pos ? total_hoisted_here : 0);
               if (adj_ii >= ir->next_instruction_index)
                 break;
               if (!is_invariant[ii])
@@ -2864,12 +3171,13 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
                  * hoisted into a pressured loop just spills, costing more than
                  * the one op it saved — unless it is part of an invariant CHAIN
                  * that leaves as a unit for that same one register (chain_ok). */
-                if (!licm_q_is_speculatable(ir, q))
+                if (!licm_q_is_speculatable(ir, q) && !licm_x86_var_read(ir, &addr_taken, q))
                   continue;
                 int32_t hvr = tcc_ir_op_dest_vreg(ir, q);
                 const LicmVInfo *he = licm_vt_find(&defs, hvr);
                 int hu = he ? he->use_count : 0;
-                if (!(late && cost <= 0) && hu < 2 && !chain_ok[ii] && !licm_sole_reader_of_sources(ir, adj_ii))
+                /* late: the register budget above already admitted it */
+                if (!late && hu < 2 && !chain_ok[ii] && !licm_sole_reader_of_sources(ir, adj_ii))
                   continue;
               }
 
@@ -2928,10 +3236,10 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
               int nop_pos;
               if (adj_insert <= adj_ii) {
                 nop_pos = adj_ii + 1;
-                body_shift++;
               } else {
                 nop_pos = adj_ii;
               }
+              tcc_ir_labels_stay(ir, nop_pos);
               ir->compact_instructions[nop_pos].op = TCCIR_OP_NOP;
               licm_move_jump_target_off_nop(ir, nop_pos);
               hoisted++;
@@ -2942,6 +3250,55 @@ static IRLoops *licm_run(TCCIRState *ir, int late)
               }
               LOG_LICM("dom-LICM: hoisted insn %d (adj %d) op=%d to preheader pos %d, NOP'd %d",
                        ii, adj_ii, hoist_q.op, adj_insert, nop_pos);
+            }
+          }
+
+          /* Invariant products of MLAs (licm_mla_split_candidate): the MUL goes
+           * to the preheader under the same register budget, the MLA becomes an
+           * ADD -- only together, so a product that stays never costs the loop
+           * a second instruction. */
+          if (late && !has_call) {
+            for (int lb = 0; lb < nblocks; lb++) {
+              const int bi = loop_blocks[lb];
+              for (int ii = cfg->blocks[bi].start_idx; ii < cfg->blocks[bi].end_idx; ii++) {
+                int adj_ii = ii + (ii >= insert_pos ? total_hoisted_here : 0);
+                if (adj_ii >= ir->next_instruction_index)
+                  break;
+                IRQuadCompact *q = &ir->compact_instructions[adj_ii];
+                if (!licm_mla_split_candidate(ir, q, &defs))
+                  continue;
+                int cost = 1;
+                if (!licm_late_register_cost(ir, adj_ii, &cost) || (cost > 0 && register_cost + cost > max_hoist))
+                  continue;
+                int t_vr = tcc_ir_vreg_alloc_temp(ir);
+                if (t_vr < 0)
+                  continue;
+                IROperand t_op = irop_make_vreg(t_vr, IROP_BTYPE_INT32);
+                IROperand a = tcc_ir_op_get_src1(ir, q), b = tcc_ir_op_get_src2(ir, q);
+                IROperand c = tcc_ir_op_get_accum(ir, q);
+                IRQuadCompact mul_q = {0};
+                mul_q.op = TCCIR_OP_MUL;
+                /* the ADD stays with the MLA's index and its labels */
+                mul_q.orig_index = tcc_ir_fresh_orig_index(ir);
+                mul_q.line_num = q->line_num;
+                mul_q.operand_base = tcc_ir_pool_add(ir, t_op);
+                tcc_ir_pool_add(ir, a);
+                tcc_ir_pool_add(ir, b);
+                int adj_insert = insert_pos + total_hoisted_here;
+                tcc_ir_insert_instruction_before(ir, adj_insert, &mul_q);
+                total_hoisted_here++;
+                register_cost += cost;
+                if (register_cost < 0)
+                  register_cost = 0;
+                if (adj_insert <= adj_ii)
+                  adj_ii++;
+                q = &ir->compact_instructions[adj_ii];
+                tcc_ir_op_set_src1(ir, q, t_op);
+                tcc_ir_op_set_src2(ir, q, c);
+                q->op = TCCIR_OP_ADD;
+                hoisted++;
+                LOG_LICM("dom-LICM: split MLA at %d, product to preheader pos %d", adj_ii, adj_insert);
+              }
             }
           }
 

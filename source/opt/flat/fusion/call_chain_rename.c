@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -56,6 +66,13 @@ int tcc_ir_opt_call_chain_rename(TCCIRState *ir)
     int v_type = TCCIR_DECODE_VREG_TYPE(v_vr);
     if (v_type != TCCIR_VREG_TYPE_VAR && v_type != TCCIR_VREG_TYPE_TEMP)
       continue;
+    if (v_type == TCCIR_VREG_TYPE_VAR)
+    {
+      const IRLiveInterval *vli = tcc_ir_vreg_live_interval(ir, v_vr);
+      if (tcc_ir_vreg_flag_addrtaken_get(ir, v_vr) ||
+          (vli && (vli->addrtaken || vli->is_volatile)))
+        continue;
+    }
 
     /* Next non-NOP must be FUNCPARAMVAL with src = V, param index 0. */
     int j = i + 1;
@@ -89,8 +106,7 @@ int tcc_ir_opt_call_chain_rename(TCCIRState *ir)
         break;
       if (kq->op == TCCIR_OP_NOP)
         continue;
-      if (kq->op == TCCIR_OP_JUMP || kq->op == TCCIR_OP_JUMPIF || kq->op == TCCIR_OP_IJUMP ||
-          kq->op == TCCIR_OP_RETURNVOID || kq->op == TCCIR_OP_RETURNVALUE || kq->op == TCCIR_OP_SWITCH_TABLE)
+      if (ir_op_has(kq->op, IROP_ENDS_BLOCK))
         break;
 
       int reads_v = 0;

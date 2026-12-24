@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -187,7 +197,8 @@ int change_callee_sym(TCCIRState *ir, int instr_idx, const char *new_name, int r
     return 0;
   if (entry->sym == new_sym)
     return 0; /* already this callee: no change, so the optimizer converges */
-  entry->sym = new_sym;
+  src1.u.pool_idx = tcc_ir_pool_add_symref(ir, new_sym, entry->addend, entry->flags);
+  tcc_ir_op_set_src1(ir, q, src1);
   return 1;
 }
 
@@ -207,6 +218,7 @@ int change_callee_sym_keep_type(TCCIRState *ir, int instr_idx, const char *new_n
   if (entry->sym == new_sym)
     return 0; /* already this callee: no change, so the optimizer converges */
 
-  entry->sym = new_sym;
+  src1.u.pool_idx = tcc_ir_pool_add_symref(ir, new_sym, entry->addend, entry->flags);
+  tcc_ir_op_set_src1(ir, q, src1);
   return 1;
 }

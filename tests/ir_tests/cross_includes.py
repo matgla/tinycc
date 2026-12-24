@@ -21,3 +21,10 @@ INCLUDE_FLAGS = (
     f"-isystem{LIBC_INCLUDES / 'newlib'}",
     f"-isystem{ROOT / 'include'}",
 )
+
+# x86_64 (tcc_target.py) compiles against the host's glibc: tcc's include/
+# first, then the compiler's default search path.
+from tcc_target import IS_X86_64, X86_64_FLAGS  # noqa: E402
+
+if IS_X86_64:
+    INCLUDE_FLAGS = X86_64_FLAGS

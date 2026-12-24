@@ -1,4 +1,22 @@
 /*
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+/*
  * ARM VFPv5 Double-Precision Conversions
  * Float to/from integer conversions using hardware
  */
@@ -97,11 +115,13 @@ double __aeabi_f2d(float a)
 float __aeabi_d2f(double a)
 {
   float result;
+  uint32_t a_lo = *(uint32_t *)&a;
+  uint32_t a_hi = *((uint32_t *)&a + 1);
   __asm__ volatile("vmov    d0, %1, %2    \n\t"
                    "vcvt.f32.f64 s0, d0   \n\t"
                    "vmov    %0, s0        \n\t"
                    : "=r"(result)
-                   : "r"(a), "r"(a));
+                   : "r"(a_lo), "r"(a_hi));
   return result;
 }
 

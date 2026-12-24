@@ -1,0 +1,8 @@
+[BAD_ASSIGN]
+bug_unary_plus_float_rvalue.c:15: error: lvalue expected
+
+[BAD_ADDRESS]
+bug_unary_plus_float_rvalue.c:20: error: lvalue expected
+
+[OK]
+3 1 7 5

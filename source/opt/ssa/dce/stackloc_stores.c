@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -41,14 +51,8 @@ static void sl_get_offset(TCCIRState *ir, IROperand op,
 
 static int sl_access_width(IROperand op)
 {
-  switch (irop_get_btype(op)) {
-  case IROP_BTYPE_INT8: return 1;
-  case IROP_BTYPE_INT16: return 2;
-  case IROP_BTYPE_FLOAT32: return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64: return 8;
-  default: return 4;
-  }
+  int w = sl_store_byte_width(irop_get_btype(op));
+  return w ? w : 4;
 }
 
 static void sl_mark_read(uint8_t *bm, const Sym *sym, int64_t off, int width)
@@ -104,13 +108,8 @@ int dce_dead_stackloc_stores(IRSSAOptCtx *ctx)
   int n = ir->next_instruction_index;
   int changes = 0;
 
-  if (ir->has_static_chain)
+  if (ir->has_static_chain || dce_has_chain_op(ir))
     return 0;
-  for (int i = 0; i < n; i++) {
-    int op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_SET_CHAIN || op == TCCIR_OP_INIT_CHAIN_SLOT)
-      return 0;
-  }
 
   int64_t min_off = 0, max_off = 0;
   int have_off = 0;
@@ -149,28 +148,22 @@ int dce_dead_stackloc_stores(IRSSAOptCtx *ctx)
         continue;
     }
 
-    if (irop_config[q->op].has_src1) {
-      IROperand s = tcc_ir_op_get_src1(ir, q);
-      if (sl_is_anon_stackloc(s) && !s.is_lval) {
+    IROperand src_ops[3];
+    int nops = dce_collect_src_ops(ir, q, src_ops);
+    for (int oi = 0; oi < nops; oi++) {
+      IROperand s = src_ops[oi];
+      if (oi == 0 && irop_config[q->op].has_src1 &&
+          sl_is_anon_stackloc(s) && !s.is_lval) {
         /* Addr[StackLoc] into a dead TEMP never escapes, so it marks nothing. */
         if (irop_config[q->op].has_dest) {
           int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
           if (dvr >= 0 &&
               TCCIR_DECODE_VREG_TYPE(dvr) == TCCIR_VREG_TYPE_TEMP &&
               !sl_temp_has_live_uses(ctx, dvr))
-            goto skip_src1;
+            continue;
         }
       }
       sl_mark_op(ir, sl_read, s, min_off, max_off);
-    skip_src1:;
-    }
-    if (irop_config[q->op].has_src2) {
-      IROperand s = tcc_ir_op_get_src2(ir, q);
-      sl_mark_op(ir, sl_read, s, min_off, max_off);
-    }
-    if (q->op == TCCIR_OP_MLA) {
-      IROperand a = tcc_ir_op_get_accum(ir, q);
-      sl_mark_op(ir, sl_read, a, min_off, max_off);
     }
   }
 

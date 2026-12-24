@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -77,6 +78,9 @@ void vsetc(CType *type, int r, CValue *vc)
   vtop->pr1_spilled = 0;
   vtop->sso_reversed = 0;
   vtop->packed_addr = 0;
+  vtop->not_lvalue = 0;
+  vtop->member_align = 0;
+  vtop->type_align = 0;
   vtop->sym = NULL;
   /* Note: jtrue/jfalse are in a union with c, so we DON'T initialize them here.
      They should only be used when r == VT_CMP, and c is used otherwise. */
@@ -96,7 +100,7 @@ ST_FUNC void vpop(void)
 {
   int v;
   v = vtop->r & VT_VALMASK;
-#if defined(TCC_TARGET_I386) || defined(TCC_TARGET_X86_64)
+#if defined(TCC_TARGET_I386)
   /* for x86, we need to pop the FP stack */
   if (v == TREG_ST0)
   {
@@ -136,11 +140,60 @@ ST_FUNC void gv_discarded_volatile(void)
   if (!(vtop->r & VT_LVAL))
     return;
   int bt = vtop->type.t & VT_BTYPE;
-  if (bt == VT_STRUCT || bt == VT_VOID || (vtop->type.t & (VT_ARRAY | VT_VLA)))
+  if (bt == VT_VOID || (vtop->type.t & (VT_ARRAY | VT_VLA)))
     return;
   if (!((vtop->type.t & VT_VOLATILE) || vtop->volatile_access ||
         (vtop->sym && (vtop->sym->type.t & VT_VOLATILE))))
     return;
+  if (vtop->type.t & VT_COMPLEX)
+  {
+    /* Load both real and imaginary parts as separate volatile reads when an
+     * element is wider than 4 bytes (an 8-byte complex float already loads
+     * whole via a single LDRD / L8). */
+    SValue base = *vtop;
+    CType elem_type = base.type;
+    elem_type.t &= ~VT_COMPLEX;
+    int elem_align;
+    int elem_sz = type_size(&elem_type, &elem_align);
+    if (elem_sz > 4)
+    {
+      for (int comp = 0; comp < 2; comp++)
+      {
+        SValue part = base;
+        part.type = elem_type;
+        vpushv(&part);
+        if (comp)
+          incr_offset(elem_sz);
+        gv(RC_TYPE(elem_type.t));
+        vpop();
+      }
+      return;
+    }
+  }
+  if (bt == VT_STRUCT)
+  {
+    if (!is_vector_type(&vtop->type))
+      return;
+    /* Load every word of a discarded volatile vector. */
+    SValue base = *vtop;
+    int align;
+    int sz = type_size(&base.type, &align);
+    int p = 0;
+    while (p < sz)
+    {
+      int w = (sz - p >= 4) ? 4 : (sz - p >= 2) ? 2 : 1;
+      SValue part = base;
+      part.type.ref = NULL;
+      part.type.t = (w == 4 ? VT_INT : w == 2 ? (VT_SHORT | VT_UNSIGNED) : (VT_BYTE | VT_UNSIGNED)) | VT_VOLATILE;
+      vpushv(&part);
+      if (p)
+        incr_offset(p);
+      gv(RC_INT);
+      vpop();
+      p += w;
+    }
+    return;
+  }
   gv(RC_TYPE(vtop->type.t));
 }
 
@@ -179,6 +232,27 @@ void vpush64(int ty, unsigned long long v)
 ST_FUNC void vpushi(int v)
 {
   vpush64(VT_INT, v);
+}
+
+/* push an integer constant of type t.  An operator the source wrote as a unary
+   one (+, -, ~, ++, --) is desugared here into a binary one, and the constant
+   it stands for belongs in the operand's own type: a bit-precise integer is
+   not promoted (C23 6.3.1.1.2p2), so an int standing there would widen the
+   result to int. */
+ST_FUNC void vpushi_of(int t, int64_t v)
+{
+  if (IS_BITINT_WIDE(t))
+    wide_push_int_constant(t, v);
+  else if (IS_BITINT(t))
+    vpush64(t, bitint_value((uint64_t)v, t));
+  else
+    vpushi((int)v);
+}
+
+ST_FUNC void vpushi_of_type(const CType *ty, int64_t v)
+{
+  int bi = bitfield_bitint_type(ty);
+  vpushi_of(bi ? bi : ty->t, v);
 }
 
 /* push a pointer sized constant */

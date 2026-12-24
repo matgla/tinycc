@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -557,6 +558,18 @@ ST_FUNC int tcc_load_object_file(TCCState *s1, int fd, unsigned long file_offset
       {
         if (sh->sh_type != s->sh_type && strcmp(s->name, ".eh_frame"))
         {
+          /* An empty marker note typed differently by another toolchain
+           * (Fedora's crt1.o has .note.GNU-stack as NOTE, glibc's
+           * libc_nonshared.a as PROGBITS -- atexit lives there): nothing to
+           * merge, as GNU ld lets it pass. */
+          if (sh->sh_size == 0 && !strncmp(s->name, ".note", 5) &&
+              (sh->sh_type == SHT_NOTE || sh->sh_type == SHT_PROGBITS))
+          {
+#ifdef TCC_TARGET_X86_64
+            s->sh_flags |= sh->sh_flags & SHF_EXECINSTR; /* .note.GNU-stack: "x" wins */
+#endif
+            goto next;
+          }
           tcc_error_noabort("section type conflict: %s %02x <> %02x", s->name, sh->sh_type, s->sh_type);
           goto the_end;
         }
@@ -569,6 +582,12 @@ ST_FUNC int tcc_load_object_file(TCCState *s1, int fd, unsigned long file_offset
           sm_table[i].link_once = 1;
           goto next;
         }
+#ifdef TCC_TARGET_X86_64
+        /* .note.GNU-stack: an object asking for an executable stack (its
+           code builds trampolines there) asks for the whole link */
+        if (!strcmp(s->name, ".note.GNU-stack"))
+          s->sh_flags |= sh->sh_flags & SHF_EXECINSTR;
+#endif
         /* stab section tracking removed - DWARF only */
         /* Track if this section was merged (original name differs from lookup name) */
         if (sh_name != lookup_name)
@@ -809,12 +828,14 @@ static int alacarte_member_seen(unsigned long long *loaded_members, unsigned int
 {
   unsigned long long key = offset + 1;
   unsigned int idx = ((unsigned int)offset ^ (unsigned int)(offset >> 32)) & mask;
+  unsigned int probes = 0;
 
-  while (loaded_members[idx])
+  while (loaded_members[idx] && probes <= mask)
   {
     if (loaded_members[idx] == key)
       return 1;
     idx = (idx + 1) & mask;
+    probes++;
   }
   return 0;
 }
@@ -823,12 +844,15 @@ static void alacarte_mark_member(unsigned long long *loaded_members, unsigned in
 {
   unsigned long long key = offset + 1;
   unsigned int idx = ((unsigned int)offset ^ (unsigned int)(offset >> 32)) & mask;
+  unsigned int probes = 0;
 
-  while (loaded_members[idx] && loaded_members[idx] != key)
+  while (loaded_members[idx] && loaded_members[idx] != key && probes <= mask)
   {
     idx = (idx + 1) & mask;
+    probes++;
   }
-  loaded_members[idx] = key;
+  if (probes <= mask)
+    loaded_members[idx] = key;
 }
 
 static Section *find_existing_section(TCCState *s1, const char *name)
@@ -883,7 +907,8 @@ ST_FUNC int tcc_group_has_satisfiable_undefs(TCCState *s1)
   {
     unsigned int h;
     si = s1->undef_sym_list[ui];
-    if (syms[si].st_shndx != SHN_UNDEF)
+    /* a weak reference extracts nothing (gABI, "Symbol Binding") */
+    if (syms[si].st_shndx != SHN_UNDEF || ELFW(ST_BIND)(syms[si].st_info) == STB_WEAK)
       continue;
     const char *name = (char *)s->link->data + syms[si].st_name;
     h = archive_name_hash(name, strlen(name));
@@ -951,10 +976,12 @@ static ArchiveSymbolCache *create_archive_sym_cache(TCCState *s1, const char *fi
   memset(cache->ar_ht_buckets, 0xff, ar_ht_size * sizeof(int));
   cache->ar_ht_next = tcc_malloc(nsyms * sizeof(int)); /* every entry set below */
 
-  /* Size loaded_members dedup set */
+  /* Size loaded_members dedup set to at least 2*nsyms (next power of two)
+   * so open addressing always keeps empty slots even when every symbol lives
+   * in its own archive member. */
   loaded_member_size = 256;
-  if ((unsigned int)nsyms / 8 > loaded_member_size)
-    loaded_member_size = (unsigned int)nsyms / 8;
+  if ((unsigned int)nsyms * 2 > loaded_member_size)
+    loaded_member_size = (unsigned int)nsyms * 2;
   {
     unsigned int v = loaded_member_size;
     v--;
@@ -1081,7 +1108,7 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
 
       si = s1->undef_sym_list[ui];
       sym = &((ElfW(Sym) *)s->data)[si];
-      if (sym->st_shndx != SHN_UNDEF)
+      if (sym->st_shndx != SHN_UNDEF || ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
         continue;
 
       sym_name = (char *)s->link->data + sym->st_name;

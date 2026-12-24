@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -15,6 +25,67 @@
 #include "opt_du.h"
 #include "opt_utils.h"
 #include "opt_loop_utils.h"
+
+/* Whether instruction Q reads VR. */
+static int instr_reads_vreg(TCCIRState *ir, IRQuadCompact *q, int32_t vr)
+{
+  if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == vr)
+    return 1;
+  if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == vr)
+    return 1;
+  if (tcc_ir_op_is_mac(q->op) && tcc_ir_op_accum_vreg(ir, q) == vr)
+    return 1;
+  /* STORE-family and is_lval dests hold the address: a use, not a def */
+  return irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == vr &&
+         (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC ||
+          tcc_ir_op_dest_is_lval(ir, q));
+}
+
+/* Whether some path from instruction FROM reads VR before redefining it.  A
+ * redefinition ends the value on its own path only: in a chain of `else if`
+ * arms the next arm still reads it.  Control flow the walk does not follow
+ * counts as a read. */
+static int value_read_from(TCCIRState *ir, int from, int32_t vr)
+{
+  const int n = ir->next_instruction_index;
+  uint8_t *seen = tcc_mallocz(n);
+  int *work = tcc_malloc(sizeof(int) * n); /* one entry per instruction seen */
+  int nwork = 0, found = 0;
+
+  if (from < n)
+    seen[from] = 1, work[nwork++] = from;
+  while (nwork && !found) {
+    const int k = work[--nwork];
+    IRQuadCompact *q = &ir->compact_instructions[k];
+    int next[2], nnext = 0;
+    if (q->op == TCCIR_OP_JUMP)
+      next[nnext++] = (int)tcc_ir_op_dest_imm32(ir, q);
+    else if (q->op == TCCIR_OP_JUMPIF) {
+      next[nnext++] = (int)tcc_ir_op_dest_imm32(ir, q);
+      next[nnext++] = k + 1;
+    } else {
+      if (q->op != TCCIR_OP_NOP && instr_reads_vreg(ir, q, vr)) {
+        found = 1;
+        break;
+      }
+      if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID || q->op == TCCIR_OP_TRAP)
+        continue;
+      if (q->op == TCCIR_OP_SWITCH_LOAD || ir_op_has(q->op, IROP_ENDS_BLOCK)) {
+        found = 1;
+        break;
+      }
+      if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == vr)
+        continue;
+      next[nnext++] = k + 1;
+    }
+    for (int s = 0; s < nnext; s++)
+      if (next[s] >= 0 && next[s] < n && !seen[next[s]])
+        seen[next[s]] = 1, work[nwork++] = next[s];
+  }
+  tcc_free(work);
+  tcc_free(seen);
+  return found;
+}
 
 int tcc_ir_opt_backedge_phi_hoist(TCCIRState *ir)
 {
@@ -140,36 +211,11 @@ int tcc_ir_opt_backedge_phi_hoist(TCCIRState *ir)
         safe = 0;
     }
 
-    /* a dest used after exit_target before redefinition still needs its pre-ASSIGN value */
+    /* a dest used on a path from exit_target before redefinition still needs its pre-ASSIGN value */
     for (int j = 0; j < num_assigns && safe; j++) {
       int32_t adst_vr = tcc_ir_op_dest_vreg(ir, &ir->compact_instructions[i + 1 + j]);
-      if (adst_vr < 0) continue;
-      for (int k = exit_target; k < n && safe; k++) {
-        IRQuadCompact *eq = &ir->compact_instructions[k];
-        if (eq->op == TCCIR_OP_NOP) continue;
-        if (irop_config[eq->op].has_src1) {
-          if (tcc_ir_op_src1_vreg(ir, eq) == adst_vr)
-            safe = 0;
-        }
-        if (safe && irop_config[eq->op].has_src2) {
-          if (tcc_ir_op_src2_vreg(ir, eq) == adst_vr)
-            safe = 0;
-        }
-        if (safe && tcc_ir_op_is_mac(eq->op)) {
-          if (tcc_ir_op_accum_vreg(ir, eq) == adst_vr)
-            safe = 0;
-        }
-        if (safe && irop_config[eq->op].has_dest &&
-            tcc_ir_op_dest_vreg(ir, eq) == adst_vr) {
-          /* STORE-family and is_lval dests hold the address: a use, not a def */
-          if (eq->op == TCCIR_OP_STORE || eq->op == TCCIR_OP_STORE_INDEXED ||
-              eq->op == TCCIR_OP_STORE_POSTINC ||
-              tcc_ir_op_dest_is_lval(ir, eq))
-            safe = 0;
-          else
-            break; /* genuine redefinition kills the prior value */
-        }
-      }
+      if (adst_vr >= 0 && value_read_from(ir, exit_target, adst_vr))
+        safe = 0;
     }
 
     /* This pass runs POST-RA: two different vregs can share one physical

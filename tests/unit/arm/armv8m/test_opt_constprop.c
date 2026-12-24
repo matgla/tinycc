@@ -41,6 +41,7 @@
 
 #include "ir_build.h"
 
+#include "opt_utils.h"
 #include "ut.h"
 
 #include <limits.h>
@@ -52,7 +53,6 @@ int tcc_ir_opt_const_var_prop(TCCIRState *ir);
 int tcc_ir_opt_const_prop_tmp(TCCIRState *ir);
 int tcc_ir_opt_global_init_prop(TCCIRState *ir);
 int tcc_ir_opt_symref_const_prop(TCCIRState *ir);
-int tcc_ir_opt_value_tracking(TCCIRState *ir);
 int tcc_ir_opt_self_arith_fold(TCCIRState *ir);
 
 #define I32 IROP_BTYPE_INT32
@@ -879,506 +879,92 @@ UT_TEST(test_symrefconstprop_idempotent)
   return 0;
 }
 
-/* ============================================================== value_tracking
+/* ================================================================ helper_eval
  *
- * Forward dataflow tracker: propagates compile-time constants through VAR
- * assignments / arithmetic / LEA+STORE and folds CMP/SETIF and a set of runtime
- * helper calls (__aeabi_lcmp etc.) when their operands are known constants.
- * Tests that build VAR destinations must allocate the live-interval table first
- * (the pass reads interval->addrtaken for every VAR position). */
+ * ir_opt_helper_op_eval: the value of a runtime helper call on constants, or
+ * "the call stays". */
 
-/* GUARD: no instructions -> 0. */
-UT_TEST(test_valuetracking_empty)
+static int utb_helper(const char *name, int64_t a0, int64_t a1, int64_t *out)
 {
-  TCCIRState *ir = utb_new();
-  UT_ASSERT_EQ(tcc_ir_opt_value_tracking(ir), 0);
-  utb_free(ir);
+  const struct HelperOp *op = ir_opt_helper_op(name);
+  *out = -12345;
+  return op ? ir_opt_helper_op_eval(op, a0, a1, out) : -1;
+}
+
+#define HELPER_EQ(name, a0, a1, exp)                                                                                   \
+  do                                                                                                                   \
+  {                                                                                                                    \
+    int64_t v_;                                                                                                        \
+    UT_ASSERT_EQ(utb_helper((name), (a0), (a1), &v_), 1);                                                              \
+    UT_ASSERT_EQ(v_, (int64_t)(exp));                                                                                  \
+  } while (0)
+#define HELPER_STAYS(name, a0, a1)                                                                                     \
+  do                                                                                                                   \
+  {                                                                                                                    \
+    int64_t v_;                                                                                                        \
+    UT_ASSERT_EQ(utb_helper((name), (a0), (a1), &v_), 0);                                                              \
+  } while (0)
+
+UT_TEST(test_helpereval_unknown_name)
+{
+  UT_ASSERT(ir_opt_helper_op(NULL) == NULL);
+  UT_ASSERT(ir_opt_helper_op("memcpy") == NULL);
   return 0;
 }
 
-/* POSITIVE (Pattern 1 + 2b): a direct constant VAR assignment is tracked, and a
- * later LOAD of that VAR folds to ASSIGN of the constant.
- *   V0 <- #5
- *   T0 = LOAD V0    -> T0 = ASSIGN #5 */
-UT_TEST(test_valuetracking_load_of_const_var_folds)
+UT_TEST(test_helpereval_long)
 {
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int iload = utb_emit(ir, TCCIR_OP_LOAD, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, iload), TCCIR_OP_ASSIGN);
-  IROperand s1 = utb_src1(ir, iload);
-  UT_ASSERT_EQ(irop_is_immediate(s1), 1);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, s1), 5);
-  utb_free(ir);
+  HELPER_EQ("__aeabi_lcmp", -1, 1, -1);
+  HELPER_EQ("__aeabi_ulcmp", -1, 1, 1);
+  HELPER_EQ("__aeabi_ldivmod", -1000000000007LL, 13, -76923076923LL);
+  HELPER_EQ("__aeabi_uldivmod", -1, 10, 1844674407370955161LL);
+  HELPER_EQ("__aeabi_lmod", -1000000000007LL, 13, -8);
+  HELPER_EQ("__aeabi_ulmod", -1, 10, 5);
+  HELPER_EQ("__aeabi_lmul", 1LL << 40, 1LL << 30, 0);
+  HELPER_STAYS("__aeabi_lmod", 5, 0);
+  HELPER_STAYS("__aeabi_uldivmod", 5, 0);
+  HELPER_STAYS("__aeabi_ldivmod", INT64_MIN, -1);
+  HELPER_STAYS("__aeabi_lmod", INT64_MIN, -1);
   return 0;
 }
 
-/* POSITIVE (Pattern 2 arithmetic fold): `V1 = V0 ADD #3` where V0 is tracked
- * constant 5 folds to `V1 = ASSIGN #8` (oracle computed independently). */
-UT_TEST(test_valuetracking_arith_const_fold)
+UT_TEST(test_helpereval_shifts)
 {
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int iadd = utb_emit(ir, TCCIR_OP_ADD, utb_var(1, I32), utb_var(0, I32), utb_imm(3, I32));
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, iadd), TCCIR_OP_ASSIGN);
-  IROperand s1 = utb_src1(ir, iadd);
-  UT_ASSERT_EQ(irop_is_immediate(s1), 1);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, s1), 5 + 3);
-  utb_free(ir);
+  HELPER_EQ("__aeabi_llsl", 1, 40, 1LL << 40);
+  HELPER_EQ("__aeabi_llsr", -1, 60, 15);
+  HELPER_EQ("__aeabi_lasr", -256, 4, -16);
+  HELPER_STAYS("__aeabi_llsl", 1, 64);
+  HELPER_EQ("__bswapsi2", 0x11223344, 0, 0x44332211);
+  HELPER_EQ("__bswapdi3", 0x1122334455667788LL, 0, (int64_t)0x8877665544332211ULL);
   return 0;
 }
 
-/* POSITIVE (Pattern 2, SHL oracle): `V1 = V0 SHL #4` with V0==3 folds to 48. */
-UT_TEST(test_valuetracking_shl_const_fold)
+UT_TEST(test_helpereval_float)
 {
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(3, I32), UTB_NONE);
-  int ish = utb_emit(ir, TCCIR_OP_SHL, utb_var(1, I32), utb_var(0, I32), utb_imm(4, I32));
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, ish), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, ish)), 3 << 4);
-  utb_free(ir);
+  const int64_t nan_d = 0x7ff8000000000000LL, minus_inf = (int64_t)0xfff0000000000000ULL;
+  HELPER_EQ("__aeabi_dadd", ir_d_to_bits(1.5), ir_d_to_bits(2.25), ir_d_to_bits(3.75));
+  HELPER_EQ("__aeabi_fsub", ir_f_to_bits(1.5f), ir_f_to_bits(2.0f), ir_f_to_bits(-0.5f));
+  HELPER_EQ("__aeabi_ddiv", ir_d_to_bits(1.0), ir_d_to_bits(4.0), ir_d_to_bits(0.25));
+  HELPER_STAYS("__aeabi_ddiv", ir_d_to_bits(1.0), 0);
+  HELPER_EQ("__aeabi_cdcmple", ir_d_to_bits(1.0), ir_d_to_bits(2.0), -1);
+  HELPER_STAYS("__aeabi_cdcmple", nan_d, ir_d_to_bits(2.0));
+  HELPER_EQ("isnan", nan_d, 0, 1);
+  HELPER_EQ("isinf", minus_inf, 0, 1);
+  HELPER_EQ("finite", minus_inf, 0, 0);
+  HELPER_EQ("copysign", ir_d_to_bits(2.0), ir_d_to_bits(-0.0), ir_d_to_bits(-2.0));
   return 0;
 }
 
-/* POSITIVE (Pattern 3, CMP+JUMPIF always-taken): V0==5 compared GT #3 is always
- * true, so the CMP is NOP'd and the JUMPIF becomes an unconditional JUMP.
- *   V0 <- #5
- *   CMP V0, #3
- *   JUMPIF GT -> L */
-UT_TEST(test_valuetracking_cmp_jumpif_always_taken)
+UT_TEST(test_helpereval_conversions)
 {
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int icmp = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_var(0, I32), utb_imm(3, I32));
-  int ijmp = utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(3, I32), utb_imm(0x9f /*GT*/, I32), UTB_NONE);
-  /* index 3: a landing pad so the jump target is in range. */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icmp), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, ijmp), TCCIR_OP_JUMP);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (Pattern 3, CMP+JUMPIF never-taken): V0==5 compared LT #3 is always
- * false; both CMP and JUMPIF are eliminated (NOP'd). */
-UT_TEST(test_valuetracking_cmp_jumpif_never_taken)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int icmp = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_var(0, I32), utb_imm(3, I32));
-  int ijmp = utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(3, I32), utb_imm(0x9c /*LT*/, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icmp), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, ijmp), TCCIR_OP_NOP);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (Pattern 3, CMP+SETIF): V0==5 compared EQ #5 sets the SETIF result to
- * the boolean 1; CMP is NOP'd and SETIF becomes ASSIGN #1. */
-UT_TEST(test_valuetracking_cmp_setif_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int icmp = utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_var(0, I32), utb_imm(5, I32));
-  int iset = utb_emit(ir, TCCIR_OP_SETIF, utb_temp(0, I32), utb_imm(0x94 /*EQ*/, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icmp), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, iset), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, iset)), 1);
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (address-taken VAR not tracked): when V0's interval->addrtaken is set,
- * its constant assignment is not tracked, so a later LOAD does not fold.
- *   V0 <- #5  (addrtaken)
- *   T0 = LOAD V0  -> stays LOAD */
-UT_TEST(test_valuetracking_addrtaken_not_tracked)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-  ir->variables_live_intervals[0].addrtaken = 1;
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);
-  int iload = utb_emit(ir, TCCIR_OP_LOAD, utb_temp(0, I32), utb_var(0, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, iload), TCCIR_OP_LOAD);
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (merge point clears state): a JUMP target between the const def and the
- * use is a merge point (>1 predecessor), so the tracked constant does not cross
- * it and the LOAD does not fold.
- *   V0 <- #5
- *   JUMP -> L            (target L gets a second predecessor)
- *   ... (fallthrough also reaches L via index arithmetic)
- * Built so L (index 3) has two predecessors: the JUMP at idx1 and the
- * fall-through from idx2. */
-UT_TEST(test_valuetracking_merge_point_clears)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE); /* 0 */
-  utb_emit(ir, TCCIR_OP_JUMP, utb_imm(3, I32), UTB_NONE, UTB_NONE);          /* 1 -> 3 */
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(9, I32), UTB_NONE); /* 2 (other pred path) */
-  int iload = utb_emit(ir, TCCIR_OP_LOAD, utb_temp(0, I32), utb_var(0, I32), UTB_NONE); /* 3 = merge */
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  /* At the merge the two paths disagree (5 vs 9), so V0 is not a known constant
-   * and the LOAD must not fold to either value. */
-  UT_ASSERT_EQ(utb_op(ir, iload), TCCIR_OP_LOAD);
-  (void)changes;
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (CFG + multi-def VAR is not tracked by direct const assignment):
- * value_tracking is a forward scan, not a full CFG dataflow solver.  In a
- * function with branches, a VAR with multiple definitions can have different
- * values on different paths, so direct assignments to that VAR must not seed
- * the constant tracker.
- *   JUMPIF -> L
- *   V0 <- #5
- *   V1 = V0 + #1   -> stays ADD, not ASSIGN #6
- *   JUMP -> exit
- * L:
- *   V0 <- #9 */
-UT_TEST(test_valuetracking_cfg_multidef_direct_assign_not_tracked)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(4, I32), utb_imm(0x94 /*EQ*/, I32), UTB_NONE); /* 0 */
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(5, I32), UTB_NONE);            /* 1 */
-  int iadd = utb_emit(ir, TCCIR_OP_ADD, utb_var(1, I32), utb_var(0, I32), utb_imm(1, I32)); /* 2 */
-  utb_emit(ir, TCCIR_OP_JUMP, utb_imm(5, I32), UTB_NONE, UTB_NONE);                     /* 3 */
-  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(9, I32), UTB_NONE);            /* 4 */
-  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);                      /* 5 */
-
-  (void)tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT_EQ(utb_op(ir, iadd), TCCIR_OP_ADD);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __aeabi_lcmp): both 64-bit compare arguments are
- * immediates, so the call folds to the three-way result.  Oracle: lcmp(10,20) =
- * (10>20)-(10<20) = -1. */
-UT_TEST(test_valuetracking_lcmp_const_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  /* value_tracking probes VAR pos 0 in its addrtaken pre-scan even with no
-   * VARs present, so the interval table must exist. */
-  utb_alloc_var_intervals(ir, 4);
-
-  static Sym callee_sym;
-  callee_sym.v = 7;
-  utb_set_tok_str(7, "__aeabi_lcmp");
-  uint32_t sidx = tcc_ir_pool_add_symref(ir, &callee_sym, 0, 0);
-  IROperand callee = irop_make_symref(0, sidx, 0, I32);
-
-  const int call_id = 1;
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(10, I64),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 0), I32));
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(20, I64),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 1), I32));
-  int icall = utb_emit(ir, TCCIR_OP_FUNCCALLVAL, utb_temp(0, I32), callee,
-                       utb_imm((int32_t)TCCIR_ENCODE_CALL(call_id, 2), I32));
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  int expected = (10 > 20) - (10 < 20);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, icall)), expected);
-  utb_set_tok_str(7, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __aeabi_ulcmp): unsigned three-way compare.  Oracle with
- * (uint64_t)-1 vs 1 -> 1 (the huge unsigned value is greater). */
-UT_TEST(test_valuetracking_ulcmp_const_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  static Sym callee_sym;
-  callee_sym.v = 8;
-  utb_set_tok_str(8, "__aeabi_ulcmp");
-  uint32_t sidx = tcc_ir_pool_add_symref(ir, &callee_sym, 0, 0);
-  IROperand callee = irop_make_symref(0, sidx, 0, I32);
-
-  const int call_id = 1;
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(-1, I64),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 0), I32));
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(1, I64),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 1), I32));
-  int icall = utb_emit(ir, TCCIR_OP_FUNCCALLVAL, utb_temp(0, I32), callee,
-                       utb_imm((int32_t)TCCIR_ENCODE_CALL(call_id, 2), I32));
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  uint64_t u0 = (uint64_t)-1, u1 = 1;
-  int expected = (u0 > u1) - (u0 < u1);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, icall)), expected);
-  utb_set_tok_str(8, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (unknown callee not folded): a FUNCCALLVAL to a name the value tracker
- * does not special-case (here "?") is left intact even with constant args. */
-UT_TEST(test_valuetracking_unknown_call_no_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  static Sym callee_sym;
-  callee_sym.v = 9; /* maps to "?" (no special-case name) */
-  uint32_t sidx = tcc_ir_pool_add_symref(ir, &callee_sym, 0, 0);
-  IROperand callee = irop_make_symref(0, sidx, 0, I32);
-
-  const int call_id = 1;
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(10, I64),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 0), I32));
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(20, I64),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 1), I32));
-  int icall = utb_emit(ir, TCCIR_OP_FUNCCALLVAL, utb_temp(0, I32), callee,
-                       utb_imm((int32_t)TCCIR_ENCODE_CALL(call_id, 2), I32));
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_FUNCCALLVAL);
-  utb_free(ir);
-  return 0;
-}
-
-/* ---- 64-bit two-arg runtime-helper call builder (divmod / shift folders) ----
- * Emits `T0(i64) = name(v0, v1)` at the current position and returns the call
- * index.  `tok` is a synthetic token mapped to `name` for get_tok_str(). */
-static int utb_i64_helper_call(TCCIRState *ir, int tok, const char *name, IROperand v0, IROperand v1)
-{
-  static Sym cs;
-  cs.v = tok;
-  utb_set_tok_str(tok, name);
-  uint32_t sidx = tcc_ir_pool_add_symref(ir, &cs, 0, 0);
-  IROperand callee = irop_make_symref(0, sidx, 0, I32);
-  const int call_id = 1;
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, v0, utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 0), I32));
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, v1, utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 1), I32));
-  return utb_emit(ir, TCCIR_OP_FUNCCALLVAL, utb_temp(0, I64), callee,
-                  utb_imm((int32_t)TCCIR_ENCODE_CALL(call_id, 2), I32));
-}
-
-/* Build a 64-bit immediate operand (imm32 carrier when it fits, else i64 pool). */
-static IROperand utb_i64op(TCCIRState *ir, int64_t v)
-{
-  if (v == (int32_t)v)
-    return irop_make_imm32(0, (int32_t)v, IROP_BTYPE_INT64);
-  return irop_make_i64(0, tcc_ir_pool_add_i64(ir, v), IROP_BTYPE_INT64);
-}
-
-/* POSITIVE (call fold, __aeabi_ldivmod): signed 64-bit division of two constant
- * operands folds to the truncated-toward-zero quotient.  Oracle: -100 / 7 = -14. */
-UT_TEST(test_valuetracking_ldivmod_const_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  int icall = utb_i64_helper_call(ir, 40, "__aeabi_ldivmod", utb_i64op(ir, -100), utb_i64op(ir, 7));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(irop_get_imm64_ex(ir, utb_src1(ir, icall)), (int64_t)-100 / 7);
-  utb_set_tok_str(40, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __aeabi_uldivmod): the SAME operands under unsigned
- * semantics give a very different quotient — proves the signedness split.
- * Oracle: (uint64_t)-1 / 2 = 0x7FFFFFFFFFFFFFFF. */
-UT_TEST(test_valuetracking_uldivmod_unsigned_semantics)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  int icall = utb_i64_helper_call(ir, 41, "__aeabi_uldivmod", utb_i64op(ir, -1), utb_i64op(ir, 2));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(irop_get_imm64_ex(ir, utb_src1(ir, icall)), (int64_t)((uint64_t)-1 / 2));
-  utb_set_tok_str(41, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __aeabi_lmod): signed 64-bit modulo folds; the remainder
- * takes the sign of the dividend.  Oracle: -17 % 5 = -2. */
-UT_TEST(test_valuetracking_lmod_const_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  int icall = utb_i64_helper_call(ir, 42, "__aeabi_lmod", utb_i64op(ir, -17), utb_i64op(ir, 5));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(irop_get_imm64_ex(ir, utb_src1(ir, icall)), (int64_t)-17 % 5);
-  utb_set_tok_str(42, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __aeabi_ulmod): unsigned 64-bit modulo of the same
- * operands differs from the signed result — proves the unsigned modulo path.
- * Oracle: (uint64_t)-1 % 10 = 5, whereas signed -1 % 10 = -1. */
-UT_TEST(test_valuetracking_ulmod_unsigned_semantics)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  int icall = utb_i64_helper_call(ir, 43, "__aeabi_ulmod", utb_i64op(ir, -1), utb_i64op(ir, 10));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ(irop_get_imm64_ex(ir, utb_src1(ir, icall)), (int64_t)((uint64_t)-1 % 10));
-  UT_ASSERT_NE(irop_get_imm64_ex(ir, utb_src1(ir, icall)), (int64_t)-1 % 10);
-  utb_set_tok_str(43, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (divmod by zero not folded): a zero divisor leaves the runtime call
- * intact (the folder must not evaluate a host divide-by-zero). */
-UT_TEST(test_valuetracking_lmod_div_by_zero_no_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  int icall = utb_i64_helper_call(ir, 44, "__aeabi_lmod", utb_i64op(ir, 5), utb_i64op(ir, 0));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_FUNCCALLVAL);
-  utb_set_tok_str(44, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* GUARD (INT64_MIN %/÷ -1 not folded): signed overflow is C UB and would trap
- * the host divide, so the folder leaves the runtime call in place. */
-UT_TEST(test_valuetracking_lmod_int64min_neg1_no_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  int icall = utb_i64_helper_call(ir, 45, "__aeabi_lmod", utb_i64op(ir, INT64_MIN), utb_i64op(ir, -1));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_FUNCCALLVAL);
-  utb_set_tok_str(45, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __aeabi_llsr with constant shift amount): a 64-bit
- * logical right shift whose SHIFT is a known constant but whose value operand
- * is not is lowered from a runtime call to a native IR SHR (#amount). */
-UT_TEST(test_valuetracking_llsr_lowers_to_ir_shift)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  /* value operand = a live VAR (unknown), shift amount = const 4 */
-  int icall = utb_i64_helper_call(ir, 46, "__aeabi_llsr", utb_var(0, I64), utb_i64op(ir, 4));
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_SHR);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src2(ir, icall)), 4);
-  utb_set_tok_str(46, NULL);
-  utb_free(ir);
-  return 0;
-}
-
-/* POSITIVE (call fold, __bswapsi2): a 32-bit byte swap of a constant folds to
- * the reversed-byte constant.  Oracle computed independently. */
-UT_TEST(test_valuetracking_bswapsi2_const_fold)
-{
-  TCCIRState *ir = utb_new();
-  utb_pools_init(ir);
-  utb_alloc_var_intervals(ir, 4);
-
-  const int call_id = 1;
-  static Sym cs;
-  cs.v = 47;
-  utb_set_tok_str(47, "__bswapsi2");
-  uint32_t sidx = tcc_ir_pool_add_symref(ir, &cs, 0, 0);
-  IROperand callee = irop_make_symref(0, sidx, 0, I32);
-  utb_emit(ir, TCCIR_OP_FUNCPARAMVAL, UTB_NONE, utb_imm(0x11223344, I32),
-           utb_imm((int32_t)TCCIR_ENCODE_PARAM(call_id, 0), I32));
-  int icall = utb_emit(ir, TCCIR_OP_FUNCCALLVAL, utb_temp(0, I32), callee,
-                       utb_imm((int32_t)TCCIR_ENCODE_CALL(call_id, 1), I32));
-
-  int changes = tcc_ir_opt_value_tracking(ir);
-  UT_ASSERT(changes > 0);
-  UT_ASSERT_EQ(utb_op(ir, icall), TCCIR_OP_ASSIGN);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, icall)), 0x44332211);
-  utb_set_tok_str(47, NULL);
-  utb_free(ir);
+  HELPER_EQ("__aeabi_d2iz", ir_d_to_bits(-7.9), 0, -7);
+  HELPER_EQ("__aeabi_d2iz", ir_d_to_bits(-2147483648.0), 0, INT32_MIN);
+  HELPER_STAYS("__aeabi_d2iz", ir_d_to_bits(2147483648.0), 0);
+  HELPER_STAYS("__aeabi_f2iz", 0x7fc00000, 0);
+  HELPER_EQ("__aeabi_d2uiz", ir_d_to_bits(4294967295.0), 0, 4294967295LL);
+  HELPER_STAYS("__aeabi_d2uiz", ir_d_to_bits(-1.0), 0);
+  HELPER_EQ("__aeabi_ui2d", -1, 0, ir_d_to_bits(4294967295.0));
+  HELPER_EQ("__aeabi_i2f", -3, 0, ir_f_to_bits(-3.0f));
   return 0;
 }
 
@@ -1601,4 +1187,3 @@ UT_COVERS("const_var_prop");
 UT_COVERS("const_prop_tmp");
 UT_COVERS("global_init_prop");
 UT_COVERS("symref_const_prop");
-UT_COVERS("value_tracking");

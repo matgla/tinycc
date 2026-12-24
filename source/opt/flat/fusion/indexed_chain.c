@@ -10,7 +10,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -46,6 +56,8 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
   if (irop_is_local(base_op) || irop_is_llocal(base_op) || base_op.is_lval)
     return 0;
 
+  if (!ir_opt_du_is_single_def(du, base_vr))
+    return 0;
   int add_idx = ir_opt_du_def(du, base_vr, i);
   if (add_idx < 0)
     return 0;
@@ -62,9 +74,11 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
 
   IROperand new_base;
   int imm1;
-  if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
+  if (irop_get_tag(add_src2) == IROP_TAG_IMM32 && !add_src2.is_lval &&
+      irop_get_tag(add_src1) == IROP_TAG_VREG && irop_has_vreg(add_src1)) {
     new_base = add_src1; imm1 = is_sub ? -(int)add_src2.u.imm32 : (int)add_src2.u.imm32;
-  } else if (!is_sub && irop_get_tag(add_src1) == IROP_TAG_IMM32 && irop_get_tag(add_src2) == IROP_TAG_VREG && irop_has_vreg(add_src2)) {
+  } else if (!is_sub && irop_get_tag(add_src1) == IROP_TAG_IMM32 && !add_src1.is_lval &&
+             irop_get_tag(add_src2) == IROP_TAG_VREG && irop_has_vreg(add_src2)) {
     new_base = add_src2; imm1 = (int)add_src1.u.imm32;
   } else {
     return 0;
@@ -80,7 +94,8 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
   if (imm_total > 4095 || imm_total < -255)
     return 0;
 
-  if (!ir_xform_same_block(ir, add_idx, i))
+  int32_t new_base_vr = irop_has_vreg(new_base) ? irop_get_vreg(new_base) : -1;
+  if (!ir_xform_indexed_operands_hold(ir, add_idx, i, new_base_vr, -1))
     return 0;
 
   new_base.btype = base_op.btype;
@@ -94,14 +109,13 @@ OPT_GEN_FLAT(indexed_chain, TCCIR_OP_LOAD_INDEXED)
   return 1;
 }
 
-const IROptGen fusion_chain_gens[] = {
-    {TCCIR_OP_LOAD_INDEXED, opt_dsl_dispatch_indexed_chain_flat, "indexed_chain_load", 1},
-    {TCCIR_OP_STORE_INDEXED, opt_dsl_dispatch_indexed_chain_flat, "indexed_chain_store", 1},
-};
-
-const int fusion_chain_gens_count = sizeof(fusion_chain_gens) / sizeof(fusion_chain_gens[0]);
-
 int tcc_ir_opt_gens_chain_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, fusion_chain_gens, fusion_chain_gens_count);
+  tcc_ir_opt_ctx_require_du(ctx);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_LOAD_INDEXED:
+    case TCCIR_OP_STORE_INDEXED:
+      _comb_changes += opt_dsl_dispatch_indexed_chain_flat(ctx, i);
+      break;
+  );
 }

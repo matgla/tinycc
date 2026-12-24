@@ -13,8 +13,7 @@ given in §1. No estimate is carried over from an earlier plan.
 
 Scope note: this plan is about **the quality of the code we emit**. The
 optimizer's own compile-time cost and structure are a separate track —
-see [opt_pass_dedup_and_perf.md](opt_pass_dedup_and_perf.md). Pass-migration
-status lives in [legacy_opt_porting_status.md](legacy_opt_porting_status.md).
+see [opt_pass_dedup_and_perf.md](opt_pass_dedup_and_perf.md).
 
 ---
 
@@ -505,7 +504,7 @@ the stash moved to a *pre-RA* snapshot and a vreg/frame-offset renumbering
 splice. Multi-week, and a much wider miscompilation surface.
 
 **Top hazards for (a):** compile-time and memory blowup (the eval-only path
-expands the whole body at every constant-arg site *before* const-prop and DCE
+expands the whole body at every constant-arg site *before*const-prop and DCE
 run — 32 × ~200-word bodies for `20020506-1` alone; the `inline_count >= 8`
 budget only covers call-heavy callees, so a global expansion budget is needed);
 token-replay rebinding hazards, which every existing lexical guard exists to

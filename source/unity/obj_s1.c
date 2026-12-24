@@ -63,7 +63,13 @@
 #undef tcov_data
 #include "../obj/tccld.c"
 #undef LDTOK_EOF
+#undef LDTOK_EQ
+#undef LDTOK_GE
+#undef LDTOK_LAND
+#undef LDTOK_LE
+#undef LDTOK_LOR
 #undef LDTOK_NAME
+#undef LDTOK_NE
 #undef LDTOK_NUM
 #undef LDTOK_STRING
 #include "../obj/tccyaff.c"

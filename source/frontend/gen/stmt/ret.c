@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -22,6 +23,72 @@
  * Split out of tccgen.c; see docs/plan_tccgen_split.md. */
 
 #include "gen_priv.h"
+
+static void ret_offset_ptr(SValue *dst_ptr, const SValue *base_ptr, int off)
+{
+  if (off == 0) {
+    *dst_ptr = *base_ptr;
+    return;
+  }
+  SValue off_imm;
+  svalue_init(&off_imm);
+  off_imm.type.t = VT_INT;
+  off_imm.r = VT_CONST;
+  off_imm.vr = -1;
+  off_imm.c.i = off;
+
+  svalue_init(dst_ptr);
+  dst_ptr->type.t = VT_PTR;
+  dst_ptr->vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  dst_ptr->r = 0;
+
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, (SValue *)base_ptr, &off_imm, dst_ptr);
+}
+
+static int ret_load_sret_word(const SValue *src_mem, CType word_type, int off, int src_is_reg_deref)
+{
+  SValue src_word = *src_mem;
+  src_word.type = word_type;
+  if (src_is_reg_deref && off != 0) {
+    SValue src_base, src_ptr;
+    memset(&src_base, 0, sizeof(src_base));
+    src_base.type.t = VT_PTR;
+    src_base.vr = src_mem->vr;
+    src_base.r = 0;
+    ret_offset_ptr(&src_ptr, &src_base, off);
+    src_word.r = VT_LVAL;
+    src_word.vr = src_ptr.vr;
+    src_word.sym = NULL;
+    src_word.c.i = 0;
+  } else {
+    src_word.c.i += off;
+  }
+
+  SValue tmp_word;
+  svalue_init(&tmp_word);
+  tmp_word.type = word_type;
+  tmp_word.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  tmp_word.r = 0;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &src_word, NULL, &tmp_word);
+  return tmp_word.vr;
+}
+
+static void ret_store_sret_word(const SValue *sret_ptr, CType word_type, int off, int val_vr)
+{
+  SValue tmp_word, dst_ptr, store_dst;
+  svalue_init(&tmp_word);
+  tmp_word.type = word_type;
+  tmp_word.vr = val_vr;
+  tmp_word.r = 0;
+
+  ret_offset_ptr(&dst_ptr, sret_ptr, off);
+
+  svalue_init(&store_dst);
+  store_dst.type = word_type;
+  store_dst.r = VT_LVAL;
+  store_dst.vr = dst_ptr.vr;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp_word, NULL, &store_dst);
+}
 
 /* A function whose return class was published (FuncAttr.func_ret_zext, see
  * source/ir/known_ext.c) is being compiled again: direct calls compiled since
@@ -265,14 +332,14 @@ void gfunc_return(CType *func_type)
             (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
         {
           CType elem_type, orig_type = vtop->type;
-          double parts[2];
+          long double parts[2];
           int mat_vr, mat_loc;
-          memcpy(&parts[0], &vtop->c, 8);
-          memcpy(&parts[1], (char *)&vtop->c + 8, 8);
+          int esz = CPLX_FP_ELEM_SIZE(vtop->type.t & VT_BTYPE);
+          cplx_const_get(&vtop->c, vtop->type.t & VT_BTYPE, &parts[0], &parts[1]);
           vpop();
-          elem_type.t = VT_DOUBLE;
+          elem_type.t = esz == 16 ? VT_LDOUBLE : VT_DOUBLE;
           elem_type.ref = NULL;
-          mat_loc = get_temp_local_var(16, 8, &mat_vr);
+          mat_loc = get_temp_local_var(2 * esz, esz == 16 ? 16 : 8, &mat_vr);
           for (int k = 0; k < 2; k++)
           {
             SValue dst;
@@ -281,10 +348,13 @@ void gfunc_return(CType *func_type)
             dst.type = elem_type;
             dst.r = VT_LOCAL | VT_LVAL;
             dst.vr = mat_vr;
-            dst.c.i = mat_loc + 8 * k;
+            dst.c.i = mat_loc + esz * k;
             vpushv(&dst);
             memset(&cv, 0, sizeof(cv));
-            cv.d = parts[k];
+            if (esz == 16)
+              cv.ld = parts[k];
+            else
+              cv.d = (double)parts[k];
             vsetc(&elem_type, VT_CONST, &cv);
             vstore();
             vpop();
@@ -380,82 +450,8 @@ void gfunc_return(CType *func_type)
           int src_is_reg_deref = ((src_mem.r & VT_VALMASK) < VT_CONST);
           for (int off = 0; off < complex_size; off += 4)
           {
-            /* Load word from src_mem + off */
-            SValue src_word = src_mem;
-            src_word.type = word_type;
-
-            if (src_is_reg_deref && off != 0)
-            {
-              SValue off_imm;
-              svalue_init(&off_imm);
-              off_imm.type.t = VT_INT;
-              off_imm.r = VT_CONST;
-              off_imm.vr = -1;
-              off_imm.c.i = off;
-
-              SValue src_base;
-              memset(&src_base, 0, sizeof(src_base));
-              src_base.type.t = VT_PTR;
-              src_base.vr = src_mem.vr;
-              src_base.r = 0;
-
-              SValue src_ptr;
-              svalue_init(&src_ptr);
-              src_ptr.type.t = VT_PTR;
-              src_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-              src_ptr.r = 0;
-
-              tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &src_base, &off_imm, &src_ptr);
-
-              src_word.r = VT_LVAL;
-              src_word.vr = src_ptr.vr;
-              src_word.sym = NULL;
-              src_word.c.i = 0;
-            }
-            else
-            {
-              src_word.c.i += off;
-            }
-
-            SValue tmp_word;
-            svalue_init(&tmp_word);
-            tmp_word.type = word_type;
-            tmp_word.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-            tmp_word.r = 0;
-
-            tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &src_word, NULL, &tmp_word);
-
-            /* Resolve store target = sret_ptr + off (vreg holding addr) */
-            SValue dst_ptr;
-            if (off == 0)
-            {
-              dst_ptr = sret_ptr;
-            }
-            else
-            {
-              SValue off_imm;
-              svalue_init(&off_imm);
-              off_imm.type.t = VT_INT;
-              off_imm.r = VT_CONST;
-              off_imm.vr = -1;
-              off_imm.c.i = off;
-
-              svalue_init(&dst_ptr);
-              dst_ptr.type.t = VT_PTR;
-              dst_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-              dst_ptr.r = 0;
-
-              tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &sret_ptr, &off_imm, &dst_ptr);
-            }
-
-            /* Store tmp_word through dst_ptr (vreg with VT_LVAL = deref) */
-            SValue store_dst;
-            svalue_init(&store_dst);
-            store_dst.type = word_type;
-            store_dst.r = VT_LVAL;
-            store_dst.vr = dst_ptr.vr;
-
-            tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp_word, NULL, &store_dst);
+            int val_vr = ret_load_sret_word(&src_mem, word_type, off, src_is_reg_deref);
+            ret_store_sret_word(&sret_ptr, word_type, off, val_vr);
           }
         }
         else
@@ -565,93 +561,14 @@ void gfunc_return(CType *func_type)
            * explicitly via ADD, like the vstore() inline copy does. */
           int src_is_reg_deref = ((src_mem.r & VT_VALMASK) < VT_CONST);
           for (int i = 0; i < n_words; ++i)
-          {
-            int off = i * 4;
-            SValue src_word = src_mem;
-            src_word.type = word_type;
+            tmp_vregs[i] = ret_load_sret_word(&src_mem, word_type, i * 4, src_is_reg_deref);
 
-            if (src_is_reg_deref && off != 0)
-            {
-              SValue off_imm;
-              svalue_init(&off_imm);
-              off_imm.type.t = VT_INT;
-              off_imm.r = VT_CONST;
-              off_imm.vr = -1;
-              off_imm.c.i = off;
-
-              SValue src_base;
-              memset(&src_base, 0, sizeof(src_base));
-              src_base.type.t = VT_PTR;
-              src_base.vr = src_mem.vr;
-              src_base.r = 0;
-
-              SValue src_ptr;
-              svalue_init(&src_ptr);
-              src_ptr.type.t = VT_PTR;
-              src_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-              src_ptr.r = 0;
-
-              tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &src_base, &off_imm, &src_ptr);
-
-              src_word.r = VT_LVAL;
-              src_word.vr = src_ptr.vr;
-              src_word.sym = NULL;
-              src_word.c.i = 0;
-            }
-            else
-            {
-              src_word.c.i += off;
-            }
-
-            SValue tmp_word;
-            svalue_init(&tmp_word);
-            tmp_word.type = word_type;
-            tmp_word.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-            tmp_word.r = 0;
-
-            tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, &src_word, NULL, &tmp_word);
-            tmp_vregs[i] = tmp_word.vr;
-          }
-
+          int sret_from = tcc_state->ir->next_instruction_index;
           for (int i = 0; i < n_words; ++i)
-          {
-            int off = i * 4;
-            SValue tmp_word;
-            svalue_init(&tmp_word);
-            tmp_word.type = word_type;
-            tmp_word.vr = tmp_vregs[i];
-            tmp_word.r = 0;
-
-            SValue dst_ptr;
-            if (off == 0)
-            {
-              dst_ptr = sret_ptr;
-            }
-            else
-            {
-              SValue off_imm;
-              svalue_init(&off_imm);
-              off_imm.type.t = VT_INT;
-              off_imm.r = VT_CONST;
-              off_imm.vr = -1;
-              off_imm.c.i = off;
-
-              svalue_init(&dst_ptr);
-              dst_ptr.type.t = VT_PTR;
-              dst_ptr.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-              dst_ptr.r = 0;
-
-              tcc_ir_put(tcc_state->ir, TCCIR_OP_ADD, &sret_ptr, &off_imm, &dst_ptr);
-            }
-
-            SValue store_dst;
-            svalue_init(&store_dst);
-            store_dst.type = word_type;
-            store_dst.r = VT_LVAL;
-            store_dst.vr = dst_ptr.vr;
-
-            tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp_word, NULL, &store_dst);
-          }
+            ret_store_sret_word(&sret_ptr, word_type, i * 4, tmp_vregs[i]);
+          if (tcc_state->ir->lt_on && !yasc_borrowing_struct(func_type) &&
+              tcc_ir_lt_type_has_owned(func_type))
+            tcc_ir_lt_note_owned_store(tcc_state->ir, sret_from, tcc_state->ir->next_instruction_index);
         }
         else
         {
@@ -743,6 +660,10 @@ void gfunc_return(CType *func_type)
   }
   else
   {
+#ifdef TCC_TARGET_X86_64
+    if (type_is_half(func_type))
+      x86_half_to_xmm();
+#endif
     // function returns scalar value - ensure it's loaded into a value (not lvalue)
     // This generates proper LOAD IR if vtop is still an lvalue
     if (vtop->r & VT_LVAL)
@@ -774,6 +695,9 @@ void gfunc_return(CType *func_type)
 void check_func_return(void)
 {
   if ((func_vt.t & VT_BTYPE) == VT_VOID)
+    return;
+  /* a naked function returns in its assembly */
+  if (tcc_state->cur_func_sym && tcc_state->cur_func_sym->a.naked)
     return;
   if (!strcmp(funcname, "main") && (func_vt.t & VT_BTYPE) == VT_INT)
   {

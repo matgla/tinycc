@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -117,6 +118,22 @@ void str_lit_pool_merge(addr_t pre_off)
   }
 }
 
+/* The .rodata offset of LEN bytes at BYTES (a string with its NUL), shared
+ * with every identical string literal of the unit: @src()'s file and function
+ * names (builtin/misc.c), whose words hold distances within .rodata and so
+ * need the offset, not a symbol. */
+addr_t str_lit_pool_intern(const char *bytes, addr_t len)
+{
+  unsigned int h = str_lit_hash((const unsigned char *)bytes, len);
+  addr_t off;
+  if (str_lit_pool_find(h, (const unsigned char *)bytes, len, &off))
+    return off;
+  off = section_add(rodata_section, len, 4);
+  memcpy(rodata_section->data + off, bytes, len);
+  str_lit_pool_add(h, off, len);
+  return off;
+}
+
 /* define a new external reference to a symbol 'v' of type 'u' */
 ST_FUNC Sym *external_global_sym(int v, CType *type)
 {
@@ -138,12 +155,29 @@ ST_FUNC Sym *external_global_sym(int v, CType *type)
   return s;
 }
 
+/* The Sym of a library routine the compiler calls on its own: the external
+   one, never a static or an object of that name the scope has */
+ST_FUNC Sym *library_call_sym(int v, CType *type)
+{
+  Sym *s = sym_find(v);
+  if (!s || IS_ASM_SYM(s) || ((s->type.t & VT_BTYPE) == VT_FUNC && !(s->type.t & (VT_STATIC | VT_TYPEDEF))))
+    return external_global_sym(v, type);
+  /* bound to no name: the ELF symbol is found by its own */
+  s = sym_malloc();
+  memset(s, 0, sizeof *s);
+  s->v = v;
+  s->type.t = type->t | VT_EXTERN;
+  s->type.ref = type->ref;
+  s->r = VT_CONST | VT_SYM;
+  return s;
+}
+
 /* create an external reference with no specific type similar to asm labels.
    This avoids type conflicts if the symbol is used from C too */
 ST_FUNC Sym *external_helper_sym(int v)
 {
   CType ct = {VT_ASM_FUNC, NULL};
-  return external_global_sym(v, &ct);
+  return library_call_sym(v, &ct);
 }
 
 /* push a reference to an helper function (such as memmove) */
@@ -155,5 +189,5 @@ ST_FUNC void vpush_helper_func(int v)
 /* push a reference to a helper/library function with a specific return type */
 ST_FUNC void vpush_typed_helper_func(int v, CType *type)
 {
-  vpushsym(type, external_global_sym(v, type));
+  vpushsym(type, library_call_sym(v, type));
 }

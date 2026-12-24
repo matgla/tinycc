@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -441,12 +451,24 @@ static void dd_rename_var_reads(IRSSAOptCtx *ctx, DDMatch *m, DDiamond *d2)
     for (int k = 0; k < m->nvar; k++) {
       int32_t off = ir->variables_live_intervals[TCCIR_DECODE_VREG_POSITION(m->v[k])].original_offset;
       IROperand *slots[4] = {0};
-      if (irop_config[q->op].has_dest)
+      /* Pool layout is dest (if any), src1, src2, then the SLOT3 word:
+       * src1/src2 are shifted left when there is no destination. */
+      if (irop_config[q->op].has_dest && q->operand_base < (uint32_t)ir->iroperand_pool_count)
         slots[0] = &ir->iroperand_pool[q->operand_base];
-      for (int s = 1; s < dd_slot_count(q->op); s++)
-        if ((s == 1 && irop_config[q->op].has_src1) || (s == 2 && irop_config[q->op].has_src2) ||
-            (s == 3 && ir_op_has(q->op, IROP_A_SLOT3)))
-          slots[s] = &ir->iroperand_pool[q->operand_base + s];
+      if (irop_config[q->op].has_src1 &&
+          q->operand_base + irop_config[q->op].has_dest < (uint32_t)ir->iroperand_pool_count)
+        slots[1] = &ir->iroperand_pool[q->operand_base + irop_config[q->op].has_dest];
+      if (irop_config[q->op].has_src2 &&
+          q->operand_base + irop_config[q->op].has_dest + irop_config[q->op].has_src1 <
+              (uint32_t)ir->iroperand_pool_count)
+        slots[2] = &ir->iroperand_pool[q->operand_base + irop_config[q->op].has_dest +
+                                       irop_config[q->op].has_src1];
+      if (ir_op_has(q->op, IROP_A_SLOT3) &&
+          q->operand_base + irop_config[q->op].has_dest + irop_config[q->op].has_src1 +
+                  irop_config[q->op].has_src2 <
+              (uint32_t)ir->iroperand_pool_count)
+        slots[3] = &ir->iroperand_pool[q->operand_base + irop_config[q->op].has_dest +
+                                       irop_config[q->op].has_src1 + irop_config[q->op].has_src2];
       for (int s = 0; s < 4; s++) {
         if (!slots[s] || irop_get_vreg(*slots[s]) != m->w[k])
           continue;

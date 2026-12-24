@@ -257,4 +257,22 @@ UT_TEST(test_gvn_zext_keys_source_width)
   return 0;
 }
 
+UT_TEST(test_gvn_lea_skips_reused_temp_local)
+{
+  /* Frontend temp-local slots (VR_IS_TEMP_LOCAL: -2..-9) are reused across
+   * unrelated temporaries; gvn_try_lea must not CSE two LEAs referencing one. */
+  ssa_ctx c = ssa_ctx_new(1, 4);
+  IROperand tloc = utb_stackoff(-4, 1, 0, 0, I32);
+  irop_set_vreg(&tloc, -2);
+  ssa_add_instr(&c, TCCIR_OP_LEA, utb_temp(0, I32), tloc);
+  int lea2 = ssa_add_instr(&c, TCCIR_OP_LEA, utb_temp(1, I32), tloc);
+  ssa_add_instr3(&c, TCCIR_OP_ADD, utb_temp(2, I32), utb_temp(0, I32), utb_temp(1, I32));
+
+  gvn_build_rebuild(&c);
+  UT_ASSERT_EQ(ssa_opt_gvn(c.ctx), 0);
+  UT_ASSERT_EQ(utb_op(c.ir, lea2), TCCIR_OP_LEA);
+  ssa_ctx_free(&c);
+  return 0;
+}
+
 UT_COVERS("gvn");

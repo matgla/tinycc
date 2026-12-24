@@ -1,0 +1,12 @@
+fact 3628800
+sum 345
+sum_logged 355
+gcd 21 12
+steps -42 -30
+xors 00ba46fe
+ands ffffe001
+ors 1b6db6de
+mixed 198012
+addr 84
+sub 6
+fib 6765

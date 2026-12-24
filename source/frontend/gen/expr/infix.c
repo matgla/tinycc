@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -405,9 +406,15 @@ int fe_span_same(const FeSpan *a, const FeSpan *b)
 static void check_same_operands(int op, const OperandStart *ls, const OperandStart *le, const OperandStart *rs)
 {
   OperandStart re;
+  FeSpan l, r;
   operand_start(&re);
-  if (re.effects != ls->effects || le->n - ls->n != re.n - rs->n || le->n == ls->n ||
-      tokfp_span(ls, le) != tokfp_span(rs, &re))
+  if (re.effects != ls->effects)
+    return;
+  l.h = tokfp_span(ls, le);
+  l.n = le->n - ls->n;
+  r.h = tokfp_span(rs, &re);
+  r.n = re.n - rs->n;
+  if (!fe_span_same(&l, &r))
     return;
   fe_check_same_operands(op);
 }
@@ -619,13 +626,28 @@ static __attribute__((noinline)) void expr_eq_objsize_rhs(void)
  * out of line, as its locals (the NRVO and objsize state) would sit in
  * expr_eq()'s frame on every level of the recursion through nested
  * parentheses. */
+/* vstore() for `a[i] = v` / `*p = v` (LVAL: fe_lval_tok << 2 | fe_lval_kind)
+   into a pointer that is not '?': the lifetime check looks at the value */
+static __attribute__((noinline)) void expr_eq_assign_store(int lval)
+{
+  const int from = tcc_state->ir->next_instruction_index;
+  vstore();
+  tcc_ir_lt_note_assign_store(tcc_state->ir, from, tcc_state->ir->next_instruction_index, lval >> 2,
+                              (lval & 3) == FE_LVAL_DEREF);
+}
+
 static __attribute__((noinline)) void expr_eq_assign(int t)
 {
   Sym *lhs;
+  /* yasc: `a[i] = v`, `*p = v` into a pointer that is not '?': T becomes
+     -(the left side's shape) for the store (no local: this frame is on the
+     parse's recursion, `a = b = c`) */
+  if (t == '=' && fe_lval_kind && yasc_store_flow_wanted(&vtop->type))
+    t = -(fe_lval_tok << 2 | fe_lval_kind);
   test_lvalue();
-  lhs = t == '=' ? unused_lhs_assign() : unused_lhs(); /* -Wunused-but-set-variable */
+  lhs = t == '=' || t < 0 ? unused_lhs_assign() : unused_lhs(); /* -Wunused-but-set-variable */
   next();
-  if (t == '=')
+  if (t == '=' || t < 0)
   {
     /* NRVO for plain assignment `dest = sret_call(...)`: hint that the
      * first composite-returning call in the RHS may write its result
@@ -695,7 +717,14 @@ static __attribute__((noinline)) void expr_eq_assign(int t)
       fe_compound_rhs = *vtop, fe_compound_pending = aop == TOK_SHL || aop == TOK_SAR ? 2 : 1;
     gen_op_checked(aop);
   }
-  vstore();
+  const int keep_value = !nocode_wanted && !NOEVAL_WANTED &&
+                         !(discarded_call_vtop != NULL && (vtop - 2) == discarded_call_vtop && tok == ';');
+  fe_expr_assign_depth += keep_value;
+  if (t < 0)
+    expr_eq_assign_store(-t);
+  else
+    vstore();
+  fe_expr_assign_depth -= keep_value;
   fe_compound_pending = 0;
   unused_assigned_to(lhs);
 }
@@ -726,6 +755,8 @@ static __attribute__((noinline)) void gexpr_comma(int effects, int line)
   do
   {
     unused_discard(effects, line, 1);
+    if (tcc_state->yasc)
+      yasc_assigned_value();
     vpop_discarded();
     next();
     effects = uv_effects, line = file ? file->line_num : 0;
@@ -740,6 +771,7 @@ static __attribute__((noinline)) void gexpr_comma(int effects, int line)
    * an ordinary read, and `(void)(x, *REG)` loses the read. */
   if (vtop->type.t & VT_VOLATILE)
     vtop->volatile_access = 1;
+  const_init_forget_local_addr(vtop);
   convert_parameter_type(&vtop->type);
 
   /* make builtin_constant_p((1,2)) return 0 (like on gcc) */

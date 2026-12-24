@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 /* Relocated flat pass, Branch A [A*]; see docs/plan_legacy_flat_ir_ssa_retire.md */
 
@@ -140,6 +150,19 @@ int tcc_ir_lookup_const_result(TCCState *s, int func_token, int64_t *value, int 
   return 0;
 }
 
+static int const_call_reads_volatile_param(TCCIRState *ir, int call_idx, int call_id)
+{
+  for (int j = 0; j < call_idx; j++)
+  {
+    const IRQuadCompact *pq = &ir->compact_instructions[j];
+    if (pq->op == TCCIR_OP_FUNCPARAMVAL && TCCIR_DECODE_CALL_ID((int)tcc_ir_op_src2_imm(ir, pq)) == call_id &&
+        (tcc_ir_instr_access_is_volatile(ir, pq) ||
+         tcc_ir_operand_names_volatile_var(ir, tcc_ir_op_get_src1(ir, pq))))
+      return 1;
+  }
+  return 0;
+}
+
 int tcc_ir_opt_const_call_replace(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
@@ -165,6 +188,9 @@ int tcc_ir_opt_const_call_replace(TCCIRState *ir)
 
     IROperand dest = tcc_ir_op_get_dest(ir, q);
     int call_id = TCCIR_DECODE_CALL_ID((int)tcc_ir_op_src2_imm(ir, q));
+    /* A PARAM may name a volatile object directly: it is the read of it. */
+    if (const_call_reads_volatile_param(ir, i, call_id))
+      continue;
     int32_t dest_vr = irop_get_vreg(dest);
 
     LOG_IR_GEN("OPTIMIZE: IPC replace call to %s with #%lld at i=%d", get_tok_str(callee->v, NULL), (long long)val, i);
@@ -646,23 +672,48 @@ static int64_t switch_sim_addsub(int op, int64_t l, int64_t r)
   return (int64_t)(int32_t)v;
 }
 
-/* Record an op index for replay at the caller; cap protects unbounded growth. */
-static int switch_sim_record_replay(int *replay, int *count, int op_idx)
+/* Resolved operand snapshot recorded at the exact step an op is replayed. */
+typedef struct SwitchReplayEntry
+{
+  int op_idx;
+  int64_t src1_val;
+  int64_t src2_val;
+  uint8_t src1_known; /* 1 if src1_val is concrete at replay time */
+  uint8_t src2_known; /* 1 if src2_val is concrete at replay time */
+} SwitchReplayEntry;
+
+/* Record an op index (and optional resolved operands) for replay at the caller. */
+static int switch_sim_record_replay(int *replay, SwitchReplayEntry *entries, int *count,
+                                    int op_idx, int src1_known, int64_t src1_val,
+                                    int src2_known, int64_t src2_val)
 {
   if (*count >= SWITCH_FUNC_SIM_MAX_REPLAY)
     return 0;
-  replay[(*count)++] = op_idx;
+  if (replay)
+    replay[*count] = op_idx;
+  if (entries)
+  {
+    entries[*count].op_idx = op_idx;
+    entries[*count].src1_known = (uint8_t)src1_known;
+    entries[*count].src1_val = src1_known ? src1_val : 0;
+    entries[*count].src2_known = (uint8_t)src2_known;
+    entries[*count].src2_val = src2_known ? src2_val : 0;
+  }
+  (*count)++;
   return 1;
 }
 
-/* Simulate the snapshot for one constant arg_value; replay_indices=NULL bails on any side-effecting function. */
-int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t arg_value,
-                                   int64_t *out_value, int *out_btype,
-                                   int *replay_indices, int *replay_count)
+/* Simulate the snapshot for one constant arg_value; if neither replay_indices
+ * nor replay_entries is provided, bail on any side-effecting function. */
+static int simulate_switch_func_core(const TCCFuncSwitchSnapshot *snap, int64_t arg_value,
+                                     int64_t *out_value, int *out_btype,
+                                     int *replay_indices, SwitchReplayEntry *replay_entries,
+                                     int *replay_count)
 {
   if (!snap || !out_value)
     return 0;
 
+  int allow_replay = (replay_indices != NULL || replay_entries != NULL);
   SwitchSimEnv env;
   env.count = 0;
   if (!switch_sim_set(&env, snap->param_vreg, arg_value, 1))
@@ -692,11 +743,12 @@ int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t ar
       /* LOAD form: dest becomes tracked-unknown, op replayed at caller. */
       if (o->flags & 4)
       {
-        if (!replay_indices)
+        if (!allow_replay)
           return 0;
         if (!switch_sim_set(&env, o->dest_vreg, 0, 0))
           return 0;
-        if (!switch_sim_record_replay(replay_indices, &local_replay_count, pc))
+        if (!switch_sim_record_replay(replay_indices, replay_entries, &local_replay_count,
+                                      pc, 0, 0, 0, 0))
           return 0;
         pc++;
         break;
@@ -708,11 +760,12 @@ int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t ar
       if (r == 2)
       {
         /* src1 tracked-unknown → dest tracked-unknown, replay op. */
-        if (!replay_indices)
+        if (!allow_replay)
           return 0;
         if (!switch_sim_set(&env, o->dest_vreg, 0, 0))
           return 0;
-        if (!switch_sim_record_replay(replay_indices, &local_replay_count, pc))
+        if (!switch_sim_record_replay(replay_indices, replay_entries, &local_replay_count,
+                                      pc, 0, 0, 0, 0))
           return 0;
       }
       else
@@ -725,14 +778,15 @@ int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t ar
     }
     case TCCIR_OP_STORE:
     {
-      if (!replay_indices)
+      if (!allow_replay)
         return 0;
       /* Verify src1 is readable; bail if it references an unseen vreg. */
-      int64_t v;
+      int64_t v = 0;
       int r = switch_sim_read_src(&env, o, 1, &v);
       if (r == 0)
         return 0;
-      if (!switch_sim_record_replay(replay_indices, &local_replay_count, pc))
+      if (!switch_sim_record_replay(replay_indices, replay_entries, &local_replay_count,
+                                    pc, r == 1, v, 0, 0))
         return 0;
       pc++;
       break;
@@ -753,11 +807,12 @@ int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t ar
       }
       else
       {
-        if (!replay_indices)
+        if (!allow_replay)
           return 0;
         if (!switch_sim_set(&env, o->dest_vreg, 0, 0))
           return 0;
-        if (!switch_sim_record_replay(replay_indices, &local_replay_count, pc))
+        if (!switch_sim_record_replay(replay_indices, replay_entries, &local_replay_count,
+                                      pc, rl == 1, l, rr == 1, r1))
           return 0;
       }
       pc++;
@@ -827,11 +882,20 @@ int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t ar
   return 0;
 }
 
+int tcc_ir_simulate_switch_func_ex(const TCCFuncSwitchSnapshot *snap, int64_t arg_value,
+                                   int64_t *out_value, int *out_btype,
+                                   int *replay_indices, int *replay_count)
+{
+  return simulate_switch_func_core(snap, arg_value, out_value, out_btype,
+                                   replay_indices, NULL, replay_count);
+}
+
 /* Wrapper: pure-fold only, no replay. */
 int tcc_ir_simulate_switch_func(const TCCFuncSwitchSnapshot *snap, int64_t arg_value,
                                 int64_t *out_value, int *out_btype)
 {
-  return tcc_ir_simulate_switch_func_ex(snap, arg_value, out_value, out_btype, NULL, NULL);
+  return simulate_switch_func_core(snap, arg_value, out_value, out_btype,
+                                   NULL, NULL, NULL);
 }
 
 /* Map callee vreg -> caller tmp vreg for emitting a replayed case body. */
@@ -871,6 +935,8 @@ static int switch_insert_before(TCCIRState *ir, int before_idx, const IRQuadComp
   for (int k = ir->next_instruction_index; k > before_idx; k--)
     ir->compact_instructions[k] = ir->compact_instructions[k - 1];
   ir->compact_instructions[before_idx] = *new_q;
+  /* its own: labels anchor on it and side tables are keyed by it */
+  ir->compact_instructions[before_idx].orig_index = tcc_ir_fresh_orig_index(ir);
   ir->next_instruction_index++;
   for (int k = 0; k < ir->next_instruction_index; k++)
   {
@@ -885,24 +951,26 @@ static int switch_insert_before(TCCIRState *ir, int before_idx, const IRQuadComp
       }
     }
   }
+  for (int t = 0; t < ir->num_switch_tables; t++)
+  {
+    TCCIRSwitchTable *table = &ir->switch_tables[t];
+    if (table->default_target >= before_idx)
+      table->default_target++;
+    for (int j = 0; j < table->num_entries; j++)
+      if (table->targets[j] >= before_idx)
+        table->targets[j]++;
+  }
   tcc_ir_frame_scope_insert(ir, before_idx);
   return 1;
 }
 
-/* Build caller-side operand for a snapshot op's src1; 1 on success. */
+/* Build caller-side operand for a snapshot op's src1 using its value at replay time; 1 on success. */
 static int build_caller_src1(TCCIRState *caller_ir, VregMap *m, const SwitchSimOp *o,
-                             const SwitchSimEnv *sim_env, int btype, IROperand *out)
+                             const SwitchReplayEntry *entry, int btype, IROperand *out)
 {
-  if (o->flags & 1)
+  if (entry->src1_known)
   {
-    *out = irop_make_imm32(-1, (int32_t)o->src1_imm, btype);
-    return 1;
-  }
-  /* Vreg source: inline known value, else map to a caller tmp. */
-  int64_t v;
-  if (switch_sim_get(sim_env, o->src1_vreg, &v) == 1)
-  {
-    *out = irop_make_imm32(-1, (int32_t)v, btype);
+    *out = irop_make_imm32(-1, (int32_t)entry->src1_val, btype);
     return 1;
   }
   int32_t cvr = map_callee_vreg(m, caller_ir, o->src1_vreg);
@@ -913,17 +981,13 @@ static int build_caller_src1(TCCIRState *caller_ir, VregMap *m, const SwitchSimO
 }
 
 static int build_caller_src2(TCCIRState *caller_ir, VregMap *m, const SwitchSimOp *o,
-                             const SwitchSimEnv *sim_env, int btype, IROperand *out)
+                             const SwitchReplayEntry *entry, int btype, IROperand *out)
 {
-  int64_t v;
-  int r = switch_sim_read_src(sim_env, o, 2, &v);
-  if (r == 1)
+  if (entry->src2_known)
   {
-    *out = irop_make_imm32(-1, (int32_t)v, btype);
+    *out = irop_make_imm32(-1, (int32_t)entry->src2_val, btype);
     return 1;
   }
-  if (r != 2)
-    return 0;
   int32_t cvr = map_callee_vreg(m, caller_ir, o->src2_vreg);
   if (cvr < 0)
     return 0;
@@ -933,9 +997,9 @@ static int build_caller_src2(TCCIRState *caller_ir, VregMap *m, const SwitchSimO
 
 /* Emit one replay op before *pcall_idx (bumped by 1 on success). */
 static int emit_replay_op(TCCIRState *ir, VregMap *m, const TCCFuncSwitchSnapshot *snap,
-                          const SwitchSimEnv *sim_env, int snap_op_idx, int *pcall_idx)
+                          const SwitchReplayEntry *entry, int *pcall_idx)
 {
-  const SwitchSimOp *o = &snap->ops[snap_op_idx];
+  const SwitchSimOp *o = &snap->ops[entry->op_idx];
   IRQuadCompact nq = {0};
   nq.op = o->op;
 
@@ -954,7 +1018,7 @@ static int emit_replay_op(TCCIRState *ir, VregMap *m, const TCCFuncSwitchSnapsho
       uint32_t sidx = tcc_ir_pool_add_symref(ir, o->sym, o->sym_addend, o->sym_flags);
       src1 = irop_make_symref(-1, sidx, 1 /* is_lval */, o->sym_btype);
     }
-    else if (!build_caller_src1(ir, m, o, sim_env, btype, &src1))
+    else if (!build_caller_src1(ir, m, o, entry, btype, &src1))
       return 0;
     nq.operand_base = tcc_ir_pool_add(ir, dest);
     tcc_ir_pool_add(ir, src1);
@@ -967,7 +1031,7 @@ static int emit_replay_op(TCCIRState *ir, VregMap *m, const TCCFuncSwitchSnapsho
     uint32_t sidx = tcc_ir_pool_add_symref(ir, o->sym, o->sym_addend, o->sym_flags);
     IROperand dest = irop_make_symref(-1, sidx, 1, btype);
     IROperand src1;
-    if (!build_caller_src1(ir, m, o, sim_env, btype, &src1))
+    if (!build_caller_src1(ir, m, o, entry, btype, &src1))
       return 0;
     nq.operand_base = tcc_ir_pool_add(ir, dest);
     tcc_ir_pool_add(ir, src1);
@@ -981,8 +1045,8 @@ static int emit_replay_op(TCCIRState *ir, VregMap *m, const TCCFuncSwitchSnapsho
     if (dvr < 0) return 0;
     IROperand dest = irop_make_vreg(dvr, btype);
     IROperand src1, src2;
-    if (!build_caller_src1(ir, m, o, sim_env, btype, &src1)) return 0;
-    if (!build_caller_src2(ir, m, o, sim_env, btype, &src2)) return 0;
+    if (!build_caller_src1(ir, m, o, entry, btype, &src1)) return 0;
+    if (!build_caller_src2(ir, m, o, entry, btype, &src2)) return 0;
     nq.operand_base = tcc_ir_pool_add(ir, dest);
     tcc_ir_pool_add(ir, src1);
     tcc_ir_pool_add(ir, src2);
@@ -996,94 +1060,6 @@ static int emit_replay_op(TCCIRState *ir, VregMap *m, const TCCFuncSwitchSnapsho
     return 0;
   (*pcall_idx)++;
   return 1;
-}
-
-/* Re-run the simulation to repopulate the env for replay emission. */
-static int rebuild_sim_env(const TCCFuncSwitchSnapshot *snap, int64_t arg_value,
-                           SwitchSimEnv *env)
-{
-  env->count = 0;
-  if (!switch_sim_set(env, snap->param_vreg, arg_value, 1))
-    return 0;
-  int64_t flag_lhs = 0, flag_rhs = 0;
-  int has_flags = 0;
-  int pc = 0;
-  int step_limit = 4 * snap->op_count + 64;
-  while (pc >= 0 && pc < snap->op_count)
-  {
-    if (--step_limit < 0) return 0;
-    const SwitchSimOp *o = &snap->ops[pc];
-    switch (o->op)
-    {
-    case TCCIR_OP_NOP: pc++; break;
-    case TCCIR_OP_ASSIGN:
-      if (o->flags & 4)
-        switch_sim_set(env, o->dest_vreg, 0, 0);
-      else
-      {
-        int64_t v;
-        int r = switch_sim_read_src(env, o, 1, &v);
-        if (r == 1) switch_sim_set(env, o->dest_vreg, v, 1);
-        else if (r == 2) switch_sim_set(env, o->dest_vreg, 0, 0);
-        else return 0;
-      }
-      pc++;
-      break;
-    case TCCIR_OP_STORE: pc++; break;
-    case TCCIR_OP_ADD:
-    case TCCIR_OP_SUB:
-    {
-      int64_t l = 0, r1 = 0;
-      int rl = switch_sim_read_src(env, o, 1, &l);
-      int rr = switch_sim_read_src(env, o, 2, &r1);
-      if (rl == 0 || rr == 0) return 0;
-      if (rl == 1 && rr == 1)
-      {
-        int64_t v = switch_sim_addsub(o->op, l, r1);
-        switch_sim_set(env, o->dest_vreg, v, 1);
-      }
-      else switch_sim_set(env, o->dest_vreg, 0, 0);
-      pc++;
-      break;
-    }
-    case TCCIR_OP_CMP:
-    {
-      int64_t l, r;
-      int rl = switch_sim_read_src(env, o, 1, &l);
-      int rr = switch_sim_read_src(env, o, 2, &r);
-      if (rl != 1 || rr != 1) return 0;
-      flag_lhs = l; flag_rhs = r; has_flags = 1; pc++;
-      break;
-    }
-    case TCCIR_OP_JUMP: pc = o->target; break;
-    case TCCIR_OP_JUMPIF:
-    {
-      if (!has_flags) return 0;
-      int32_t ls = (int32_t)flag_lhs, rs = (int32_t)flag_rhs;
-      uint32_t lu = (uint32_t)flag_lhs, ru = (uint32_t)flag_rhs;
-      int taken;
-      switch ((int)o->src1_imm)
-      {
-      case TOK_EQ:  taken = (ls == rs); break;
-      case TOK_NE:  taken = (ls != rs); break;
-      case TOK_LT:  taken = (ls <  rs); break;
-      case TOK_LE:  taken = (ls <= rs); break;
-      case TOK_GT:  taken = (ls >  rs); break;
-      case TOK_GE:  taken = (ls >= rs); break;
-      case TOK_ULT: taken = (lu <  ru); break;
-      case TOK_ULE: taken = (lu <= ru); break;
-      case TOK_UGT: taken = (lu >  ru); break;
-      case TOK_UGE: taken = (lu >= ru); break;
-      default: return 0;
-      }
-      pc = taken ? o->target : pc + 1;
-      break;
-    }
-    case TCCIR_OP_RETURNVALUE: return 1;
-    default: return 0;
-    }
-  }
-  return 0;
 }
 
 /* Fold each FUNCCALLVAL to a switch-value function with a constant arg. */
@@ -1143,10 +1119,10 @@ int tcc_ir_opt_switch_call_replace(TCCIRState *ir)
     int64_t arg = irop_get_imm64_ex(ir, arg_val);
     int64_t ret_val;
     int ret_btype;
-    int replay_indices[SWITCH_FUNC_SIM_MAX_REPLAY];
+    SwitchReplayEntry replay_entries[SWITCH_FUNC_SIM_MAX_REPLAY];
     int replay_count = 0;
-    if (!tcc_ir_simulate_switch_func_ex(snap, arg, &ret_val, &ret_btype,
-                                        replay_indices, &replay_count))
+    if (!simulate_switch_func_core(snap, arg, &ret_val, &ret_btype,
+                                   NULL, replay_entries, &replay_count))
       continue;
 
     IROperand dest = tcc_ir_op_get_dest(ir, q);
@@ -1158,15 +1134,12 @@ int tcc_ir_opt_switch_call_replace(TCCIRState *ir)
     int call_idx = i;
     if (replay_count > 0)
     {
-      SwitchSimEnv sim_env;
-      if (!rebuild_sim_env(snap, arg, &sim_env))
-        continue;
       VregMap vmap = {0};
       vmap.count = 0;
       int ok = 1;
       for (int r = 0; r < replay_count; r++)
       {
-        if (!emit_replay_op(ir, &vmap, snap, &sim_env, replay_indices[r], &call_idx))
+        if (!emit_replay_op(ir, &vmap, snap, &replay_entries[r], &call_idx))
         {
           ok = 0;
           break;

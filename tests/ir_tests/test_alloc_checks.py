@@ -193,6 +193,53 @@ def test_alloc_mul_overflow(tmp_path):
     ], proc.stderr
 
 
+def test_alloc_mul_overflow_yasc_module(tmp_path):
+    (tmp_path / "stdlib.yc").write_text(
+        "module stdlib;\n"
+        "export {\n"
+        "void free(drop void *?owned ptr);\n"
+        "void *?owned(free) malloc(__SIZE_TYPE__ size);\n"
+        "void *?@(owned(free), takes(ptr)) realloc(void *?owned ptr, __SIZE_TYPE__ size);\n"
+        "}\n"
+    )
+    src = tmp_path / "m.yc"
+    src.write_text(
+        "import stdlib;\n"
+        "void *?owned(stdlib.free) g(void *?owned p, __SIZE_TYPE__ n) {\n"
+        "  void *?owned q = stdlib.realloc(move(p), n * 8);\n"
+        "  if (!q) { stdlib.free(p); return nullptr; }\n"
+        "  return q;\n"
+        "}\n"
+        "void *?owned(stdlib.free) h(__SIZE_TYPE__ n) { return stdlib.malloc(n * 8); }\n"
+    )
+    proc = subprocess.run(
+        [
+            str(TCC),
+            "-c",
+            "-Walloc-mul-overflow",
+            "-Wno-missing-prototypes",
+            f"-fmodule-path={tmp_path}",
+            str(src),
+            "-o",
+            str(tmp_path / "m.o"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = [
+        (int(p[0].rsplit(":", 1)[1]), p[1], p[2])
+        for line in proc.stderr.splitlines()
+        for p in [line.split(": ", 2)]
+        if len(p) == 3 and p[1] in ("warning", "error")
+    ]
+    assert lines == [
+        (3, "warning", "the size argument of 'realloc' is a multiplication that may overflow: use 'reallocarray'"),
+        (7, "warning", "the size argument of 'malloc' is a multiplication that may overflow: use 'calloc' or "
+                       "'reallocarray'"),
+    ], proc.stderr
+
+
 def test_switches(tmp_path):
     body = "void f(void) { char b[4]; free(b); FILE *fp = fopen(\"x\", \"r\"); free(fp); }\n"
     nh = "'free' called on unallocated object 'b'"
@@ -234,8 +281,8 @@ def test_once_per_place(tmp_path):
 
 
 def test_safe_default(tmp_path):
-    prelude = "typedef unsigned int size_t;\nvoid free(drop void * owned maybe p);\n"
+    prelude = "typedef unsigned int size_t;\nvoid free(drop void *?owned p);\n"
     # the cast needs unsafe in safe mode (strict lifetimes); -Wfree-nonheap-object still speaks
-    body = "int g;\nvoid f(void)\n{\n  free(unsafe((void * owned)&g));\n}\n"
+    body = "int g;\nvoid f(void)\n{\n  free(unsafe(cast<as(void *owned)>(&g)));\n}\n"
     proc = _run(tmp_path, body, prelude=prelude, ccompat=False)
     assert proc.returncode == 0 and "warning: 'free' called on unallocated object 'g'" in proc.stderr, proc.stderr

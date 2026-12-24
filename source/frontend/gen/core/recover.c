@@ -1,10 +1,21 @@
 /*
  *  TCC - Tiny C Compiler
  *
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
  * License as published by the Free Software Foundation; either
  * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* recover.c -- error recovery: an error goes on to the next external
@@ -67,9 +78,56 @@ _Static_assert(RECOVER_FUNC == RECOVER_CALL_FUNC, "tcc.h names RECOVER_FUNC");
 typedef struct RecoverLevel
 {
   Sym *lstk, *llstk;
+  Sym *pop_lstk; /* what its `}` pops: a for statement's declaration with its body */
   int level;
   unsigned char kind;
+  unsigned char in_loop, in_switch, can_break; /* what its statements may say */
 } RecoverLevel;
+
+/* What `break`, `continue` and `case` meant when the scope open at each level
+ * opened.  A table of its own: struct scope lives in block()'s frame, which the
+ * parser stack budget holds. */
+typedef struct ScopeEntry
+{
+  struct scope *loop;
+  struct switch_t *sw;
+  unsigned char has_bsym;
+} ScopeEntry;
+
+static ScopeEntry *scope_entries;
+static int scope_entries_cap;
+
+static ScopeEntry *scope_entry(int level)
+{
+  if (level >= scope_entries_cap)
+  {
+    const int cap = level < 16 ? 32 : 2 * level;
+    scope_entries = tcc_realloc(scope_entries, cap * sizeof(*scope_entries));
+    memset(scope_entries + scope_entries_cap, 0, (cap - scope_entries_cap) * sizeof(*scope_entries));
+    scope_entries_cap = cap;
+  }
+  return &scope_entries[level];
+}
+
+static void scope_entry_set(int level, int has_bsym, struct scope *loop, struct switch_t *sw)
+{
+  ScopeEntry *e = scope_entry(level);
+  e->has_bsym = has_bsym;
+  e->loop = loop;
+  e->sw = sw;
+}
+
+__attribute__((noinline)) void tcc_recover_scope_opened(const struct scope *o)
+{
+  scope_entry_set(o->level, o->bsym != NULL, loop_scope, cur_switch);
+}
+
+void tcc_recover_scopes_free(void)
+{
+  tcc_free(scope_entries);
+  scope_entries = NULL;
+  scope_entries_cap = 0;
+}
 
 struct TCCRecover
 {
@@ -78,7 +136,7 @@ struct TCCRecover
   unsigned char body;    /* RECOVER_* */
   unsigned char errored; /* an error was recovered from here */
   unsigned char heap;    /* tcc_malloc'ed (recover_call, gen_body_recovering), not a frame's */
-  unsigned char in_loop, in_switch, can_break;
+  unsigned char in_switch; /* a switch is open where the error is */
   int nb_errors;         /* when armed */
   /* the state when armed */
   TokenString *mstack;
@@ -113,6 +171,9 @@ struct TCCRecover
   RecoverDeclList *decl_list;
   TokenString *pp_capture;
   int diag_anchor, init_depth;
+  /* the initializer being parsed (init/initializer.c) */
+  int self_lo, self_hi, self_tok, self_vreg, self_on, self_depth;
+  struct InitOvr *ovr_top;
   int dr_braces; /* the initializer braces the error was in */
   unsigned char decl_resume;
   RecoverDeclResume dr;
@@ -182,6 +243,9 @@ static void recover_save(TCCRecover *r, int body)
   r->pp_capture = pp_pragma_capture;
   r->diag_anchor = s1->diag_anchor;
   r->init_depth = init_brace_depth;
+  r->self_lo = init_self_lo, r->self_hi = init_self_hi, r->self_tok = init_self_tok;
+  r->self_vreg = init_self_vreg, r->self_on = init_self_on, r->self_depth = init_self_depth;
+  r->ovr_top = init_ovr_top;
 }
 
 /* What the frames the longjmp left would have put back on their way out. */
@@ -190,6 +254,9 @@ static void recover_restore(TCCRecover *r)
   TCCState *s1 = tcc_state;
   vtop = r->vtop;
   nocode_wanted = r->nocode_wanted;
+  /* a replay's blocks the error left open (recover_resume sets the body's own) */
+  if (r->body == RECOVER_INLINE || r->body == RECOVER_FUNC)
+    local_scope = r->local_scope;
   unevaluated_operand = r->unevaluated_operand;
   global_expr = r->global_expr;
   func_param_decl_depth = r->func_param_decl_depth;
@@ -227,12 +294,22 @@ static void recover_restore(TCCRecover *r)
   s1->inline_return_vr = r->inline_return_vr;
   s1->inline_return_redirected = r->inline_return_redirected;
   s1->inline_return_copied = r->inline_return_copied;
-  memcpy(s1->pack_stack, r->pack, sizeof r->pack);
-  s1->pack_stack_ptr = s1->pack_stack + r->pack_depth;
+  /* the pack stack is preprocessor state: the directives a parse reads are
+     not undone by the error that skips tokens after them.  A replay
+     (RECOVER_INLINE / RECOVER_FUNC) reads none and puts back the state its
+     caller entered it with. */
+  if (r->body == RECOVER_INLINE || r->body == RECOVER_FUNC)
+  {
+    memcpy(s1->pack_stack, r->pack, sizeof r->pack);
+    s1->pack_stack_ptr = s1->pack_stack + r->pack_depth;
+  }
   decl_list_unwind(r->decl_list);
   recover_decl_resume.on = 0;
   pp_pragma_capture = r->pp_capture;
   init_brace_depth = r->init_depth;
+  init_self_lo = r->self_lo, init_self_hi = r->self_hi, init_self_tok = r->self_tok;
+  init_self_vreg = r->self_vreg, init_self_on = r->self_on, init_self_depth = r->self_depth;
+  init_ovr_unwind(r->ovr_top);
   if (r->body != RECOVER_FILE)
     s1->diag_anchor = r->diag_anchor; /* the file-scope loop's is the declaration's */
   if (s1->asm_inline)
@@ -240,7 +317,8 @@ static void recover_restore(TCCRecover *r)
   discarded_call_vtop = NULL;
   unary_addr_operand = 0;
   indir_keep_lvalue = 0;
-  yasc_returning = yasc_argument = 0;
+  yasc_returning = yasc_argument = yasc_argument_c = 0;
+  fe_arg_index = 0, fe_arg_callee = NULL;
   if (s1->unsafe_depth)
   {
     BufferedFile *uf;
@@ -250,6 +328,8 @@ static void recover_restore(TCCRecover *r)
   fe_compound_pending = 0;
   funcall_self_pending = 0;
   expr_eq_assigned = 0;
+  fe_expr_assign_depth = 0;
+  fe_saw_code_off = 0;
   yasc_sbind_pending = 0;
   yasc_plain_reset();
   yasc_pp_recover(r->body);
@@ -376,6 +456,13 @@ ST_FUNC void tcc_recover_jump(TCCState *s1)
         continue;
       --i;
       r->lev[i].lstk = sc->lstk;
+      r->lev[i].pop_lstk = sc->prev && (sc->prev->kind & (SCOPE_FOR | SCOPE_BRACE | SCOPE_STMT_EXPR)) == SCOPE_FOR
+                               ? sc->prev->lstk
+                               : sc->lstk;
+      const ScopeEntry *entered = scope_entry(sc->level);
+      r->lev[i].in_loop = entered->loop != r->loop_scope;
+      r->lev[i].can_break = r->lev[i].in_loop || entered->has_bsym;
+      r->lev[i].in_switch = entered->sw != r->cur_switch;
       r->lev[i].llstk = sc->llstk;
       r->lev[i].level = sc->level;
       r->lev[i].kind = sc->kind;
@@ -388,8 +475,6 @@ ST_FUNC void tcc_recover_jump(TCCState *s1)
       return;
     r->closes = n - r->keep + (inj ? 0 : struct_body_depth - r->struct_depth);
     r->in_parens = r->keep == n && (inner_kind & (SCOPE_FOR | SCOPE_FOR_BODY)) == SCOPE_FOR;
-    r->in_loop = loop_scope != r->loop_scope;
-    r->can_break = r->in_loop || (cur_scope && cur_scope->bsym);
     r->in_switch = cur_switch != r->cur_switch;
   }
   else
@@ -711,7 +796,7 @@ static int recover_leave_replay(TCCRecover *r)
 static int recover_next_declarator(TCCRecover *r)
 {
   TokenString *buf = tok_str_alloc(), *rest;
-  int depth = 0, min = 0, sep = -1, sep_line = 0, end = 0, prev = 0, brace_low = 0;
+  int depth = 0, min = 0, bdepth = 0, sep = -1, sep_line = 0, end = 0, prev = 0, brace_low = 0;
   CValue cv;
   while (tok != TOK_EOF)
   {
@@ -721,7 +806,7 @@ static int recover_next_declarator(TCCRecover *r)
     {
       /* the initializer the error was in ends there, its ';' missing:
          the declaration ends with it, the parse goes on at T */
-      if (depth >= -r->dr_braces)
+      if (bdepth >= -r->dr_braces)
         end = 2, sep = -1;
       break;
     }
@@ -730,9 +815,15 @@ static int recover_next_declarator(TCCRecover *r)
     if (t == '{' && prev == ')' && depth == min)
       break;
     if (t == '(' || t == '[' || t == '{')
+    {
       depth++;
+      if (t == '{')
+        bdepth++;
+    }
     else if (t == ')' || t == ']' || t == '}')
     {
+      if (t == '}')
+        bdepth--;
       if (--depth < min)
         min = depth, sep = -1, brace_low = t == '}';
     }
@@ -914,6 +1005,7 @@ static void recover_skip_stmt(TCCRecover *r)
          in is closed, the statement goes on at this depth) or the
          compound's */
       next();
+      recover_leave_replay(r); /* the '}' was the last of an initializer's saved tokens */
       if (tok == ';' || tok == ',')
       {
         entered = in_init = 1;
@@ -997,9 +1089,10 @@ static void recover_declare_pending(int l)
   }
   else if (d.func == 2)
   {
-    /* a later definition completes an extern; a typedef's or a local's
-       size is never asked of the parse after an error */
-    s = sym_push(SYM_FIELD, &t, 0, ext ? -1 : 1);
+    /* The size stays unknown, so no bound is checked against it; a later
+       definition completes an extern.  A typedef needs one, or what it
+       declares is a second error. */
+    s = sym_push(SYM_FIELD, &t, 0, d.storage & VT_TYPEDEF ? 1 : -1);
     t.t = VT_ARRAY | VT_PTR;
     t.ref = s;
   }
@@ -1014,7 +1107,7 @@ static void recover_declare_pending(int l)
     s = external_sym(d.v, &t, 0, &ad);
   }
   else
-    s = sym_push(d.v, &t, VT_LOCAL | VT_LVAL, 0);
+    s = sym_push(d.v, &t, VT_LOCAL | (t.t & VT_ARRAY ? 0 : VT_LVAL), 0); /* as a declared one */
   s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ;
 }
 
@@ -1031,6 +1124,10 @@ ST_FUNC void tccgen_decls_recovering(TCCState *s1)
   {
     TCCRecover *rp = s1->recover; /* &r, read back from memory */
     recover_restore(rp);
+    /* the dialect is the file's being read: this point was armed before the
+       file's `#pragma yasc`, and its saved one would make the rest regular C */
+    if (file)
+      s1->yasc = file->yasc;
     sym_pop(&local_stack, NULL, 0);
     /* a file-scope prototype's parameters are pushed on the global stack,
        above every global (which has scope 0) */
@@ -1070,7 +1167,7 @@ static void recover_close_level(RecoverLevel *l)
   for (Sym *s = local_label_stack; s && s != l->llstk; s = s->prev)
     if (s->r == LABEL_FORWARD)
       s->r = LABEL_DEFINED;
-  sym_pop(&local_stack, l->lstk, 0);
+  sym_pop(&local_stack, l->pop_lstk, 0);
   label_pop(&local_label_stack, l->llstk, 0);
   nested_scope_end(l->level);
 }
@@ -1108,8 +1205,8 @@ static void recover_resume(TCCRecover *r)
     sc[i].kind = r->lev[i].kind;
     sc[i].mserial = 0;
     r->dummy_b = r->dummy_c = -1;
-    sc[i].bsym = r->can_break || r->in_switch ? &r->dummy_b : NULL;
-    sc[i].csym = r->in_loop ? &r->dummy_c : NULL;
+    sc[i].bsym = r->lev[i].can_break || r->lev[i].in_switch ? &r->dummy_b : NULL;
+    sc[i].csym = r->lev[i].in_loop ? &r->dummy_c : NULL;
     prev = &sc[i];
   }
   if (r->in_switch)
@@ -1123,7 +1220,14 @@ static void recover_resume(TCCRecover *r)
     sw->sv.type.t = VT_INT;
     cur_switch = sw;
   }
-  loop_scope = r->in_loop ? &sc[n - 1] : r->loop_scope;
+  for (i = 0; i < n; i++)
+  {
+    scope_entry_set(sc[i].level, sc[i].bsym != NULL, r->lev[i].in_loop ? &sc[i] : r->loop_scope,
+                    r->lev[i].in_switch ? r->dummy_sw : r->cur_switch);
+  }
+  if (r->in_switch && !r->lev[n - 1].in_switch)
+    cur_switch = r->cur_switch;
+  loop_scope = r->lev[n - 1].in_loop ? &sc[n - 1] : r->loop_scope;
   cur_scope = &sc[n - 1];
   local_scope = sc[n - 1].level;
   nocode_wanted = 0;
@@ -1146,13 +1250,25 @@ static void recover_resume(TCCRecover *r)
     if (n == 1)
       break; /* the body's own '}': block(0) leaves it to its caller */
     next();
+    int was_do = r->lev[n - 1].kind & SCOPE_DO;
     recover_close_level(&r->lev[--n]);
     r->keep = n;
     cur_scope = &sc[n - 1];
     local_scope = sc[n - 1].level;
-    if (r->in_loop)
-      loop_scope = cur_scope;
-    if (tok == TOK_ELSE)
+    loop_scope = r->lev[n - 1].in_loop ? cur_scope : r->loop_scope;
+    if (r->dummy_sw)
+      cur_switch = r->lev[n - 1].in_switch ? r->dummy_sw : r->cur_switch;
+    if (was_do)
+    {
+      /* the `while (cond) ;` that ends the do statement */
+      skip(TOK_WHILE);
+      skip('(');
+      gexpr();
+      vpop();
+      skip(')');
+      skip(';');
+    }
+    else if (tok == TOK_ELSE)
     {
       /* the if the closed block belonged to has an else */
       next();
@@ -1160,8 +1276,11 @@ static void recover_resume(TCCRecover *r)
     }
   }
   recover_close_level(&r->lev[0]);
-  if (r->dummy_sw && cur_switch == r->dummy_sw)
+  if (r->dummy_sw && (cur_switch == r->dummy_sw || cur_switch == r->cur_switch))
+  {
+    cur_switch = r->dummy_sw;
     end_switch();
+  }
   r->dummy_sw = NULL;
   cur_scope = r->root_scope;
   loop_scope = r->loop_scope;
@@ -1214,17 +1333,22 @@ ST_FUNC int gen_body_recovering(void)
 ST_FUNC void struct_body_recovering(void (*member)(void *), void *arg)
 {
   TCCState *s1 = tcc_state;
-  TCCRecover r;
   if (!s1->recover)
   {
     while (tok != '}')
       member(arg);
     return;
   }
-  recover_save(&r, RECOVER_STRUCT);
-  r.outer = s1->recover;
-  s1->recover = &r;
-  if (setjmp(r.jb))
+  /* On the heap, not in this frame: struct bodies nest (a member's type may
+     be a struct with members of its own, thousands deep in generated code),
+     each level keeping this frame and the parser's under it, and the
+     TCCRecover (912 bytes on the host) was most of what a level took. */
+  TCCRecover *r = tcc_malloc(sizeof *r);
+  recover_save(r, RECOVER_STRUCT);
+  r->heap = 1;
+  r->outer = s1->recover;
+  s1->recover = r;
+  if (setjmp(r->jb))
   {
     TCCRecover *rp = s1->recover;
     recover_restore(rp);
@@ -1234,7 +1358,10 @@ ST_FUNC void struct_body_recovering(void (*member)(void *), void *arg)
   }
   while (tok != '}')
     member(arg);
-  s1->recover = r.outer;
+  s1->recover = r->outer;
+  tcc_free(r->lev);
+  tcc_free(r->scopes);
+  tcc_free(r);
 }
 
 /* ------------------------------------------------------------------------- */

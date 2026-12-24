@@ -24,6 +24,13 @@
 
 #include "ut.h"
 
+/* symtab.c's spilled parameter lists (sym_first): none are spilled here */
+struct Sym sym_params_spilled;
+struct Sym *sym_params_load(struct Sym *ref)
+{
+  return ref->next;
+}
+
 #define I32 IROP_BTYPE_INT32
 #define I8 IROP_BTYPE_INT8
 

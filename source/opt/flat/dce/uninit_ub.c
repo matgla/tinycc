@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -38,50 +48,6 @@ static int udr_store_is_observable(IROperand d)
   return 1;
 }
 
-/* Fetch operand k (0=dest, 1=src1, 2=src2) of q; 0 if that slot is absent. */
-static int udr_get_operand(TCCIRState *ir, IRQuadCompact *q, int k, IROperand *op)
-{
-  if (k == 0)
-  {
-    if (!irop_config[q->op].has_dest)
-      return 0;
-    *op = tcc_ir_op_get_dest(ir, q);
-  }
-  else if (k == 1)
-  {
-    if (!irop_config[q->op].has_src1)
-      return 0;
-    *op = tcc_ir_op_get_src1(ir, q);
-  }
-  else
-  {
-    if (!irop_config[q->op].has_src2)
-      return 0;
-    *op = tcc_ir_op_get_src2(ir, q);
-  }
-  return 1;
-}
-
-static int udr_instr_has_volatile_operand(TCCIRState *ir, IRQuadCompact *q)
-{
-  for (int k = 0; k <= 2; k++)
-  {
-    IROperand op;
-    if (!udr_get_operand(ir, q, k, &op))
-      continue;
-    if (irop_is_sym(op))
-    {
-      Sym *vs = irop_get_sym_ex(ir, op);
-      if (vs && (vs->type.t & VT_VOLATILE))
-        return 1;
-    }
-    /* A volatile MEMBER / deref / cast is recorded on the access, not the sym. */
-    if (tcc_ir_instr_access_is_volatile(ir, q))
-      return 1;
-  }
-  return 0;
-}
-
 static int udr_has_inline_asm_or_ijump(TCCIRState *ir)
 {
   return (ir_opt_fn_features(ir) & (IR_FN_ASM_OPERAND | IR_FN_INLINE_ASM | IR_FN_IJUMP)) != 0;
@@ -96,29 +62,10 @@ static int udr_has_observable_side_effects(TCCIRState *ir)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    if (ir_opt_op_is_call_asm_vla_or_nonlocal(q->op))
+      return 1;
     switch (q->op)
     {
-    case TCCIR_OP_FUNCCALLVAL:
-    case TCCIR_OP_FUNCCALLVOID:
-    case TCCIR_OP_CALLSEQ_BEGIN:
-    case TCCIR_OP_CALLARG_REG:
-    case TCCIR_OP_CALLARG_STACK:
-    case TCCIR_OP_CALLSEQ_END:
-    case TCCIR_OP_INLINE_ASM:
-    case TCCIR_OP_ASM_INPUT:
-    case TCCIR_OP_ASM_OUTPUT:
-    case TCCIR_OP_SETJMP:
-    case TCCIR_OP_LONGJMP:
-    case TCCIR_OP_NL_SETJMP:
-    case TCCIR_OP_NL_LONGJMP:
-    case TCCIR_OP_BUILTIN_APPLY_ARGS:
-    case TCCIR_OP_BUILTIN_APPLY:
-    case TCCIR_OP_BUILTIN_RETURN:
-    case TCCIR_OP_TRAP:
-    case TCCIR_OP_VLA_ALLOC:
-    case TCCIR_OP_VLA_SP_SAVE:
-    case TCCIR_OP_VLA_SP_RESTORE:
-      return 1;
     case TCCIR_OP_STORE:
     case TCCIR_OP_STORE_INDEXED:
     case TCCIR_OP_STORE_POSTINC:
@@ -132,7 +79,7 @@ static int udr_has_observable_side_effects(TCCIRState *ir)
     default:
       break;
     }
-    if (udr_instr_has_volatile_operand(ir, q))
+    if (ir_opt_instr_has_volatile_sym_or_access(ir, q))
       return 1;
   }
   return 0;
@@ -392,7 +339,7 @@ static int udr_observable_effect_reaches_return(TCCIRState *ir)
       break;
     }
     if (!observable)
-      observable = udr_instr_has_volatile_operand(ir, q);
+      observable = ir_opt_instr_has_volatile_sym_or_access(ir, q);
     if (observable && UDR_RR_GET(i))
       result = 1;
   }
@@ -416,7 +363,7 @@ static void udr_prescan_addr_taken(TCCIRState *ir, uint8_t *addr_taken, int max_
     for (int k = 0; k <= 2; k++)
     {
       IROperand op;
-      if (!udr_get_operand(ir, q, k, &op))
+      if (!ir_opt_get_operand(ir, q, k, &op))
         continue;
       int32_t vr = irop_get_vreg(op);
       if (vr < 0)
@@ -472,7 +419,7 @@ static int udr_entry_block_reads_uninit(TCCIRState *ir, const uint8_t *addr_take
     for (int k = 1; k <= 2; k++)
     {
       IROperand sop;
-      if (!udr_get_operand(ir, q, k, &sop))
+      if (!ir_opt_get_operand(ir, q, k, &sop))
         continue;
       int32_t svr = irop_get_vreg(sop);
       if (svr < 0)
@@ -508,6 +455,10 @@ static int udr_entry_block_reads_uninit(TCCIRState *ir, const uint8_t *addr_take
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_IJUMP ||
         q->op == TCCIR_OP_SWITCH_TABLE || q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+      break;
+    /* and so does whatever does not come back: no read after it is certain */
+    if (q->op == TCCIR_OP_TRAP || q->op == TCCIR_OP_LONGJMP || q->op == TCCIR_OP_NL_LONGJMP ||
+        q->op == TCCIR_OP_BUILTIN_RETURN || q->op == TCCIR_OP_BUILTIN_APPLY)
       break;
   }
   return 0;

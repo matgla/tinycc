@@ -5,8 +5,8 @@ before and after register allocation:
 
 ```
  ┌─────────────────────────────────────────────────────────────────┐
- │                     tccgen.c  (frontend)                        │
- │  IR generation → tccgen_pass1() → tccgen_pass2() → ...        │
+ │              source/frontend/gen/  (frontend)                   │
+ │  IR generation → source/frontend/gen/{decl,stmt,expr,inline}/   │
  └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -21,7 +21,7 @@ before and after register allocation:
                               ▼
  ┌─────────────────────────────────────────────────────────────────┐
  │  PHASE 2: SSA Construction + SSA-Phase Optimizations            │
- │  ir/regalloc.c  (tcc_ir_optimize)                              │
+ │  source/ir/regalloc_entry.c  (tcc_ir_ssa_regalloc)              │
  │  Loop transforms (flat IR) → CFG/SSA build → SSA opt engine    │
  │  Passes: sccp, cprop, fold, branch, DCE, ...  │
  └─────────────────────────────────────────────────────────────────┘
@@ -29,16 +29,16 @@ before and after register allocation:
                               ▼
  ┌─────────────────────────────────────────────────────────────────┐
  │  PHASE 3: Register Allocation                                   │
- │  ir/regalloc.c  (ra_linear_scan)                               │
+ │  source/ir/regalloc_scan.c  (ra_linear_scan)                    │
  │  Graph coalescing → linear scan → phi resolution → live regs   │
  └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
  ┌─────────────────────────────────────────────────────────────────┐
  │  PHASE 4: Post-RA Optimizations                                │
- │  ir/regalloc.c  (tcc_ir_move_coalescing)                       │
- │  ir/opt_promote.c  (post_ra_forward_diamond)                   │
- │  arm-thumb-gen.c  (codegen peepholes, branch optimization)     │
+ │  source/ir/regalloc_post.c  (tcc_ir_move_coalescing)            │
+ │  source/opt/flat/cfg/if_convert.c  (post_ra_forward_diamond)    │
+ │  source/backend/arch/arm/thumb/arm-thumb-gen.c  (peepholes/opt) │
  └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -54,8 +54,8 @@ before and after register allocation:
 
 2. **Two IR layers**: Pre-SSA passes work on `TCCIRState` flat IR with
    `IROptCtx`. SSA passes work on the same IR but with `IRSSAOptCtx` that
-   maintains use-def chains. The pipeline driver (`opt_pipeline.c`) provides
-   the pre-SSA pass groups; the SSA driver (`ssa_opt.c`) provides the
+   maintains use-def chains. The pipeline driver (`source/opt/engine/pipeline_run.c`) provides
+   the pre-SSA pass groups; the SSA driver (`source/opt/ssa/engine/driver.c`) provides the
    per-opcode generator table.
 
 3. **Generator model**: Both engines use a generator table — a list of
@@ -86,17 +86,17 @@ before and after register allocation:
 | `source/opt/engine/pipeline_run.c` | Group/pipeline driver, requirement + invalidation handling |
 | `source/opt/engine/ctx.c`, `run_gens.c` | Pre-SSA generator dispatch, `IROptCtx` |
 | `source/opt/util/`, `source/opt/analysis/` | Shared optimizer utilities, DU chains, alias analysis |
-| `ir/ssa.c` | SSA construction (phi placement) and renaming |
+| `source/ir/ssa.c` | SSA construction (phi placement) and renaming |
 | `source/opt/ssa/engine/` | SSA generator dispatch, use-def chains, operand rewriting, stack resolution |
 | `source/opt/ra/` | Pre-RA cleanup passes (const-branch fold, phi-const chain, incomplete-call repair) |
-| `ir/opt/ssa_opt.h` | SSA engine + pass declarations |
+| `source/opt/ssa/include/ssa_opt.h` | SSA engine + pass declarations |
 | `source/opt/flat/*/*.c` | Individual pre-SSA passes (constprop, dce, etc.) |
 | `source/opt/ssa/*/*.c` | Individual SSA passes |
-| `ir/regalloc.c` | Register allocation + SSA pipeline driver + post-RA |
-| `ir/opt_promote.c` | Post-RA diamond forwarding |
-| `arch/arm/ssa_opt_arm.c` | ARM-specific SSA generators (MLA, indexed mem) |
-| `arm-thumb-gen.c` | Codegen peepholes, branch optimization |
-| `tccopt.h` | Public optimization API |
+| `source/ir/regalloc*.c` | Register allocation (`_entry`, `_scan`, `_phi`, `_post`) + SSA pipeline driver + post-RA |
+| `source/opt/flat/cfg/if_convert.c` | Post-RA diamond forwarding |
+| `source/backend/arch/arm/ssa_opt_arm.c` | ARM-specific SSA generators (MLA, indexed mem) |
+| `source/backend/arch/arm/thumb/arm-thumb-gen.c` | Codegen peepholes, branch optimization |
+| `source/opt/include/tccopt.h` | Public optimization API |
 
 ## Disable Mechanisms
 

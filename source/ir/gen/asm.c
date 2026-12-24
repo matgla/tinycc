@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -97,11 +107,18 @@ void tcc_ir_asm_put(TCCIRState *ir, int asm_id)
   ir->leaffunc = 0;
 }
 
-/* Legacy wrapper for tcc_ir_asm_add */
+/* Legacy wrapper for tcc_ir_asm_add. OUT_JOIN is the name the fall-through path
+ * of an `asm goto` with outputs jumps over the per-label output stubs to
+ * (tcc_asm_emit_inline lays them out); it is recorded here because the stub
+ * layout is decided when the statement is lowered, not when it is parsed. */
 int tcc_ir_add_inline_asm(TCCIRState *ir, const char *asm_str, int asm_len, int must_subst, ASMOperand *operands,
-                          int nb_operands, int nb_outputs, int nb_labels, const uint8_t *clobber_regs)
+                          int nb_operands, int nb_outputs, int nb_labels, const uint8_t *clobber_regs, int out_join)
 {
-  return tcc_ir_asm_add(ir, asm_str, asm_len, must_subst, operands, nb_operands, nb_outputs, nb_labels, clobber_regs);
+  const int id = tcc_ir_asm_add(ir, asm_str, asm_len, must_subst, operands, nb_operands, nb_outputs, nb_labels,
+                                clobber_regs);
+  if (id >= 0 && id < ir->inline_asm_count)
+    ir->inline_asms[id].out_join = (nb_labels && nb_outputs) ? out_join : 0;
+  return id;
 }
 
 /* Legacy wrapper for tcc_ir_asm_put */
@@ -143,9 +160,22 @@ void tcc_ir_asm_label_note(TCCIRState *ir, int sym, int jind)
 #endif
 }
 
-void tcc_ir_asm_mark_targets(TCCIRState *ir)
+/* The jump-target marks no JUMP, JUMPIF or switch table accounts for: the
+ * labels an asm goto names, and, for a computed goto, every label.  A pass
+ * that derives the marks again from the jumps calls this last. */
+void tcc_ir_mark_hidden_targets(TCCIRState *ir)
 {
-  if (!ir || !ir->func_has_asm_goto)
+  if (!ir)
+    return;
+  if (ir->func_has_label_addr) {
+    tcc_ir_label_sync(ir);
+    for (int k = 0; k < ir->label_count; k++) {
+      const int at = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (at >= 0 && at < ir->next_instruction_index)
+        ir->compact_instructions[at].is_jump_target = 1;
+    }
+  }
+  if (!ir->func_has_asm_goto)
     return;
   for (int i = 0; i < ir->next_instruction_index; i++) {
     const IRQuadCompact *q = &ir->compact_instructions[i];

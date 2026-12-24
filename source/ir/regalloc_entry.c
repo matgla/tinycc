@@ -26,218 +26,378 @@
 
 #include "regalloc_priv.h"
 
-/* ============================================================================
- * Entry Point
- * ============================================================================ */
+/* Register-allocator helpers and entry point (post-SSA lowering + linear scan). */
 
-/* Promote multiply-block-defined TEMPs to fresh VARs so SSA construction places
- * phis for them.  The frontend emits a single TEMP written on BOTH arms of a
- * branch-lowered ternary (`cond ? a : b` where an arm has a side effect / call,
- * so it cannot lower to SELECT) — e.g. `T323 <- a` in one block and `T323 <- b`
- * in another, then a merge-block use.  That violates the SSA-by-construction
- * assumption the renamer makes for TEMPs (it renames only VARs and leaves such a
- * TEMP untouched), so the merge use resolves to ONE arm's definition
- * unconditionally — random-C O1/O2 wrong-code, seeds 100/118 (the value reached a
- * later inlined-csmix use as the else-arm value regardless of the condition).
- * Converting the TEMP to a VAR routes it through the normal var→SSA promotion,
- * which inserts the phi.  VAR and TEMP operands share the IROP_TAG_VREG encoding
- * and differ only in the type bits, so irop_set_vreg suffices; tcc_ir_vreg_alloc_var
- * grows the live-interval array.  Only fires for the rare multi-block-def TEMP. */
-/* The def-side operand filter shared by the passes below: returns the TEMP
- * index this instruction defines, or -1 when it defines no plain TEMP.  STORE
- * dests are addresses (a use), FUNCPARAM* dests are not TEMP defs, and an
- * is_lval dest is a deref store target rather than a plain TEMP def. */
-static int ra_def_temp_of(TCCIRState *ir, IRQuadCompact *q, int ntmp)
+/* Undo an address hoist the allocator could not keep in a register.  A
+ * global's address (or a pool constant) parked in a TEMP by
+ * opt/ssa/memory/global_addr_hoist.c and then spilled costs a store at the
+ * definition and a stack reload at every use -- strictly worse than the
+ * literal-pool load each use made before the hoist (ispell's pfx_list_chk
+ * stored one at entry on every call for a loop that rarely ran).  So the uses
+ * of such a temp get their symbol / immediate back and the definition goes.
+ * Register needs are unchanged: a spilled value's use reloads into a scratch,
+ * the restored operand loads into one.  Only the operand slots the hoists
+ * rewrite are restored; a temp that turns up anywhere else stays as it is. */
+static int ra_unhoist_op_ok(TccIrOp op)
 {
-  if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-    return -1;
-  if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
-      q->op == TCCIR_OP_STORE_POSTINC || q->op == TCCIR_OP_FUNCPARAMVAL ||
-      q->op == TCCIR_OP_FUNCPARAMVOID)
-    return -1;
-  int32_t vr = tcc_ir_op_dest_vreg(ir, q);
-  if (vr < 0 || tcc_ir_op_dest_is_lval(ir, q) || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-    return -1;
-  int t = TCCIR_DECODE_VREG_POSITION(vr);
-  return (t >= 0 && t < ntmp) ? t : -1;
-}
-
-/* Membership set over (TEMP, block) pairs, used below to answer "does block b
- * define TEMP t?" without a per-TEMP rescan.  Open addressing, power-of-two
- * capacity, linear probe; slot 0 means empty, so keys are stored biased by one.
- * The caller sizes the table at >= 2x the number of insertions, which bounds
- * the load factor at 0.5 and guarantees the probe terminates. */
-static inline uint64_t ra_blockset_mix(uint64_t k)
-{
-  k *= 0x9E3779B97F4A7C15ull;
-  return k ^ (k >> 29);
-}
-
-static void ra_blockset_add(uint64_t *set, int cap, uint64_t key)
-{
-  const uint64_t k = key + 1;
-  int i = (int)(ra_blockset_mix(k) & (uint64_t)(cap - 1));
-  while (set[i] && set[i] != k)
-    i = (i + 1) & (cap - 1);
-  set[i] = k;
-}
-
-static int ra_blockset_has(const uint64_t *set, int cap, uint64_t key)
-{
-  const uint64_t k = key + 1;
-  int i = (int)(ra_blockset_mix(k) & (uint64_t)(cap - 1));
-  while (set[i]) {
-    if (set[i] == k)
-      return 1;
-    i = (i + 1) & (cap - 1);
+  switch (op) {
+  case TCCIR_OP_ADD: case TCCIR_OP_ADC_USE: case TCCIR_OP_ADC_GEN:
+  case TCCIR_OP_SUB: case TCCIR_OP_SUBC_USE: case TCCIR_OP_SUBC_GEN:
+  case TCCIR_OP_MUL: case TCCIR_OP_MLA: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
+  case TCCIR_OP_DIV: case TCCIR_OP_UMOD: case TCCIR_OP_IMOD:
+  case TCCIR_OP_PDIV: case TCCIR_OP_UDIV:
+  case TCCIR_OP_AND: case TCCIR_OP_OR: case TCCIR_OP_XOR:
+  case TCCIR_OP_SHL: case TCCIR_OP_SAR: case TCCIR_OP_SHR: case TCCIR_OP_ROR:
+  case TCCIR_OP_CMP:
+  case TCCIR_OP_LOAD: case TCCIR_OP_STORE:
+  case TCCIR_OP_LOAD_INDEXED: case TCCIR_OP_STORE_INDEXED:
+  case TCCIR_OP_LEA:
+  case TCCIR_OP_FUNCPARAMVAL:
+  case TCCIR_OP_RETURNVALUE:
+  case TCCIR_OP_ASSIGN:
+    return 1;
+  default:
+    return 0;
   }
-  return 0;
 }
 
-static void ra_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
+/* Restore the operands of hoisted entry h and drop its definition.  Returns 1
+ * when it did, 0 when the temp turns up somewhere it cannot be restored (or
+ * has another definition) and so stays. */
+static int ra_unhoist_one(TCCIRState *ir, const IRHoistedAddr *ha)
 {
   int n = ir->next_instruction_index;
-  int ntmp = ir->next_temporary_variable;
-  if (n <= 0 || ntmp <= 0 || !cfg || cfg->num_blocks <= 1)
-    return;
-
-  /* Skip functions that take label addresses (GCC labels-as-values, `&&label`):
-   * their exact machine-code layout is observable at runtime via the label-offset
-   * map, so the phi-resolution copies this promotion introduces would shift those
-   * offsets (96_nodata_wanted measures code size with `&&label` arithmetic).
-   * Such functions also have inlining disabled (tccgen gates auto-inline on
-   * !func_has_label_addr), so they never hit the inlined-ternary miscompile this
-   * promotion fixes — skipping them is free of correctness cost. */
-  if (ir->func_has_label_addr)
-    return;
-
-  /* Only run when SSA construction will actually proceed and rename the new VARs
-   * back into SSA temps.  SSA construction BAILS on un-enumerable control flow
-   * (IJUMP / computed goto, SETJMP); if we promoted there, the converted VARs
-   * would be left as unpromoted stack slots and change codegen for the worse
-   * (96_nodata_wanted's `&&label` arithmetic).  Mirror ssa_has_unsupported_ops. */
-  for (int i = 0; i < n; i++) {
-    TccIrOp op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_IJUMP || op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP)
-      return;
-  }
-
-  /* def_block[t] = the block of t's first def, or -2 = multi-block, -1 = none. */
-  int *def_block = tcc_malloc(sizeof(int) * ntmp);
-  for (int t = 0; t < ntmp; t++) def_block[t] = -1;
-
-  for (int i = 0; i < n; i++) {
-    int t = ra_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
-    if (t < 0) continue;
-    int blk = cfg->instr_to_block[i];
-    if (def_block[t] == -1) def_block[t] = blk;
-    else if (def_block[t] != blk) def_block[t] = -2; /* multi-block */
-  }
-
-  /* A multi-block-defined TEMP only needs a phi (and only then is its renaming
-   * actually wrong) when it has a USE in a block that does not itself define it —
-   * a value flowing across a merge.  A TEMP whose uses are all in its own
-   * def-blocks reaches each use from the local def and is already correct;
-   * promoting it would insert needless phi-copies and grow code (96_nodata_wanted
-   * measures code size via `&&label` arithmetic and is sensitive to this).  For
-   * each multi-block TEMP, mark its def-blocks and require a use elsewhere. */
-  int32_t *temp_to_var = tcc_malloc(sizeof(int32_t) * ntmp);
-  for (int t = 0; t < ntmp; t++) temp_to_var[t] = -1;
-  uint8_t *needs_phi = tcc_mallocz(ntmp);
-  {
-    /* Rescanning every instruction per multi-block TEMP -- once to collect its
-     * def-blocks, once more to look for a use outside them -- is
-     * O(multi-block TEMPs x instructions), with an operand decode at every step
-     * and an isdef[] clear per candidate on top.  strlen-5 spent 24.7% of its
-     * whole compile here.  Two passes over the instructions answer the same
-     * question: the first records every (TEMP, block) pair that is a def, the
-     * second asks that set about every use. */
-    const uint64_t nblk = (uint64_t)cfg->num_blocks;
-    /* Nothing multi-block means nothing to decide -- and no table to pay for.
-     * Size it from the number of defs that actually go in, not from n: most
-     * functions here have a handful, and a table sized for every instruction
-     * cost more to allocate and zero than it saved (20040709-2). */
-    int any_multi = 0;
-    for (int t = 0; t < ntmp && !any_multi; t++)
-      any_multi = (def_block[t] == -2);
-    if (!any_multi)
-      goto promote_decided; /* nothing to decide: don't walk the instructions */
-
-    int ndefs = 0;
-    for (int i = 0; i < n; i++) {
-      int t = ra_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
-      if (t >= 0 && def_block[t] == -2) ndefs++;
-    }
-    if (!ndefs)
-      goto promote_decided;
-
-    int dcap = 16;
-    while (dcap < ndefs * 2) dcap <<= 1;
-    uint64_t *defset = tcc_mallocz(sizeof(uint64_t) * dcap);
-
-    for (int i = 0; i < n; i++) {
-      int t = ra_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
-      if (t < 0 || def_block[t] != -2) continue;
-      ra_blockset_add(defset, dcap, (uint64_t)t * nblk + (uint64_t)cfg->instr_to_block[i]);
-    }
-
-    /* a use in a non-def block => needs a phi */
-    for (int i = 0; i < n; i++) {
-      IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op == TCCIR_OP_NOP) continue;
-      int32_t uses[5]; int nu = 0;
-      if (irop_config[q->op].has_src1) uses[nu++] = tcc_ir_op_src1_vreg(ir, q);
-      if (irop_config[q->op].has_src2) uses[nu++] = tcc_ir_op_src2_vreg(ir, q);
-      if (tcc_ir_op_is_mac(q->op)) uses[nu++] = tcc_ir_op_accum_vreg(ir, q);
-      if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
-        uses[nu++] = tcc_ir_op_dest_vreg(ir, q);
-      if (!nu) continue;
-      const uint64_t blk = (uint64_t)cfg->instr_to_block[i];
-      for (int u = 0; u < nu; u++) {
-        if (uses[u] < 0 || TCCIR_DECODE_VREG_TYPE(uses[u]) != TCCIR_VREG_TYPE_TEMP) continue;
-        int t = TCCIR_DECODE_VREG_POSITION(uses[u]);
-        if (t < 0 || t >= ntmp || def_block[t] != -2 || needs_phi[t]) continue;
-        if (!ra_blockset_has(defset, dcap, (uint64_t)t * nblk + blk))
-          needs_phi[t] = 1;
-      }
-    }
-    tcc_free(defset);
-  promote_decided:;
-  }
-  int any = 0;
-  for (int t = 0; t < ntmp; t++) {
-    if (needs_phi[t]) { temp_to_var[t] = tcc_ir_vreg_alloc_var(ir); any = 1; }
-  }
-  tcc_free(needs_phi);
-  if (!any) { tcc_free(def_block); tcc_free(temp_to_var); return; }
-
-  /* Rewrite every operand referencing a promoted TEMP to its VAR (type bits only;
-   * is_local/is_lval/tag are preserved). */
-  #define REMAP(getter, setter)                                                                                         \
-    do {                                                                                                                \
-      IROperand o = getter(ir, q);                                                                                      \
-      int32_t ovr = irop_get_vreg(o);                                                                                   \
-      if (ovr >= 0 && TCCIR_DECODE_VREG_TYPE(ovr) == TCCIR_VREG_TYPE_TEMP) {                                            \
-        int op_t = TCCIR_DECODE_VREG_POSITION(ovr);                                                                     \
-        if (op_t >= 0 && op_t < ntmp && temp_to_var[op_t] >= 0) {                                                       \
-          irop_set_vreg(&o, temp_to_var[op_t]);                                                                         \
-          setter(ir, q, o);                                                                                             \
-        }                                                                                                               \
-      }                                                                                                                 \
-    } while (0)
-
+  int def = -1;
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP) continue;
-    if (irop_config[q->op].has_dest) REMAP(tcc_ir_op_get_dest, tcc_ir_op_set_dest);
-    if (irop_config[q->op].has_src1) REMAP(tcc_ir_op_get_src1, tcc_ir_op_set_src1);
-    if (irop_config[q->op].has_src2) REMAP(tcc_ir_op_get_src2, tcc_ir_op_set_src2);
-    if (tcc_ir_op_is_mac(q->op)) REMAP(tcc_ir_op_get_accum, tcc_ir_op_set_accum);
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int slot = 0; slot < 4; slot++) {
+      IROperand o;
+      if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+      else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+      else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+      else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+      if (o.tag != IROP_TAG_VREG || irop_get_vreg(o) != ha->vreg)
+        continue;
+      if (slot == 0 && !o.is_lval && !ir_op_has(q->op, IR_HZ_MEM_WRITE)) {
+        if (def >= 0 || q->op != TCCIR_OP_ASSIGN)
+          return 0;
+        IROperand src = tcc_ir_op_get_src1(ir, q);
+        if (ha->sym) {
+          IRPoolSymref *sr = irop_get_symref_ex(ir, src);
+          if (irop_get_tag(src) != IROP_TAG_SYMREF || src.is_lval || !sr || sr->sym != ha->sym ||
+              sr->addend != ha->addend)
+            return 0;
+        } else if (irop_get_tag(src) != IROP_TAG_IMM32 || src.is_lval || irop_get_imm32(src) != ha->addend) {
+          return 0;
+        }
+        def = i;
+        continue;
+      }
+      if (!ra_unhoist_op_ok(q->op) || (o.is_lval && (!ha->sym || ha->addend != 0)) || o.is_complex)
+        return 0;
+    }
   }
-  #undef REMAP
+  if (def < 0)
+    return 0;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || i == def)
+      continue;
+    for (int slot = 0; slot < 4; slot++) {
+      IROperand o;
+      if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+      else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+      else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+      else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+      if (o.tag != IROP_TAG_VREG || irop_get_vreg(o) != ha->vreg)
+        continue;
+      IROperand nw;
+      if (ha->sym) {
+        uint32_t sidx = tcc_ir_pool_add_symref(ir, ha->sym, ha->addend, 0);
+        nw = irop_make_symref(-1, sidx, o.is_lval, o.is_lval ? o.btype : IROP_BTYPE_PTR);
+      } else {
+        nw = irop_make_imm32(-1, ha->addend, IROP_BTYPE_INT32);
+      }
+      nw.is_unsigned = o.is_unsigned;
+      if (slot == 0) tcc_ir_op_set_dest(ir, q, nw);
+      else if (slot == 1) tcc_ir_op_set_src1(ir, q, nw);
+      else if (slot == 2) tcc_ir_op_set_src2(ir, q, nw);
+      else tcc_ir_op_set_accum(ir, q, nw);
+    }
+  }
+  ir->compact_instructions[def].op = TCCIR_OP_NOP;
+  return 1;
+}
 
-  tcc_free(def_block);
-  tcc_free(temp_to_var);
+/* Between the scan and the spill splitter: every hoisted temp the scan put in
+ * a stack slot for its whole range goes back to per-use materialization, and
+ * the caller allocates again without it. */
+static int ra_unhoist_spilled_intervals(TCCIRState *ir, const SSAInterval *iv, int count)
+{
+  int changes = 0;
+  if (!ir->hoisted_addr_n || tcc_ir_opt_pass_disabled("ra:unhoist_spilled"))
+    return 0;
+  for (int h = 0; h < ir->hoisted_addr_n; h++) {
+    IRHoistedAddr *ha = &ir->hoisted_addr[h];
+    if (ha->vreg < 0)
+      continue;
+    int spilled = 0, found = 0;
+    for (int i = 0; i < count; i++)
+      if (iv[i].vreg == ha->vreg) {
+        found = 1;
+        if (iv[i].r0 < 0 && iv[i].stack_location != 0)
+          spilled = 1;
+      }
+    if (found && spilled && ra_unhoist_one(ir, ha)) {
+      ha->vreg = -1; /* done */
+      changes++;
+    }
+  }
+  return changes;
+}
+
+/* The same for values nothing hoisted on purpose but that are just as cheap
+ * to recompute: a TEMP with one definition, `T <- #imm` or `T <- &local`
+ * (a frame address: stackoff_addr_cse parks one in a register at entry so
+ * indexed accesses get a register base).  Spilled for its whole range it
+ * costs a store and a reload per use; recomputed it costs a MOV or an
+ * `add rX, sp, #off` per use, no memory traffic, and the rescan has one
+ * value fewer to fit.  jpeg's encode_mcu_AC_refine reloaded its absvalues[]
+ * address from the frame on every coefficient.  Value uses only: a deref
+ * through the temp keeps it (the hoisted-address rules above).  Linear in
+ * the function: one def census, one legality pass, one rewrite. */
+/* Which TEMPs could be recomputed instead of kept: per position, 2 for
+ * `T <- #imm`, 3 for `T <- &local`, 0 otherwise -- one definition, a plain
+ * ASSIGN, every other reference a value use in an op that takes the operand
+ * back.  `want` (nt entries) is filled in place; positions entering with 0
+ * are not considered.  *def_idx_out (may be NULL) receives each one's def. */
+/* A constant one instruction rebuilds, with no literal-pool load: on Thumb
+ * MOVW, or MOV/MVN of a modified immediate (a pool load is a flash read on
+ * the boards -- worse than the stack reload it would replace); x86 MOV takes
+ * any imm32. */
+static int ra_remat_imm_cheap(uint32_t v)
+{
+#ifdef TCC_TARGET_X86_64
+  (void)v;
+  return 1;
+#else
+  if (v <= 0xFFFFu)
+    return 1;
+  for (int k = 0; k < 2; k++, v = ~v) {
+    uint32_t lo = v & 0xFF;
+    if (v == (lo | lo << 16) || v == ((lo | lo << 16) << 8) || v == lo * 0x01010101u)
+      return 1;
+    for (int r = 0; r < 32; r++)
+      if (((v << r) | (r ? v >> (32 - r) : 0)) <= 0xFFu)
+        return 1;
+  }
+  return 0;
+#endif
+}
+
+void ra_remat_census(TCCIRState *ir, uint8_t *want, int **def_idx_out)
+{
+  const int nt = ir->next_temporary_variable;
+  const int n = ir->next_instruction_index;
+  /* Every TEMP's definition (-1 none, -2 several or not an ASSIGN): a
+   * candidate may be a copy of another temp that holds the value, the shape
+   * the spill splitter leaves (`T <- &x; V <- T`). */
+  int *def_idx = tcc_malloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
+  for (int t = 0; t < nt; t++)
+    def_idx[t] = -1;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    int32_t vr = irop_get_vreg(d);
+    if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || d.tag != IROP_TAG_VREG || d.is_lval ||
+        ir_op_has(q->op, IR_HZ_MEM_WRITE))
+      continue;
+    int p = TCCIR_DECODE_VREG_POSITION(vr);
+    if (p >= nt)
+      continue;
+    def_idx[p] = (def_idx[p] == -1 && q->op == TCCIR_OP_ASSIGN) ? i : -2;
+  }
+  for (int t = 0; t < nt; t++) {
+    if (!want[t])
+      continue;
+    want[t] = 0;
+    /* follow at most a few copies to the recomputable source */
+    int u = t;
+    for (int hop = 0; hop < 4 && u >= 0 && def_idx[u] >= 0; hop++) {
+      IRQuadCompact *q = &ir->compact_instructions[def_idx[u]];
+      IROperand s = tcc_ir_op_get_src1(ir, q);
+      if (s.tag == IROP_TAG_IMM32 && !s.is_lval && !irop_is_sym(s) && !s.is_complex &&
+          tcc_ir_op_dest_btype(ir, q) == IROP_BTYPE_INT32 && ra_remat_imm_cheap((uint32_t)irop_get_imm32(s))) {
+        want[t] = 2;
+        break;
+      }
+      if (s.tag == IROP_TAG_STACKOFF && irop_is_local(s) && !s.is_lval && !irop_is_llocal(s) &&
+          irop_get_vreg(s) < 0 && !s.is_complex) {
+        want[t] = 3;
+        break;
+      }
+      int32_t sv = irop_get_vreg(s);
+      if (s.tag != IROP_TAG_VREG || s.is_lval || sv < 0 || TCCIR_DECODE_VREG_TYPE(sv) != TCCIR_VREG_TYPE_TEMP ||
+          TCCIR_DECODE_VREG_POSITION(sv) >= nt || tcc_ir_op_dest_btype(ir, q) != irop_get_btype(s))
+        break;
+      u = TCCIR_DECODE_VREG_POSITION(sv);
+    }
+  }
+  /* src[t]: the instruction whose src1 is the recomputable operand */
+  int *src_idx = tcc_malloc(sizeof(int) * (size_t)(nt > 0 ? nt : 1));
+  for (int t = 0; t < nt; t++) {
+    src_idx[t] = -1;
+    if (want[t] < 2)
+      continue;
+    int u = t;
+    for (int hop = 0; hop < 4; hop++) {
+      IROperand s = tcc_ir_op_get_src1(ir, &ir->compact_instructions[def_idx[u]]);
+      if (s.tag != IROP_TAG_VREG) {
+        src_idx[t] = def_idx[u];
+        break;
+      }
+      u = TCCIR_DECODE_VREG_POSITION(irop_get_vreg(s));
+    }
+    if (src_idx[t] < 0)
+      want[t] = 0;
+  }
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int slot = 0; slot < 4; slot++) {
+      IROperand o;
+      if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+      else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+      else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+      else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+      int32_t vr = irop_get_vreg(o);
+      if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+        continue;
+      int p = TCCIR_DECODE_VREG_POSITION(vr);
+      if (p >= nt || want[p] < 2 || i == def_idx[p])
+        continue;
+      if (o.tag != IROP_TAG_VREG || o.is_lval || o.is_complex || !ra_unhoist_op_ok(q->op) ||
+          (slot == 0 && !ir_op_has(q->op, IR_HZ_MEM_WRITE)))
+        want[p] = 0;
+    }
+  }
+  /* The caller wants each survivor's own definition (dropped) and its source
+   * (copied): def_idx_out gets pairs [2t] = def, [2t+1] = source. */
+  if (def_idx_out) {
+    int *pairs = tcc_malloc(sizeof(int) * 2 * (size_t)(nt > 0 ? nt : 1));
+    for (int t = 0; t < nt; t++) {
+      pairs[2 * t] = def_idx[t];
+      pairs[2 * t + 1] = src_idx[t];
+    }
+    *def_idx_out = pairs;
+  }
+  tcc_free(src_idx);
+  tcc_free(def_idx);
+}
+
+/* Give every reference of the census' survivors its operand back and drop
+ * their definitions.  Returns how many temps went. */
+static int ra_remat_rewrite(TCCIRState *ir, uint8_t *want)
+{
+  const int nt = ir->next_temporary_variable;
+  const int n = ir->next_instruction_index;
+  int *def_idx = NULL;
+  ra_remat_census(ir, want, &def_idx);
+  int changes = 0;
+  for (int t = 0; t < nt; t++)
+    changes += want[t] >= 2;
+  if (changes) {
+    for (int i = 0; i < n; i++) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      for (int slot = 0; slot < 4; slot++) {
+        IROperand o;
+        if (slot == 0) { if (!irop_config[q->op].has_dest) continue; o = tcc_ir_op_get_dest(ir, q); }
+        else if (slot == 1) { if (!irop_config[q->op].has_src1) continue; o = tcc_ir_op_get_src1(ir, q); }
+        else if (slot == 2) { if (!irop_config[q->op].has_src2) continue; o = tcc_ir_op_get_src2(ir, q); }
+        else { if (!tcc_ir_op_is_mac(q->op)) continue; o = tcc_ir_op_get_accum(ir, q); }
+        int32_t vr = irop_get_vreg(o);
+        if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+          continue;
+        int p = TCCIR_DECODE_VREG_POSITION(vr);
+        if (p >= nt || want[p] < 2 || i == def_idx[2 * p])
+          continue;
+        IROperand nw = tcc_ir_op_get_src1(ir, &ir->compact_instructions[def_idx[2 * p + 1]]);
+        nw.is_unsigned = o.is_unsigned;
+        if (slot == 0) tcc_ir_op_set_dest(ir, q, nw);
+        else if (slot == 1) tcc_ir_op_set_src1(ir, q, nw);
+        else if (slot == 2) tcc_ir_op_set_src2(ir, q, nw);
+        else tcc_ir_op_set_accum(ir, q, nw);
+      }
+    }
+    for (int t = 0; t < nt; t++)
+      if (want[t] >= 2)
+        ir->compact_instructions[def_idx[2 * t]].op = TCCIR_OP_NOP;
+  }
+  tcc_free(def_idx);
+  return changes;
+}
+
+/* The same for values nothing hoisted on purpose but that are just as cheap
+ * to recompute: a TEMP with one definition, `T <- #imm` or `T <- &local`
+ * (a frame address: stackoff_addr_cse parks one in a register at entry so
+ * indexed accesses get a register base).  Left in a stack slot by the final
+ * allocation it costs a store and a reload per use; recomputed it costs a MOV
+ * or an `add rX, sp, #off` per use and no memory traffic.  After allocation,
+ * not before the splitter: a split temp holding the value across a loop is
+ * one recomputation per loop entry instead of one per use (jpeg's
+ * encode_mcu_AC_refine's absvalues[] address).  Register needs are unchanged,
+ * as for ra_unhoist_spilled_addrs.  Value uses only. */
+static void ra_remat_spilled_temps(TCCIRState *ir)
+{
+  if (tcc_ir_opt_pass_disabled("ra:remat_spilled"))
+    return;
+  const int nt = ir->next_temporary_variable;
+  if (nt <= 0 || ir->temporary_variables_live_intervals_size < nt)
+    return;
+  uint8_t *want = NULL;
+  for (int t = 0; t < nt; t++) {
+    IRLiveInterval *iv = &ir->temporary_variables_live_intervals[t];
+    if (!((iv->allocation.r0 & PREG_SPILLED) || iv->allocation.offset != 0))
+      continue;
+    if (iv->allocation.r0 != PREG_NONE && !(iv->allocation.r0 & PREG_SPILLED))
+      continue;
+    if (iv->addrtaken || iv->is_volatile)
+      continue;
+    if (!want)
+      want = tcc_mallocz((size_t)nt);
+    want[t] = 1;
+  }
+  if (!want)
+    return;
+  ra_remat_rewrite(ir, want);
+  tcc_free(want);
+}
+
+/* After allocation: the same for whatever is still spilled (a temp the
+ * splitter left in a slot). */
+static void ra_unhoist_spilled_addrs(TCCIRState *ir)
+{
+  if (!ir->hoisted_addr_n || tcc_ir_opt_pass_disabled("ra:unhoist_spilled"))
+    return;
+  for (int h = 0; h < ir->hoisted_addr_n; h++) {
+    IRHoistedAddr *ha = &ir->hoisted_addr[h];
+    if (ha->vreg < 0)
+      continue;
+    IRLiveInterval *iv = tcc_ir_try_get_live_interval(ir, ha->vreg);
+    if (!iv || !((iv->allocation.r0 & PREG_SPILLED) || iv->allocation.offset != 0))
+      continue;
+    if (iv->allocation.r0 != PREG_NONE && !(iv->allocation.r0 & PREG_SPILLED))
+      continue;
+    if (ra_unhoist_one(ir, ha))
+      ha->vreg = -1;
+  }
 }
 
 /* Mark single-def TEMP intervals whose value is a plain int32 constant as
@@ -346,47 +506,6 @@ static void ra_mark_rematerializable(TCCIRState *ir)
   tcc_free(def_idx);
 }
 
-/* ssa:cfg_cleanup body — see the call site for why it runs where it does. */
-static int ra_cfg_cleanup(TCCIRState *ir)
-{
-  int total = 0;
-  const IRPassGroup *cleanup_group = &ra_late_cleanup_group;
-  for (int outer = 0; outer < 3; outer++) {
-    int ch = 0;
-    for (int i = 0; i < 8; i++) {
-      int c = tcc_ir_opt_jump_threading(ir);
-      /* Inside the cascade, not beside it: retargeting the constant arm's edge
-       * turns the true arm's trailing JUMP into a fall-through and orphans the
-       * merge label, and only eliminate_fallthrough + dce below can collect
-       * that -- which is what exposes `T <-- (cond)` to setif fusion. */
-      c += tcc_ir_opt_bool_diamond_branch(ir);
-      c += tcc_ir_opt_eliminate_fallthrough(ir);
-      c += tcc_ir_opt_jumpif_invert(ir, 0);
-      if (c)
-        tcc_ir_opt_compact_nops(ir);
-      if (TCC_OPT(tcc_state, opt_dce)) {
-        c += tcc_ir_opt_orphan_cmp_elim(ir);
-        c += tcc_ir_opt_dce(ir);
-      }
-      ch += c;
-      if (!c)
-        break;
-    }
-    if (outer == 0 && !ch)
-      break;
-    IROptCtx cl_ctx;
-    tcc_ir_opt_ctx_init(&cl_ctx, ir);
-    if (TCC_OPT(tcc_state, opt_dead_store))
-      ch += tcc_ir_opt_gens_call_result_ex(&cl_ctx);
-    ch += tcc_ir_opt_run_group(&cl_ctx, cleanup_group);
-    tcc_ir_opt_ctx_free(&cl_ctx);
-    total += ch;
-    if (!ch)
-      break;
-  }
-  return total;
-}
-
 static int ra_split_flag_reader(TccIrOp op)
 {
   return ir_op_has(op, IR_HZ_FLAGS_READ);
@@ -442,7 +561,8 @@ static int ra_split_is_call(TCCIRState *ir, IRQuadCompact *q)
 {
   TccIrOp op = q->op;
   if (((op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL) && !tcc_ir_call_clobbers_nothing(ir, q)) ||
-      op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op))
+      op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op) || op == TCCIR_OP_SETJMP ||
+      op == TCCIR_OP_NL_SETJMP)
     return 1;
   if (op == TCCIR_OP_BLOCK_COPY)
     return (int)tcc_ir_op_src2_imm(ir, q) >= TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES;
@@ -500,17 +620,37 @@ static void ra_split_rename_uses(TCCIRState *ir, IRQuadCompact *q, int32_t from,
   }
 }
 
-/* Make q, the single-register def of a candidate, write `to` instead.  A
+/* The type of a split copy between candidate `a` and its temp `b`: a word,
+ * as one register holds -- on x86_64 a 64-bit value is single-register too
+ * (tcc_ir_vreg_type_get), and its copies, both ends marked, move all of it. */
+static int ra_split_copy_btype(TCCIRState *ir, int32_t a, int32_t b)
+{
+#ifdef TCC_TARGET_X86_64
+  IRLiveInterval *la = tcc_ir_vreg_live_interval(ir, a), *lb = tcc_ir_vreg_live_interval(ir, b);
+  if ((la && (la->is_llong || (la->is_float && la->is_double))) ||
+      (lb && (lb->is_llong || (lb->is_float && lb->is_double))))
+  {
+    tcc_ir_vreg_type_set_64bit(ir, a);
+    tcc_ir_vreg_type_set_64bit(ir, b);
+    return IROP_BTYPE_INT64;
+  }
+#else
+  (void)ir, (void)a, (void)b;
+#endif
+  return IROP_BTYPE_INT32;
+}
+
+/* Make q, the single-register def of candidate `from`, write `to` instead.  A
  * STORE-form def (a promoted VAR's spill-encoded store, or a temp's in-place
  * store) becomes the ASSIGN it stands for: same dest/src1 layout. */
-static void ra_split_rename_def(TCCIRState *ir, IRQuadCompact *q, int32_t to)
+static void ra_split_rename_def(TCCIRState *ir, IRQuadCompact *q, int32_t from, int32_t to)
 {
   IROperand d = tcc_ir_op_get_dest(ir, q);
   if (q->op == TCCIR_OP_STORE) {
     IROperand t;
     memset(&t, 0, sizeof t);
     t.tag = IROP_TAG_VREG;
-    t.btype = IROP_BTYPE_INT32;
+    t.btype = ra_split_copy_btype(ir, from, to);
     irop_set_vreg(&t, to);
     q->op = TCCIR_OP_ASSIGN;
     tcc_ir_op_set_dest(ir, q, t);
@@ -716,10 +856,68 @@ static int ra_loop_members(IRCFG *cfg, int h, uint8_t *member, int *walk)
  * iteration of the loop (4x weight, see ra_build_intervals). */
 #define RA_LIVE_THROUGH_MAX_RELOADS 3
 
+/* Whether a block ending in OP reaches the next block by falling through.  A
+ * switch table or computed jump never does, even when the target it enters
+ * is laid out right after it (switch_head puts the first case body there): a
+ * loop-entry copy placed "on the fall-through edge" at the header's start is
+ * then skipped by the table, whose target moves past it with the header --
+ * ghostscript's mem_true24_fill_rectangle stored an unloaded stack argument. */
+static int ra_term_falls_through(TccIrOp op)
+{
+  return op != TCCIR_OP_SWITCH_TABLE && op != TCCIR_OP_IJUMP;
+}
+
+/* What ra_split_spilled may split. */
+enum {
+  RA_SPLIT_ALL,    /* the first round: every group */
+  RA_SPLIT_LOOPS,  /* the rescan: loop groups only */
+  RA_SPLIT_PARKED, /* a hoisted constant or address found no register: only make
+                    * room for it, by the live-through group */
+};
+
+/* Whether `v` holds an address or pool constant parked before a loop
+ * (opt/ssa/memory/global_addr_hoist.c). */
+static int ra_is_hoisted(const TCCIRState *ir, int32_t v)
+{
+  for (int h = 0; h < ir->hoisted_addr_n; h++)
+    if (ir->hoisted_addr[h].vreg == v)
+      return 1;
+  return 0;
+}
+
+/* The instructions [*lmin, *lmax] the loop's blocks lie in, and whether some
+ * register the scan hands out is free across all of them. */
+static int ra_loop_has_free_reg(const IRCFG *cfg, const uint8_t *member, const SSAInterval *intervals, int count,
+                                int *lmin, int *lmax)
+{
+  *lmin = cfg->num_instrs;
+  *lmax = -1;
+  for (int bi = 0; bi < cfg->num_blocks; bi++) {
+    if (!member[bi])
+      continue;
+    if (cfg->blocks[bi].start_idx < *lmin)
+      *lmin = cfg->blocks[bi].start_idx;
+    if (cfg->blocks[bi].end_idx - 1 > *lmax)
+      *lmax = cfg->blocks[bi].end_idx - 1;
+  }
+  uint32_t used = 0, busy = 0;
+  for (int i = 0; i < count; i++) {
+    const SSAInterval *iv = &intervals[i];
+    if (iv->reg_type != LS_REG_TYPE_INT)
+      continue;
+    uint32_t m = (iv->r0 >= 0 && iv->r0 < 32 ? 1u << iv->r0 : 0) | (iv->r1 >= 0 && iv->r1 < 32 ? 1u << iv->r1 : 0);
+    used |= m;
+    if (iv->start <= (uint32_t)*lmax && iv->end >= (uint32_t)*lmin)
+      busy |= m;
+  }
+  return (used & ~busy) != 0;
+}
+
 /* Returns the number of IR edits (0: IR untouched). */
 static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, int count, int max_vreg_pos,
-                            const int *call_prefix, int loop_only)
+                            const int *call_prefix, int mode)
 {
+  const int loop_only = mode != RA_SPLIT_ALL;
   int n = ir->next_instruction_index;
   (void)cfg; /* may predate the flat edits after phi resolution; built fresh below */
   if (n <= 0 || !call_prefix)
@@ -808,7 +1006,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
           iv->loop_phi_locked || iv->reg_shared)
         continue;
       int t = TCCIR_DECODE_VREG_TYPE(iv->vreg);
-      if (t != TCCIR_VREG_TYPE_TEMP && t != TCCIR_VREG_TYPE_VAR)
+      if (t != TCCIR_VREG_TYPE_TEMP && t != TCCIR_VREG_TYPE_VAR && t != TCCIR_VREG_TYPE_PARAM)
         continue;
       IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, iv->vreg);
       if (!li || li->addrtaken || li->is_volatile || li->is_lvalue || li->is_struct ||
@@ -826,7 +1024,8 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       cparam = tcc_realloc(cparam, (size_t)ncand);
       cloop = tcc_realloc(cloop, (size_t)ncand);
       cnoloop = tcc_realloc(cnoloop, (size_t)ncand);
-      memset(cparam + nspilled, 0, (size_t)(ncand - nspilled));
+      for (int c = nspilled; c < ncand; c++)
+        cparam[c] = TCCIR_DECODE_VREG_TYPE(cvreg[c]) == TCCIR_VREG_TYPE_PARAM;
       memset(cloop + nspilled, 0, (size_t)(ncand - nspilled));
       memset(cnoloop + nspilled, 0, (size_t)(ncand - nspilled));
     }
@@ -921,8 +1120,10 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       /* A store through the value.  STORE_INDEXED's base is a use for a
        * temp; for a VAR ra_build_intervals reads it as a def, so leave it.
        * A PARAM base is a plain use too (its home slot is only read); only
-       * the loop group ever sees param candidates. */
-      int ok = (q->op == TCCIR_OP_STORE && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP && d.is_lval &&
+       * the loop and live-through groups ever see param candidates. */
+      int ok = (q->op == TCCIR_OP_STORE &&
+                (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP ||
+                 TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM) && d.is_lval &&
                 !irop_is_local(d) && !irop_is_llocal(d) && d.tag == IROP_TAG_VREG) ||
                (q->op == TCCIR_OP_STORE_INDEXED &&
                 (TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_TEMP ||
@@ -1031,7 +1232,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
     cps[ncp].land = (l);                                                                                               \
     cps[ncp].dest = (dv);                                                                                              \
     cps[ncp].src = (sv);                                                                                               \
-    cps[ncp].btype = (bt);                                                                                             \
+    cps[ncp].btype = (bt) == IROP_BTYPE_INT32 ? ra_split_copy_btype(ir, (dv), (sv)) : (bt);                                                                                             \
     cps[ncp].is_unsigned = (uns);                                                                                      \
     cps[ncp].entry = 0;                                                                                                \
     ncp++;                                                                                                             \
@@ -1120,6 +1321,21 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
             lt_inner[b] = li;
       }
     }
+    /* Per loop: whether it reloads a value a freed register would keep, and
+     * where it lies. */
+    uint8_t *lneed = tcc_mallocz((size_t)(nloops > 0 ? nloops : 1));
+    int *lrange = tcc_mallocz(2 * sizeof(int) * (nloops > 0 ? nloops : 1));
+    for (int li = 0; lt_inner && li < nloops; li++) {
+      ra_loop_members(cfg, loops[li].header, member, walk);
+      if (ra_loop_has_free_reg(cfg, member, intervals, count, &lrange[2 * li], &lrange[2 * li + 1]))
+        continue;
+      for (int c = 0; c < nspilled && !lneed[li]; c++)
+        if (mode != RA_SPLIT_PARKED || ra_is_hoisted(ir, cvreg[c]))
+          for (int k = nuse[c]; k < nuse[c + 1] && !lneed[li]; k++) {
+            int ub = cfg->instr_to_block[uses[k].instr];
+            lneed[li] = ub >= 0 && member[ub];
+          }
+    }
     for (int li = 0; li < nloops; li++) {
       int hb = loops[li].header;
       ra_loop_members(cfg, hb, member, walk);
@@ -1138,34 +1354,15 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       if (!reducible)
         continue;
       IRBasicBlock *hbb = &cfg->blocks[hb];
-      int lmin = n, lmax = -1;
-      for (int bi = 0; bi < nb; bi++) {
-        if (!member[bi])
-          continue;
-        if (cfg->blocks[bi].start_idx < lmin)
-          lmin = cfg->blocks[bi].start_idx;
-        if (cfg->blocks[bi].end_idx - 1 > lmax)
-          lmax = cfg->blocks[bi].end_idx - 1;
-      }
+      int lmin, lmax;
       /* loop_free: some register the scan hands out is free across the whole
        * loop.  Without one the loop itself is over pressure: after the rescan
        * (loop_only) a carrier split alone only makes an entry-copy temp that
        * spills again while the rescan reshuffles which values reload inside
        * the loop (Wyhash.hash's block loop went from 10 to 50 SP accesses),
        * so the loop group waits for the live-through group to free one. */
-      int loop_free = 1;
+      int loop_free = ra_loop_has_free_reg(cfg, member, intervals, count, &lmin, &lmax);
       {
-        uint32_t used = 0, busy = 0;
-        for (int i = 0; i < count; i++) {
-          SSAInterval *iv = &intervals[i];
-          if (iv->reg_type != LS_REG_TYPE_INT)
-            continue;
-          uint32_t m = (iv->r0 >= 0 && iv->r0 < 32 ? 1u << iv->r0 : 0) | (iv->r1 >= 0 && iv->r1 < 32 ? 1u << iv->r1 : 0);
-          used |= m;
-          if (iv->start <= (uint32_t)lmax && iv->end >= (uint32_t)lmin)
-            busy |= m;
-        }
-        loop_free = (used & ~busy) != 0;
         /* An enclosing loop's linear range covers its inner loops' too, so
          * no register is ever free across it; its carriers often live in an
          * inner loop that has one.  Only an innermost loop is judged. */
@@ -1201,6 +1398,8 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       if (lt_inner && !loop_free) {
         int need = 0;
         for (int c = 0; c < nspilled; c++) {
+          if (mode == RA_SPLIT_PARKED && !ra_is_hoisted(ir, cvreg[c]))
+            continue;
           for (int k = nuse[c]; k < nuse[c + 1]; k++) {
             int ub = cfg->instr_to_block[uses[k].instr];
             if (ub >= 0 && member[ub]) {
@@ -1226,7 +1425,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
           int at = -1, land = 0;
           if (top == TCCIR_OP_JUMP || top == TCCIR_OP_JUMPIF)
             at = ra_split_lt_point(ir, pb->start_idx, term, &land);
-          else if (pb->end_idx == hbb->start_idx)
+          else if (pb->end_idx == hbb->start_idx && ra_term_falls_through(top))
             at = hbb->start_idx; /* fall-through; backedge skips (land=0) */
           if (at < 0)
             lt_entries_ok = 0;
@@ -1239,14 +1438,17 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
         int npick = 0;
         for (int c = nspilled; c < ncand && need > 0; c++) {
           int lo = nuse[c], hi = nuse[c + 1];
-          if (ltdone[c] || bad[c] || ndef[c + 1] - ndef[c] != 1 || hi - lo < 1)
+          if (ltdone[c] || bad[c] || ndef[c + 1] - ndef[c] != !cparam[c] || hi - lo < 1)
             continue;
           if (!(cstart[c] < (uint32_t)lmin && cend[c] > (uint32_t)lmax))
             continue;
-          int d = defs[ndef[c]], db = cfg->instr_to_block[d];
-          if (db < 0 || member[db] || !tcc_ir_cfg_dominates(cfg, db, hb) ||
+          /* a PARAM has its value from entry and is never defined again: the
+           * walks below meet no def block */
+          int d = cparam[c] ? -1 : defs[ndef[c]], db = d < 0 ? -1 : cfg->instr_to_block[d];
+          if (d >= 0 &&
+              (db < 0 || member[db] || !tcc_ir_cfg_dominates(cfg, db, hb) ||
               (ir->compact_instructions[d].op != TCCIR_OP_STORE &&
-               irop_get_btype(tcc_ir_op_get_dest(ir, &ir->compact_instructions[d])) != IROP_BTYPE_INT32))
+               irop_get_btype(tcc_ir_op_get_dest(ir, &ir->compact_instructions[d])) != IROP_BTYPE_INT32)))
             continue;
           int inloop = 0;
           for (int k = lo; k < hi && !inloop; k++) {
@@ -1291,7 +1493,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
             if (ncd < 0)
               ok = 0;
           }
-          if (!ok || nreach == 0 || !tcc_ir_cfg_dominates(cfg, db, ncd))
+          if (!ok || nreach == 0 || (d >= 0 && !tcc_ir_cfg_dominates(cfg, db, ncd)))
             continue;
           int at = -1, land = 0;
           if (ncd != hb) {
@@ -1338,10 +1540,20 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
                 ok = 0;
             }
           }
-          if (ok && cost > RA_LIVE_THROUGH_MAX_RELOADS)
-            ok = 0;
           if (!ok || !after)
             continue;
+          if (cost > RA_LIVE_THROUGH_MAX_RELOADS) {
+            /* M gives its register to every loop it crosses: worth a reload
+             * per renamed use when those loops save more, one reload a trip
+             * each (sha_transform's `info`, live through four round loops
+             * that each reloaded their round constant). */
+            int gain = 0;
+            for (int lj = 0; lj < nloops; lj++)
+              if (lneed[lj] && lrange[2 * lj] >= lmin && (uint32_t)lrange[2 * lj + 1] < cend[c])
+                gain += 4;
+            if (cost >= gain)
+              continue;
+          }
           picks[npick].c = c;
           picks[npick].cost = cost;
           picks[npick].span = cend[c] - cstart[c];
@@ -1392,7 +1604,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
           lt_splits++;
         }
       }
-      for (int c = 0; c < ncand && (!loop_only || loop_free || lt_splits > 0); c++) {
+      for (int c = 0; c < ncand && mode != RA_SPLIT_PARKED && (!loop_only || loop_free || lt_splits > 0); c++) {
         int lo = nuse[c], hi = nuse[c + 1], dlo = ndef[c], dhi = ndef[c + 1];
         int nd = dhi - dlo;
         /* a def (a PARAM instead has its value from entry: block 0), and
@@ -1450,7 +1662,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
               entries_ok = 0; /* a branch to the terminator would bypass the copy */
             else
               ebefore[nentry++] = term;
-          } else if (pb->end_idx == hbb->start_idx) {
+          } else if (pb->end_idx == hbb->start_idx && ra_term_falls_through(top)) {
             ebefore[nentry++] = hbb->start_idx; /* fall-through; backedge skips (land=0) */
           } else {
             entries_ok = 0;
@@ -1496,6 +1708,8 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
     tcc_free(ltdone);
     tcc_free(picks);
     tcc_free(lt_inner);
+    tcc_free(lneed);
+    tcc_free(lrange);
   }
 
   for (int c = 0; c < ncand; c++) {
@@ -1562,7 +1776,7 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
       IROperand dop = tcc_ir_op_get_dest(ir, &ir->compact_instructions[d]);
       int dbt = ir->compact_instructions[d].op == TCCIR_OP_STORE ? IROP_BTYPE_INT32 : irop_get_btype(dop);
       int duns = dbt == IROP_BTYPE_INT32 ? 0 : dop.is_unsigned;
-      ra_split_rename_def(ir, &ir->compact_instructions[d], T);
+      ra_split_rename_def(ir, &ir->compact_instructions[d], V, T);
       if (!single || rest > 0 || (loop_reads && loop_reads[c]))
         SPLIT_PUSH(d + 1, 0, V, T, dbt, duns);
       else
@@ -1672,7 +1886,14 @@ static int ra_split_spilled(TCCIRState *ir, IRCFG *cfg, SSAInterval *intervals, 
  * or reader: a 16-bit ADDS emitted between a CMP and its branch would clobber
  * the flags.  It lands as late as the window allows, directly in front of the
  * instruction that stopped the scan -- for a bottom-tested loop the `P <- T`
- * copy itself, which is the shape ra:store_postinc already matches. */
+ * copy itself, which is the shape ra:store_postinc already matches.
+ *
+ * A label whose address was taken is an entry the is_jump_target flag does
+ * not show (backpatching never marks it; the label follows its anchor
+ * instruction by orig_index, not its position).  The window stops at such a
+ * label, and a candidate that itself stands at one is not sunk: sinking it
+ * would carry the label with it past the instructions that belong after it,
+ * so a computed goto would run the ADD it must skip. */
 static int ra_bump_operand_hit(IROperand o, int32_t v)
 {
   return irop_has_vreg(o) && !irop_is_immediate(o) && irop_get_vreg(o) == v;
@@ -1686,8 +1907,25 @@ static int ra_bump_sink(TCCIRState *ir)
                            IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ;
   int moved = 0;
 
+  /* Label positions, resolved to current indices: entries no jump names.
+   * Only address-taken (`&&label`) and asm-goto labels enter by anchor
+   * (orig_index), not by position: a plain label's gotos are position-based
+   * JUMPs, and the flag transfer below keeps their entry at its position. */
+  uint8_t *is_label = NULL;
+  if (ir->label_count > 0 && (ir->func_has_label_addr || ir->func_has_asm_goto)) {
+    tcc_ir_label_sync(ir);
+    is_label = tcc_mallocz(n);
+    for (int k = 0; k < ir->label_count; k++) {
+      int p = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (p >= 0 && p < n)
+        is_label[p] = 1;
+    }
+  }
+
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    if (is_label && is_label[i])
+      continue;
     if (q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB)
       continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
@@ -1707,7 +1945,7 @@ static int ra_bump_sink(TCCIRState *ir)
     int last_read = -1, stop = n, seen = 0;
     for (int k = i + 1; k < n; k++) {
       IRQuadCompact *kq = &ir->compact_instructions[k];
-      if (kq->is_jump_target || ir_op_has(kq->op, stop_hz) || ra_split_op_excluded(kq->op) ||
+      if (kq->is_jump_target || (is_label && is_label[k]) || ir_op_has(kq->op, stop_hz) || ra_split_op_excluded(kq->op) ||
           tcc_ir_op_is_mac(kq->op) || ++seen > 64) {
         stop = k;
         break;
@@ -1778,6 +2016,7 @@ static int ra_bump_sink(TCCIRState *ir)
      * instruction that stopped it, so revisiting it finds nothing to cross. */
     i--;
   }
+  tcc_free(is_label);
 
   /* A walk over a PARAMETER (or any multiply-defined variable) is not renamed
    * by SSA: `*p++` stays `T <- P; P <- T + #k; ...T***DEREF***`, and after the
@@ -1918,483 +2157,289 @@ static int ra_bump_sink(TCCIRState *ir)
   return moved;
 }
 
-void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill_base)
+#if PTR_SIZE == 8
+/* LP64 address set: one byte per VAR / TEMP / PARAM vreg. */
+typedef struct
 {
-  if (!ir || !target) return;
-  int ra_ch;
-  RAPhiStats phi_stats = {0};
-  dbg_scan_overlap(ir, "ssa_regalloc_entry");
+  uint8_t *b[4];
+  int n[4];
+} RaAddrSet;
 
-  /* ssa:mem_init — frontend memory-init lowering (memset(0)+const stores →
-   * rodata BLOCK_COPY; small stack/global zero-memset → direct STORE #0).
-   * Runs first on raw flat IR, before cfg_cleanup and the loop transforms
-   * below, matching its former position at the head of the tccgen.c pipeline.
-   * Ungated by -O (the lowering also fires at -O0); knob
-   * TCC_DISABLE_PASS=ssa:mem_init.  See docs/plan_legacy_flat_ir_ssa_retire.md. */
-  /* sret_nrvo -- a struct returned through the hidden pointer is built in the
-   * caller's buffer instead of a local copied out at the return.  Before
-   * mem_init, which turns its initializer into a BLOCK_COPY that only writes
-   * the frame. */
-  RA_FLAT_PASS(ra_ch, "sret_nrvo", TCC_OPT(tcc_state, optimize) > 0, tcc_ir_opt_sret_nrvo(ir));
-  RA_FLAT_PASS(ra_ch, "ssa:mem_init", 1, ssa_opt_mem_init(ir));
+static uint8_t *ra_addr_slot(RaAddrSet *a, int32_t vr)
+{
+  const int t = TCCIR_DECODE_VREG_TYPE(vr), pos = TCCIR_DECODE_VREG_POSITION(vr);
+  if (vr < 0 || t < TCCIR_VREG_TYPE_VAR || t > TCCIR_VREG_TYPE_PARAM || pos >= a->n[t])
+    return NULL;
+  return &a->b[t][pos];
+}
 
-  /* ssa:cfg_cleanup — GCC-style cleanup_cfg at SSA-pipeline entry: thread jump
-   * chains / drop fall-through jumps / NOP orphan flag-setters left by the flat
-   * pipeline, so the flat-region loop transforms below (reroll/licm/loop_rotate)
-   * see normalized control flow instead of trampoline chains they would rotate
-   * around and duplicate tests for.  When the cascade fired, re-run call-result
-   * demotion + the flat late_cleanup group (self-gated passes): collapsed
-   * diamonds expose dead pure calls / VLA allocs / stores those passes could
-   * not see on their earlier run. */
-  RA_FLAT_PASS(ra_ch, "ssa:cfg_cleanup",
-               TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_jump_threading),
-               ra_cfg_cleanup(ir));
+static int ra_addr_operand(TCCIRState *ir, RaAddrSet *a, IROperand o)
+{
+  (void)ir;
+  if (irop_is_none(o) || o.is_lval)
+    return 0;
+  const int tag = irop_get_tag(o);
+  if (tag == IROP_TAG_SYMREF || (tag == IROP_TAG_STACKOFF && irop_get_vreg(o) < 0))
+    return 1;
+  if (tag != IROP_TAG_VREG)
+    return 0;
+  uint8_t *p = ra_addr_slot(a, irop_get_vreg(o));
+  return p && *p;
+}
 
-  /* ssa:struct_copy_roundtrip — drop the memmove(B,A);memmove(A,B) pair left
-   * by an inlined identity `y = retme(y)` helper.  The matcher needs the two
-   * copies in one straight line; the inline expansion leaves a fall-through
-   * JMP + target marker between them that only cfg_cleanup removes, so the
-   * tccgen-time call misses the pattern (20040709-2 fn1* family). */
-  RA_FLAT_PASS(ra_ch, "ssa:struct_copy_roundtrip", TCC_OPT(tcc_state, opt_redundant_store),
-               tcc_ir_opt_struct_copy_roundtrip_elim(ir));
+/* LP64: a value holding an address is 64 bits wide whoever created it.  The
+ * frontend types its own pointers, but passes create address temps (a CSE'd
+ * &sym or frame address, its copies) with the INT32 btype that is a pointer
+ * on ARM, and such a temp was spilled through a 4-byte slot, losing the high
+ * half.  Collect the values derived from an address -- a non-lvalue symbol or
+ * stack offset, LEA -- through copies, pointer arithmetic, selects and phis,
+ * then make them 64-bit, every non-lvalue reference INT64 (the backend sizes
+ * accesses by it).  A merely 64-bit source does not count: an ASSIGN from a
+ * long long is also how a value is narrowed to int. */
+static void ra_lp64_widen_addresses(TCCIRState *ir, IRSSAState *ssa, IRCFG *cfg)
+{
+  RaAddrSet a = {{0}, {0}};
+  a.n[TCCIR_VREG_TYPE_VAR] = ir->next_local_variable;
+  a.n[TCCIR_VREG_TYPE_TEMP] = ir->next_temporary_variable;
+  a.n[TCCIR_VREG_TYPE_PARAM] = ir->next_parameter;
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+    a.b[t] = tcc_mallocz((size_t)a.n[t] + 1);
 
-  /* ssa:or_bool_diamond — fold `acc |= (cond ? 1 : 0)` stack-slot
-   * materialization into per-arm ORs.  Needs the STORE-slot/OR adjacency that
-   * cfg_cleanup's eliminate_fallthrough just created.  Gate matches the legacy
-   * tccgen.c call (opt_const_prop); knob TCC_DISABLE_PASS=ssa:or_bool_diamond. */
-  RA_FLAT_PASS(ra_ch, "ssa:or_bool_diamond", TCC_OPT(tcc_state, opt_const_prop),
-               ssa_opt_or_bool_diamond(ir));
-
-  /* ssa:stack_addr_simplify — deref-of-known-stack-addr → direct StackLoc; legacy gate; knob TCC_DISABLE_PASS=ssa:stack_addr_simplify */
-  RA_FLAT_PASS(ra_ch, "ssa:stack_addr_simplify", TCC_OPT(tcc_state, opt_const_prop),
-               tcc_ir_opt_stack_addr_simplify(ir));
-
-  /* ssa:reroll — re-roll runs of identical macro-unrolled blocks into a counted
-   * loop.  Runs first in the flat region (preserving reroll's legacy "earliest
-   * loop transform" order) but now post-propagation: foldable runs are already
-   * collapsed by downstream const-prop, so only non-foldable repetition survives
-   * to re-roll, which fixes the legacy pre-propagation counterproductivity.
-   * Gated opt_reroll (-O2); knob TCC_DISABLE_PASS=ssa:reroll.
-   * See docs/plan_legacy_loop_reroll_ssa.md. */
-  /* compact the (N-1)*P NOPs a successful re-roll leaves so CFG/SSA below don't iterate them */
-  RA_FLAT_PASS(ra_ch, "ssa:reroll", TCC_OPT(tcc_state, opt_reroll),
-               ssa_opt_reroll(ir) ? (tcc_ir_opt_compact_nops(ir), 1) : 0);
-
-  /* ssa:licm — hoist loop invariants (arithmetic + pure/const calls) to the
-   * preheader before the other loop transforms and ssa:iv_strength_reduction,
-   * preserving the legacy "LICM before IV-SR" order now that both left tccgen.
-   * Reuses the proven licm.c engine; gated opt_licm (-O1); knob
-   * TCC_DISABLE_PASS=ssa:licm. */
-  RA_FLAT_PASS(ra_ch, "ssa:licm", TCC_OPT(tcc_state, opt_licm), ssa_opt_licm(ir));
-
-  /* Loop rotation (ssa:loop_rotate): convert safe top-tested loops to
-   * bottom-tested on flat IR, before the CFG/SSA below are built, so the
-   * downstream SSA passes and regalloc see the rotated shape.  CFG/dominator
-   * based natural-loop detection driving the proven flat-IR rewrite; gated to
-   * -O1+ (matching the legacy pass and the SSA opt tier) and disableable via
-   * TCC_DISABLE_PASS=ssa:loop_rotate. */
-  RA_FLAT_PASS(ra_ch, "ssa:loop_rotate", TCC_OPT(tcc_state, optimize) >= 1,
-               ssa_opt_loop_rotate(ir));
-
-  /* ssa:licm ran BEFORE rotation and so saw the un-rotated header/latch/body
-   * shape, whose preheader is not the header's immediate predecessor — the
-   * invariant-global-load hoist's insertion safety demands exactly that, so it
-   * declined every ordinary `for` loop.  Rotation provides the shape; give the
-   * hoist a second chance on it. */
-  RA_FLAT_PASS(ra_ch, "ssa:licm_global_load", TCC_OPT(tcc_state, opt_licm),
-               ssa_opt_licm_global_load(ir));
-
-  /* ssa:licm_field_ptr — invariant loads of POINTER-typed struct fields
-   * (`p->bitmap[i>>5]` reloads p->bitmap every iteration; the kernel's pool
-   * mark/mark_free family).  Needs rotation's shape like the global-load
-   * hoist above, and the C11 6.5p7 alias-class marks tcc_ir_put records on
-   * pointer-object reads / non-pointer-object writes.  Gated opt_licm (-O1);
-   * knob TCC_DISABLE_PASS=licm_field_ptr. */
-  RA_FLAT_PASS(ra_ch, "ssa:licm_field_ptr", TCC_OPT(tcc_state, opt_licm),
-               ssa_opt_licm_field_ptr_load(ir));
-
-  /* Zero-trip guard elimination (ssa:loop_guard_elim): drop the pre-loop
-   * `CMP iv,#lim / JUMPIF` that rotation leaves in front of a bottom-tested
-   * loop when the IV's entry value is a constant carried from the exit of a
-   * preceding counted loop over the same variable.  Runs immediately after
-   * ssa:loop_rotate — rotation is the shape provider, and everything below
-   * must already see the single-exit form.  Const prop covers the literal-init
-   * case on its own; only the carried case needs this pass (SSA sees a phi at
-   * the header and cannot conclude i == A).  Gated -O1+ to match
-   * ssa:loop_rotate; disableable via TCC_DISABLE_PASS=ssa:loop_guard_elim,
-   * which also makes rotation stop admitting the shapes that depend on it. */
-  RA_FLAT_PASS(ra_ch, "ssa:loop_guard_elim", TCC_OPT(tcc_state, optimize) >= 1,
-               tcc_ir_opt_loop_guard_elim(ir));
-
-  /* ssa:bounds_iv -- a compare (-fsanitize=bounds' `i <u n`) its loop's own
-   * counter decides, folded in the rotated shape before const_sim, unrolling
-   * and IV strength reduction look at the loop (ssa:vrp knows the same, but
-   * after them).  Gated -O1+ like rotation; TCC_DISABLE_PASS=ssa:bounds_iv. */
-  RA_FLAT_PASS(ra_ch, "ssa:bounds_iv", TCC_OPT(tcc_state, optimize) >= 1, tcc_ir_opt_bounds_iv(ir));
-
-  /* First-iteration-exit peeling (ssa:first_iter_exit): eliminate top-tested
-   * loops whose header exit test is provably true on first entry, on flat IR
-   * after rotation (rotation declines these shapes; a rotated loop's guard is
-   * outside the loop so this pass declines rotated shapes — no overlap).
-   * Gate matches the legacy tccgen.c pass exactly (-O1+ with const-prop, so
-   * -fno-const-prop keeps its meaning for bisection); disableable via
-   * TCC_DISABLE_PASS=ssa:first_iter_exit. */
-  RA_FLAT_PASS(ra_ch, "ssa:first_iter_exit",
-               TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_const_prop),
-               ssa_opt_first_iter_exit(ir));
-
-  /* Pointer-IV exit-value substitution (ssa:ptr_iv_exit_subst): rewrite
-   * post-loop pointer-IV reads to the closed-form exit address and fold the
-   * consuming `p != &a[N]` compares (pass-owned; nothing downstream folds
-   * them).  Gate matches the legacy tccgen.c pass (-O1+ with const-prop). */
-  RA_FLAT_PASS(ra_ch, "ssa:ptr_iv_exit_subst",
-               TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_const_prop),
-               ssa_opt_ptr_iv_exit_subst(ir));
-
-  /* Loop constant simulation (ssa:loop_const_sim): collapse register-only
-   * bounded-trip loops to residual final values on flat IR.  Gate matches the
-   * legacy tccgen.c Phase 4e pass exactly (opt_loop_unroll, -O2 default;
-   * -floop-unroll reaches it at lower levels; -fno-loop-unroll disables both
-   * it and the unroller, keeping the shared bisection knob).  Disableable via
-   * TCC_DISABLE_PASS=ssa:loop_const_sim. */
-  RA_FLAT_PASS(ra_ch, "ssa:loop_const_sim", TCC_OPT(tcc_state, opt_loop_unroll),
-               ssa_opt_loop_const_sim(ir));
-
-  /* Loop unrolling / constant-trip elimination (ssa:loop_unroll): fully unroll
-   * or close-form-eliminate small constant/symbolic-trip register-only loops on
-   * flat IR after const_sim has starved it of its own candidates.  Same gate as
-   * the legacy tccgen.c Phase 5a pass (opt_loop_unroll); the SSA/regalloc
-   * pipeline folds the residual arithmetic (no post-unroll cascade replicated).
-   * Disableable via TCC_DISABLE_PASS=ssa:loop_unroll. */
-  RA_FLAT_PASS(ra_ch, "ssa:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
-               ssa_opt_loop_unroll(ir));
-  /* Constant-trip unrolling of mid-exit loops (Zig readInt byte loops);
-   * TCC_DISABLE_PASS=ssa:loop_unroll_midexit. */
+  for (int changed = 1, guard = 0; changed && guard < 16; guard++)
   {
-    /* ra_ch of ssa:loop_unroll gates the table-load cascade below: keep it. */
-    int unrolled = ra_ch;
-    RA_FLAT_PASS(ra_ch, "ssa:loop_unroll_midexit", TCC_OPT(tcc_state, opt_loop_unroll),
-                 ssa_opt_loop_unroll_midexit(ir));
-    ra_ch |= unrolled;
-  }
-  /* A table read `tab[i]` in an unrolled body is a load at a constant offset
-   * now: the propagation group folds the addresses and the loads to the
-   * table's values (symref_prop, global_init), which SSA does not.  Only for
-   * a function whose unrolled loop read a const table: rerun on every
-   * unrolled body, the group lost a packed-bitfield RMW through an address
-   * alias (fuzz 231). */
-  if (ra_ch && ir->unrolled_table_loads && !tcc_ir_opt_pass_disabled("ssa:unroll_cascade"))
-  {
+    changed = 0;
+    for (int i = 0; i < ir->next_instruction_index; i++)
     {
-      IROptCtx uc_ctx;
-      tcc_ir_opt_ctx_init(&uc_ctx, ir);
-      tcc_ir_opt_run_group(&uc_ctx, &propagation_group);
-      tcc_ir_opt_ctx_free(&uc_ctx);
-    }
-    ir->unrolled_table_loads = 0;
-    tcc_ir_dump_after_pass(ir, "ssa:unroll_cascade");
-  }
-
-  /* Store-load forwarding re-run after the unroll cascade: the readback of a
-   * by-value local copy (align(1) struct loads spelled as 4 byte STOREs into
-   * a local, read back through a constant-trip countdown — mem.eqlBytes) is
-   * indexed by the loop counter until loop_const_sim/loop_unroll specialize
-   * it to fixed offsets, so the pre-RA sl_forward never sees a forwardable
-   * pair and each group round-trips through [sp].  sl_forward resolves the
-   * now-constant `Addr[&slot] + #k` derefs back to the slots and forwards
-   * the stored values; the dead-store family then removes the orphaned slot
-   * stores and LEA temps.  Disableable via TCC_DISABLE_PASS=ssa:slfwd_post_unroll. */
-  if (ra_ch && TCC_OPT(tcc_state, opt_store_load_fwd) &&
-      !tcc_ir_opt_pass_disabled("ssa:slfwd_post_unroll"))
-  {
-    if (tcc_ir_opt_sl_forward(ir))
-    {
-      if (TCC_OPT(tcc_state, opt_dead_store)) {
-        tcc_ir_opt_dse(ir);
-        tcc_ir_opt_dead_local_slot_elim(ir);
-        tcc_ir_opt_dead_addrvar_elim(ir);
-        tcc_ir_opt_dead_lea_store_elim(ir);
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (!irop_config[q->op].has_dest)
+        continue;
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (irop_get_tag(d) != IROP_TAG_VREG || d.is_lval || d.btype == IROP_BTYPE_STRUCT ||
+          d.btype == IROP_BTYPE_FLOAT32 || d.btype == IROP_BTYPE_FLOAT64)
+        continue;
+      uint8_t *dp = ra_addr_slot(&a, irop_get_vreg(d));
+      if (!dp || *dp)
+        continue;
+      int addr = 0;
+      switch (q->op)
+      {
+      case TCCIR_OP_LEA:
+        addr = 1;
+        break;
+      case TCCIR_OP_ASSIGN:
+        if (!irop_is_64bit(d) && irop_is_64bit(tcc_ir_op_get_src1(ir, q)))
+          break;
+        /* fall through */
+      case TCCIR_OP_ADD:
+      case TCCIR_OP_SUB:
+      case TCCIR_OP_AND:
+      case TCCIR_OP_OR:
+      case TCCIR_OP_XOR:
+      case TCCIR_OP_SELECT:
+        addr = ra_addr_operand(ir, &a, tcc_ir_op_get_src1(ir, q)) ||
+               (irop_config[q->op].has_src2 && ra_addr_operand(ir, &a, tcc_ir_op_get_src2(ir, q)));
+        break;
+      default:
+        break;
       }
-      tcc_ir_opt_compact_nops(ir);
-      tcc_ir_dump_after_pass(ir, "ssa:slfwd_post_unroll");
-    }
-  }
-
-  /* Induction-variable strength reduction (ssa:iv_strength_reduction): transform
-   * array-indexing recurrences base + i*stride into a maintained stride pointer
-   * (enabling post-increment addressing) and optionally eliminate the counter IV
-   * against a hoisted end pointer, on flat IR after rotation/const_sim/unroll
-   * have normalized and starved the loops.  Runs before ssa:decrement_to_zero,
-   * preserving the legacy "decrement_to_zero after IV-SR" order.  Gate matches
-   * the legacy tccgen.c Phase 6 pass (opt_iv_strength_red, -O1+); disableable via
-   * TCC_DISABLE_PASS=ssa:iv_strength_reduction. */
-  RA_FLAT_PASS(ra_ch, "ssa:iv_strength_reduction", TCC_OPT(tcc_state, opt_iv_strength_red),
-               ssa_opt_iv_strength_reduction(ir));
-
-  /* Bottom-test the walks IVSR just produced (ssa:loop_bottom_test): copy the
-   * header CMP in front of the back-edge and make the back-edge the inverted
-   * conditional branch, leaving the header pair as the zero-trip guard.  Runs
-   * HERE, after ssa:iv_strength_reduction, because counter elimination is what
-   * creates the `p != end` top test this rewrites; ssa:loop_rotate ran long
-   * before and its matcher cannot see a body that falls through from the
-   * header.  Flat IR before the CFG build, like the transforms above.  Gated
-   * -O1+ (matches ssa:loop_rotate); disableable via
-   * TCC_DISABLE_PASS=ssa:loop_bottom_test, level knob TCC_BOTTOM_TEST. */
-  RA_FLAT_PASS(ra_ch, "ssa:loop_bottom_test", TCC_OPT(tcc_state, optimize) >= 1,
-               ssa_opt_loop_bottom_test(ir));
-
-  /* General form of the above (ssa:loop_header_dup): loops whose exit test
-   * sits behind a few header instructions (`n--`, `i++ < n`, the CBE copy
-   * chains, a bound loaded from memory) or that loop_rotate declined (a call in
-   * the body) get the header copied in front of the back-edge too.  Runs right
-   * after the pointer-walk special case, which keeps its own profitability
-   * gates for the loops it takes.  Disableable via
-   * TCC_DISABLE_PASS=ssa:loop_header_dup. */
-  RA_FLAT_PASS(ra_ch, "ssa:loop_header_dup", TCC_OPT(tcc_state, optimize) >= 1,
-               ssa_opt_loop_header_dup(ir));
-
-  /* Decrement-to-zero (ssa:decrement_to_zero): rewrite count-up pure-counter
-   * loops that ssa:loop_rotate turned bottom-tested (and const_sim/unroll left
-   * as side-effecting survivors) into count-down-to-zero so the backend fuses
-   * the latch SUB+CMP#0 into a flag-setting SUBS.  Flat IR before the CFG build
-   * below, so the NOPed guard's control-flow change is reflected downstream.
-   * Gated -O1+ (matches ssa:loop_rotate, the shape provider); disableable via
-   * TCC_DISABLE_PASS=ssa:decrement_to_zero. */
-  RA_FLAT_PASS(ra_ch, "ssa:decrement_to_zero", TCC_OPT(tcc_state, optimize) >= 1,
-               ssa_opt_decrement_to_zero(ir));
-
-  /* Decrement-to-carry (ssa:decrement_to_carry): the `for (; n >= K; n -= K)`
-   * family decrement_to_zero cannot take (bound == step, not zero).  The guard
-   * pre-decrements and the latch CMP is rescheduled above the latch SUB so it
-   * reads the body's counter value: both CMPs then compare the pre-value
-   * against K -- the exact subtraction the flag-setting SUBS performs -- and
-   * the codegen CMP skip elides them (`subs; bcs` latch instead of
-   * `subs; cmp; bcs`, one instruction per iteration less; memcpy/memset word
-   * loops).  The counter must be read nowhere else (the body sees it one K
-   * lower).  Flat IR with its siblings; disableable via
-   * TCC_DISABLE_PASS=ssa:decrement_to_carry. */
-  RA_FLAT_PASS(ra_ch, "ssa:decrement_to_carry", TCC_OPT(tcc_state, optimize) >= 1,
-               ssa_opt_decrement_to_carry(ir));
-
-  /* Switch-value IPCP: fold calls to single-arg pure dispatchers whose arg is
-   * constant into ASSIGN #const, replaying any captured global stores at the
-   * call site.  Runs as the last flat transform, immediately before the CFG
-   * build, so the replayed stores are only ever seen by the SSA pipeline
-   * (which handles them correctly) and not by the legacy cfg_cleanup DSE,
-   * which drops a store still read by a following CMP.  (const_call_replace is
-   * store-free and runs early in gen_function so its constant cascades.) */
-  if (tcc_state && TCC_OPT(tcc_state, opt_ipc)) {
-    int ipc_ch = 0;
-    if (!tcc_ir_opt_pass_disabled("ssa:switch_call_replace"))
-      ipc_ch += tcc_ir_opt_switch_call_replace(ir);
-    /* Re-run the flat propagation group so the freshly folded ASSIGN #const
-     * cascades through the caller.  switch_call_replace runs here (not early
-     * with const_call_replace) because it replays captured global stores that
-     * must bypass the legacy cfg_cleanup DSE; this re-run recovers the caller
-     * cascade it would otherwise lose.  Gated on an actual rewrite so non-IPCP
-     * functions pay nothing. */
-    if (ipc_ch && TCC_OPT(tcc_state, optimize) >= 1) {
-      IROptCtx ipc_ctx;
-      tcc_ir_opt_ctx_init(&ipc_ctx, ir);
-      tcc_ir_opt_run_group(&ipc_ctx, &propagation_group);
-      tcc_ir_opt_ctx_free(&ipc_ctx);
-    }
-    tcc_ir_dump_after_pass(ir, "ssa:switch_call_replace");
-  }
-
-  /* Sweep NOPs (and their stale jump-target marks) left by the flat pipeline
-   * and the flat transforms above before building the CFG: a NOP that was a
-   * jump target introduces a spurious block boundary that blocks var->temp
-   * promotion in ssa_rename (cmp_offset_common_base).  The flat groups only
-   * compact when a pass reported changes, so a clean run can still arrive
-   * here with NOPs in the stream. */
-  tcc_ir_opt_compact_nops(ir);
-
-  /* The temps no operand names any more go before SRA and the interval
-   * arrays size anything else (tcc_ir_compact_temps). */
-  if (tcc_state && TCC_OPT(tcc_state, optimize) > 0)
-    tcc_ir_compact_temps(ir);
-
-  /* Small frame objects touched only a word at a time become VARs, which the
-   * SSA construction below renames like any other scalar. */
-  ir->sra_var_lo = ir->sra_var_hi = -1;
-  /* The flat passes' frame-pointer map: nothing below asks for it before SSA
-   * construction frees it, and SRA's own tables peak meanwhile. */
-  ir_opt_frame_ptr_free(ir);
-  if (tcc_state && TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("sra"))
-  {
-    tcc_ir_opt_sra(ir);
-    tcc_ir_dump_after_pass(ir, "sra");
-  }
-  if (tcc_state && TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("param_home_fwd"))
-  {
-    tcc_ir_opt_param_home_fwd(ir);
-    tcc_ir_dump_after_pass(ir, "param_home_fwd");
-  }
-
-  RA_FLAT_PASS(ra_ch, "ssa:cmp_loads",
-               TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_store_load_fwd),
-               ssa_opt_expose_cmp_loads(ir));
-
-  /* Build CFG + dominators */
-  TCCPassTimer ra2_pt;
-  tcc_pass_timing_begin(&ra2_pt, "ra2:cfg_ssa");
-  IRCFG *cfg = tcc_ir_cfg_build(ir);
-  if (!cfg) {
-    /* Fallback: no CFG means trivial function, use old allocator path */
-    tcc_pass_timing_end(&ra2_pt, -1);
-    return;
-  }
-  if (!ra_o0_direct(ir))
-  {
-    tcc_ir_cfg_compute_dominators(cfg);
-    tcc_ir_cfg_compute_dom_frontiers(cfg);
-    ra_promote_multidef_temps_to_vars(ir, cfg);
-  }
-  tcc_ir_dump_after_pass(ir, "ssa_promote");
-
-  /* Construct SSA: what lets a variable live in a register across control flow.
-   * Without it a value defined on two paths is one interval spanning both, so
-   * -O0 keeps what crosses a block in memory instead (ra_o0_direct). */
-  IRSSAState *ssa = ra_o0_direct(ir) ? NULL : tcc_ir_ssa_construct(ir, cfg);
-  int had_promotable = (ssa != NULL);
-  if (!ssa) {
-    /* No promotable variables; still build intervals from flat IR */
-    ssa = tcc_mallocz(sizeof(IRSSAState));
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_mallocz(cfg->num_blocks * sizeof(IRPhiNode *));
-    ssa->num_vars = ir->next_local_variable;
-  } else {
-    tcc_ir_ssa_rename(ir, ssa);
-  }
-  tcc_ir_dump_after_pass(ir, "ssa_rename");
-  /* The same state with the joins shown -- `ssa_rename`'s flat listing reads
-   * phi destinations that nothing in it defines. */
-  tcc_ir_dump_ssa_after_pass(ir, ssa, "ssa_phi");
-  dbg_scan_imm_dest(ir, "ssa_rename"); dbg_scan_overlap(ir, "ssa_rename");
-  tcc_pass_timing_end(&ra2_pt, -1);
-  tcc_pass_timing_begin(&ra2_pt, "ra2:ssaopt");
-
-  /* Phase 2 (memory-SSA): store->load forwarding over the reaching-def walk,
-   * surviving joins (MemoryPhi) and provably-non-aliasing intervening stores
-   * that the dom-spine load_cse cannot.  Currently OPT-IN (TCC_MEM_SSA_FWD):
-   * only full-word (4/8-byte) stores forward soundly; the high-value sub-word
-   * bitfield idiom needs a consumer-mask demand analysis before it can be
-   * forwarded safely (a raw sub-word forward truncates — see pr78477), so this
-   * is not yet on by default.  TCC_MEM_SSA / TCC_MEM_SSA_DUMP verify / dump the
-   * constructed memory-SSA. */
-  {
-    const int do_fwd = ra_mem_ssa_fwd();
-    const int do_dump = ra_mem_ssa_dump();
-    const int do_validate = ra_mem_ssa_verify_on() || do_dump;
-    if (do_fwd || do_validate) {
-      MemSSAState *msa = tcc_ir_mem_ssa_build(ir, cfg);
-      if (msa) {
-        if (do_validate && !tcc_ir_mem_ssa_verify(ir, msa))
-          fprintf(stderr, "[mem-ssa] INVARIANT VIOLATION (%d instrs)\n",
-                  ir->next_instruction_index);
-        if (do_dump)
-          tcc_ir_mem_ssa_dump(ir, msa);
-        if (do_fwd)
-          tcc_ir_mem_ssa_load_fwd(ir, msa);
-        tcc_ir_mem_ssa_free(msa);
+      if (addr)
+      {
+        *dp = 1;
+        changed = 1;
       }
     }
-  }
-
-  /* SSA optimization passes.
-   * At -O0: only run DCE to remove dead phi definitions that could
-   * confuse phi resolution.  Skip copy propagation and target generators
-   * which can break VLA/alignment code in unoptimized IR.
-   * At -O1+: run the full optimization engine. When no variables were
-   * promoted (all address-taken), run only load CSE and branch folding
-   * which operate safely on TEMP vregs without phi nodes. */
-  {
-    IRSSAOptCtx ssa_opt_ctx;
-    tcc_ir_ssa_opt_init(&ssa_opt_ctx, ir, ssa, cfg);
-    if (TCC_OPT(tcc_state, optimize) >= 1) {
-      if (had_promotable) {
-        tcc_ir_ssa_opt_run(&ssa_opt_ctx);
-      } else {
-        tcc_ir_ssa_opt_run_fallback(&ssa_opt_ctx);
-      }
-    } else {
-      /* -O0.  `ssa_opt_dce` here is *not* an optimization the level is meant to
-       * turn off: at optimize == 0 its body is `dce_temp_worklist` +
-       * `dce_unreachable` (everything else in it is gated on optimize >= 1), so
-       * what it removes is a dead compiler-generated temp and a block nothing
-       * can reach.  Unreachable code is not code, and dropping it is
-       * load-bearing at -O0 -- gcc-torture's `link_error` tests
-       * (`medce-1`, `20030330-1`, `ieee/fp-cmp-7`) fold their condition in the
-       * *frontend* and are left with a `JMP` over a call that must not reach
-       * the linker.  gcc -O0 drops it too.
-       *
-       * `ssa_opt_cprop` used to run here and has been removed, because that one
-       * is an optimization.  Its immediate dispatcher (`ssa_gen_cprop_imm`)
-       * forwarded `T <- #k [ASSIGN]` into every use, so
-       * `int k = 4 * 2; t = n * k;` reached the encoder at -O0 as a single
-       * `MUL #8` -- which the backend then turned into a shifted add, making
-       * -O0 output indistinguishable from -O2 on any function small enough to
-       * read.  Propagating a value is exactly what -O0 promises not to do; with
-       * it gone the same function keeps its `movs r1, #8` and a real `mul`.
-       *
-       * If something else ever *has* to run at -O0, it is lowering, and it
-       * belongs in the lowering path rather than in the else arm of the
-       * optimizer's gate. */
-      ssa_opt_dce(&ssa_opt_ctx);
-    }
-    if (tcc_state && TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_redundant_store) &&
-        !tcc_ir_opt_pass_disabled("ssa:rmw_byte_clear")) {
-      int c = tcc_ir_opt_rmw_byte_clear(ir);
-      if (c && TCC_OPT(tcc_state, opt_dce))
-        ssa_opt_dce(&ssa_opt_ctx);
-    }
-    tcc_ir_dump_after_pass(ir, "ssa:rmw_byte_clear");
-    /* ssa:memmove_global_fwd — rerun of the tccgen-time init-copy-from-global
-     * forwarding.  Its read-only-slot precondition only becomes true here:
-     * ssa:struct_copy_roundtrip removes the retme pair and ssa:dce ret_store
-     * kills the write-back, both inside this pipeline — after the tccgen call
-     * already ran (20040709-2 fn1* family). */
-    if (tcc_state && TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_redundant_store) &&
-        !tcc_ir_opt_pass_disabled("ssa:memmove_global_fwd")) {
-      if (tcc_ir_opt_memmove_global_load_fwd(ir) > 0 && TCC_OPT(tcc_state, opt_dce)) {
-        /* Flat pass: rebuild the SSA use chains it left stale, or the DCE
-         * worklist can't cascade the now-dead dest-LEA/ADD address temps.
-         * Phi operand uses must be re-added too — dropping them lets DCE gut
-         * every loop-carried def (33_ternary_op loop body). */
-        for (int p = 0; p < ssa_opt_ctx.vinfo_cap; p++)
-          ssa_opt_ctx.vinfo[p].use_count = 0;
-        for (int i = 0; i < ir->next_instruction_index; i++) {
-          IRQuadCompact *q = &ir->compact_instructions[i];
-          if (q->op != TCCIR_OP_NOP)
-            ssa_opt_scan_instr_uses(&ssa_opt_ctx, i, q);
-        }
-        if (ssa->block_phis) {
-          for (int b = 0; b < cfg->num_blocks; b++) {
-            for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next) {
-              for (int pi = 0; pi < phi->num_operands; pi++) {
-                IRSSAVregInfo *pvi = ssa_opt_vinfo(&ssa_opt_ctx, phi->operands[pi].vreg);
-                if (pvi)
-                  ssa_opt_add_use_phi(pvi, b, pi);
-              }
-            }
+    if (ssa && ssa->block_phis)
+      for (int b = 0; b < cfg->num_blocks; b++)
+        for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next)
+        {
+          if (phi->btype == IROP_BTYPE_FLOAT32 || phi->btype == IROP_BTYPE_FLOAT64 || phi->btype == IROP_BTYPE_STRUCT)
+            continue;
+          uint8_t *dp = ra_addr_slot(&a, phi->dest_vreg);
+          int addr = dp && *dp;
+          for (int pi = 0; pi < phi->num_operands && !addr; pi++)
+          {
+            uint8_t *op = ra_addr_slot(&a, phi->operands[pi].vreg);
+            addr = op && *op;
+          }
+          if (!addr)
+            continue;
+          if (phi->btype != IROP_BTYPE_INT64)
+          {
+            phi->btype = IROP_BTYPE_INT64;
+            changed = 1;
+          }
+          if (dp && !*dp)
+            *dp = 1, changed = 1;
+          for (int pi = 0; pi < phi->num_operands; pi++)
+          {
+            uint8_t *op = ra_addr_slot(&a, phi->operands[pi].vreg);
+            if (op && !*op)
+              *op = 1, changed = 1;
           }
         }
-        ssa_opt_dce(&ssa_opt_ctx);
+  }
+
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+    for (int pos = 0; pos < a.n[t]; pos++)
+      if (a.b[t][pos])
+        tcc_ir_vreg_type_set_64bit(ir, TCCIR_ENCODE_VREG(t, pos));
+
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    for (int k = 0; k < 3; k++)
+    {
+      if ((k == 0 && !irop_config[q->op].has_dest) || (k == 1 && !irop_config[q->op].has_src1) ||
+          (k == 2 && !irop_config[q->op].has_src2))
+        continue;
+      IROperand o = k == 0 ? tcc_ir_op_get_dest(ir, q) : k == 1 ? tcc_ir_op_get_src1(ir, q) : tcc_ir_op_get_src2(ir, q);
+      if (o.btype != IROP_BTYPE_INT32 || o.is_lval || irop_get_tag(o) != IROP_TAG_VREG)
+        continue;
+      uint8_t *p = ra_addr_slot(&a, irop_get_vreg(o));
+      /* An address is read and written whole.  Any 64-bit vreg is at least
+       * written whole: a definition through an INT32 dest (a frontend temp of
+       * `n--` on an unsigned long) stored 4 bytes into the 8-byte slot its
+       * 64-bit uses read back.  A narrow USE may be a deliberate low-word
+       * read (long -> int), so uses keep their btype. */
+      int wide64 = 0;
+      if (k == 0 && tcc_ir_vreg_is_valid(ir, irop_get_vreg(o)))
+      {
+        IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, irop_get_vreg(o));
+        wide64 = li && li->is_llong && !li->is_float;
+      }
+      if ((!p || !*p) && !wide64)
+        continue;
+      o.btype = IROP_BTYPE_INT64;
+      if (k == 0)
+        tcc_ir_op_set_dest(ir, q, o);
+      else if (k == 1)
+        tcc_ir_op_set_src1(ir, q, o);
+      else
+        tcc_ir_op_set_src2(ir, q, o);
+    }
+  }
+  for (int t = TCCIR_VREG_TYPE_VAR; t <= TCCIR_VREG_TYPE_PARAM; t++)
+    tcc_free(a.b[t]);
+}
+#endif
+
+/* x87 long double (x86_64): passes that substitute one operand for another
+ * (load_cse's stored value for a load, copy forwarding, ...) build the new
+ * operand from the vreg and its btype, dropping irop_is_ldouble -- a 16-byte
+ * value then read as a double.  Every such vreg keeps the mark at its
+ * definition, so stamp it back on every value use. */
+#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD
+static int restamp_cmp(const void *a, const void *b)
+{
+  const int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+  return x < y ? -1 : x > y;
+}
+#endif
+
+void tcc_ir_restamp_ldouble(TCCIRState *ir)
+{
+#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD
+  const int n = ir->next_instruction_index;
+  int cnt = 0, cap = 0;
+  int64_t *set = NULL; /* vreg << 2 | ldbl kind */
+  for (int pass = 0; pass < 2; pass++)
+  {
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      for (int k = 0; k < 3; k++)
+      {
+        if (!(k == 0 ? irop_config[q->op].has_dest : k == 1 ? irop_config[q->op].has_src1 : irop_config[q->op].has_src2))
+          continue;
+        IROperand op = k == 0 ? tcc_ir_op_get_dest(ir, q) : k == 1 ? tcc_ir_op_get_src1(ir, q) : tcc_ir_op_get_src2(ir, q);
+        const int32_t vr = irop_get_vreg(op);
+        if (irop_get_tag(op) != IROP_TAG_VREG || op.is_lval || vr < 0)
+          continue;
+        if (pass == 0)
+        {
+          if (!op.ldbl)
+            continue;
+          if (cnt == cap)
+            set = tcc_realloc(set, (cap = cap ? 2 * cap : 16) * sizeof *set);
+          set[cnt++] = (int64_t)vr << 2 | op.ldbl;
+          continue;
+        }
+        if (op.ldbl)
+          continue;
+        int lo = 0, hi = cnt - 1, kind = 0;
+        while (lo <= hi)
+        {
+          const int mid = (lo + hi) / 2;
+          const int64_t mv = set[mid] >> 2;
+          if (mv == vr)
+          {
+            kind = (int)(set[mid] & 3);
+            break;
+          }
+          if (mv < vr)
+            lo = mid + 1;
+          else
+            hi = mid - 1;
+        }
+        if (!kind)
+          continue;
+        op.ldbl = kind;
+        op.is_complex = 1;
+        op.btype = IROP_BTYPE_FLOAT64;
+        if (k == 0)
+          tcc_ir_set_dest(ir, i, op);
+        else if (k == 1)
+          tcc_ir_set_src1(ir, i, op);
+        else
+          tcc_ir_set_src2(ir, i, op);
       }
     }
-    tcc_ir_dump_after_pass(ir, "ssa:memmove_global_fwd");
-    /* Park a global address that is reloaded across calls in a callee-saved
-     * register for its whole live range, instead of reloading it from the
-     * literal pool at each call-separated use.  Runs last so target fusions
-     * have already consumed the load/store-indexed bases they hoist; -O2 only
-     * (GCC likewise only parks globals at -O2).
-     * docs/plans/gap_a_ssa_var_index_addr_prop.md (gap ②). */
-    tcc_ir_ssa_opt_free(&ssa_opt_ctx);
+    if (pass == 0)
+    {
+      if (!cnt)
+        break;
+      tcc_qsort(set, cnt, sizeof *set, restamp_cmp);
+    }
   }
-  /* And once the passes have had it: which phis survived them. */
-  tcc_ir_dump_ssa_after_pass(ir, ssa, "ssa_phi_opt");
-  dbg_scan_imm_dest(ir, "ssa_opt_block"); dbg_scan_overlap(ir, "ssa_opt_block");
+  tcc_free(set);
+#else
+  (void)ir;
+#endif
+}
+
+/* Blocks and dominators again, after a rewrite that moved instructions or
+ * edges.  The phis are explicit copies by now: no block has any. */
+static void ra_rebuild_cfg(TCCIRState *ir, IRCFG **cfg, IRSSAState *ssa)
+{
+  tcc_ir_cfg_free(*cfg);
+  *cfg = tcc_ir_cfg_build(ir);
+  tcc_ir_cfg_compute_dominators(*cfg);
+  ssa->cfg = *cfg;
+  ssa->block_phis = tcc_realloc(ssa->block_phis, (*cfg)->num_blocks * sizeof(IRPhiNode *));
+  memset(ssa->block_phis, 0, (*cfg)->num_blocks * sizeof(IRPhiNode *));
+}
+
+void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill_base)
+{
+  IRCFG *cfg = NULL;
+  IRSSAState *ssa = NULL;
+  if (!ir || !target) return;
+  if (!tcc_ir_ssa_prepare(ir, &cfg, &ssa))
+    return;
+  tcc_ir_ssa_regalloc_ssa(ir, cfg, ssa, target, spill_base);
+}
+
+void tcc_ir_ssa_regalloc_ssa(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
+                             const RegAllocTarget *target, int spill_base)
+{
+  if (!ir || !cfg || !ssa || !target) return;
+  int ra_ch;
+  TCCPassTimer ra2_pt;
+  RAPhiStats phi_stats = {0};
+
+  tcc_ir_restamp_ldouble(ir);
 
   /* Set types from operand btypes (same as tcc_ir_live_analysis).
    * Skip lvalue operands: when is_lval=1 the vreg holds a pointer (32-bit)
@@ -2406,31 +2451,59 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       int btype = irop_get_btype(dest);
       if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
         tcc_ir_vreg_type_set_fp(ir, irop_get_vreg(dest), 1, btype == IROP_BTYPE_FLOAT64);
-      else if (btype == IROP_BTYPE_INT64)
+      else if (btype == IROP_BTYPE_INT64 || (PTR_SIZE == 8 && btype == IROP_BTYPE_FUNC)) /* LP64: a function value is its address */
         tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(dest));
-      if (dest.is_complex)
+      if (dest.is_complex || irop_is_ldouble(dest))
         tcc_ir_vreg_type_set_complex(ir, irop_get_vreg(dest));
+#if LDOUBLE_SIZE == 16
+      if (irop_is_ldouble(dest) && irop_is_true_complex(dest))
+        tcc_ir_vreg_type_set_cx_ldouble(ir, irop_get_vreg(dest));
+#endif
     }
+#if PTR_SIZE == 8
+    /* LP64: the register an lvalue goes through holds a 64-bit address. */
+    else if (irop_config[q->op].has_dest && dest.is_lval && irop_get_tag(dest) == IROP_TAG_VREG &&
+             tcc_ir_vreg_is_valid(ir, irop_get_vreg(dest)))
+      tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(dest));
+#endif
     IROperand src1 = tcc_ir_op_get_src1(ir, q);
     if (irop_config[q->op].has_src1 && tcc_ir_vreg_is_valid(ir, irop_get_vreg(src1)) && !src1.is_lval) {
       int btype = irop_get_btype(src1);
       if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
         tcc_ir_vreg_type_set_fp(ir, irop_get_vreg(src1), 1, btype == IROP_BTYPE_FLOAT64);
-      else if (btype == IROP_BTYPE_INT64)
+      else if (btype == IROP_BTYPE_INT64 || (PTR_SIZE == 8 && btype == IROP_BTYPE_FUNC)) /* LP64: a function value is its address */
         tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src1));
-      if (src1.is_complex)
+      if (src1.is_complex || irop_is_ldouble(src1))
         tcc_ir_vreg_type_set_complex(ir, irop_get_vreg(src1));
+#if LDOUBLE_SIZE == 16
+      if (irop_is_ldouble(src1) && irop_is_true_complex(src1))
+        tcc_ir_vreg_type_set_cx_ldouble(ir, irop_get_vreg(src1));
+#endif
     }
+#if PTR_SIZE == 8
+    else if (irop_config[q->op].has_src1 && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG &&
+             tcc_ir_vreg_is_valid(ir, irop_get_vreg(src1)))
+      tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src1));
+#endif
     IROperand src2 = tcc_ir_op_get_src2(ir, q);
     if (irop_config[q->op].has_src2 && tcc_ir_vreg_is_valid(ir, irop_get_vreg(src2)) && !src2.is_lval) {
       int btype = irop_get_btype(src2);
       if (btype == IROP_BTYPE_FLOAT32 || btype == IROP_BTYPE_FLOAT64)
         tcc_ir_vreg_type_set_fp(ir, irop_get_vreg(src2), 1, btype == IROP_BTYPE_FLOAT64);
-      else if (btype == IROP_BTYPE_INT64)
+      else if (btype == IROP_BTYPE_INT64 || (PTR_SIZE == 8 && btype == IROP_BTYPE_FUNC)) /* LP64: a function value is its address */
         tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src2));
-      if (src2.is_complex)
+      if (src2.is_complex || irop_is_ldouble(src2))
         tcc_ir_vreg_type_set_complex(ir, irop_get_vreg(src2));
+#if LDOUBLE_SIZE == 16
+      if (irop_is_ldouble(src2) && irop_is_true_complex(src2))
+        tcc_ir_vreg_type_set_cx_ldouble(ir, irop_get_vreg(src2));
+#endif
     }
+#if PTR_SIZE == 8
+    else if (irop_config[q->op].has_src2 && src2.is_lval && irop_get_tag(src2) == IROP_TAG_VREG &&
+             tcc_ir_vreg_is_valid(ir, irop_get_vreg(src2)))
+      tcc_ir_vreg_type_set_64bit(ir, irop_get_vreg(src2));
+#endif
   }
 
   /* Propagate types from phi nodes to their dest AND operand vregs.
@@ -2474,6 +2547,10 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     }
   }
 
+#if PTR_SIZE == 8
+  ra_lp64_widen_addresses(ir, ssa, cfg);
+#endif
+
   /* Resolve phis BEFORE register allocation: insert ASSIGN copies at
    * predecessor block ends so phi-DSTs and phi-SRCs become regular SSA
    * temps with non-overlapping intervals. Without this, the linear scan
@@ -2494,9 +2571,9 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   }
 
   ra_phi_resolve_pre_ra_mode = 1;
-  tcc_pass_timing_end(&ra2_pt, -1);
   tcc_pass_timing_begin(&ra2_pt, "ra2:phis_folds");
   ra_resolve_phis(ir, cfg, ssa, &phi_stats);
+  tcc_ir_check_ssa(NULL);
   ra_phi_resolve_pre_ra_mode = 0;
   /* Both arrays were rebuilt with the old ones still in place, so on a large
    * function they landed in slow memory, and fast memory has just come free. */
@@ -2551,12 +2628,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * phi resolution so the stores' values are plain vregs; needs the CFG rebuilt
    * as it inserts the extra PARAMs (opt/flat/memory/struct_arg_split.c). */
   if (TCC_OPT(tcc_state, optimize) >= 1 && tcc_ir_opt_struct_arg_split(ir) > 0) {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
   }
   tcc_ir_dump_after_pass(ir, "ra:struct_arg_split");
 
@@ -2568,6 +2640,10 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * -O2 only (GCC likewise only parks globals at -O2); the loop variant is
    * LICM and runs with it from -O1.
    * docs/plans/gap_a_ssa_var_index_addr_prop.md (gap ②). */
+  /* Before the hoists: a compare constant one step from an encodable one is
+   * moved there instead of being parked in a register (cmp_imm_swap.c). */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:cmp_imm_adjust"))
+    tcc_ir_opt_cmp_imm_adjust(ir);
   if (tcc_state && (TCC_OPT(tcc_state, optimize) >= 2 || TCC_OPT(tcc_state, opt_licm))) {
     const int park = TCC_OPT(tcc_state, optimize) >= 2;
     int addr_changes = 0;
@@ -2594,15 +2670,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     if (park && tcc_state->optimize_size && !tcc_ir_opt_pass_disabled("ssa:os_const_share"))
       addr_changes += tcc_ir_ssa_opt_os_const_share(ir);
     if (addr_changes > 0) {
-      tcc_ir_cfg_free(cfg);
-      cfg = tcc_ir_cfg_build(ir);
-      tcc_ir_cfg_compute_dominators(cfg);
-      ssa->cfg = cfg;
-      /* block_phis is sized to the old block count and consumed by
-       * ra_build_intervals; the fresh CFG may have a different count. It is
-       * all-NULL post-resolution, so resize and zero it to the new count. */
-      ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-      memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+      ra_rebuild_cfg(ir, &cfg, ssa);
     }
   }
   tcc_ir_dump_after_pass(ir, "ssa:global_addr_hoist");
@@ -2646,12 +2714,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     if (branch_changes || (!tcc_ir_opt_pass_disabled("ra:jumpif_to_next") && tcc_ir_drop_jumpif_to_next(ir) > 0))
     {
       /* A branch went: the blocks the allocator works on change with it. */
-      tcc_ir_cfg_free(cfg);
-      cfg = tcc_ir_cfg_build(ir);
-      tcc_ir_cfg_compute_dominators(cfg);
-      ssa->cfg = cfg;
-      ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-      memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+      ra_rebuild_cfg(ir, &cfg, ssa);
     }
     tcc_ir_opt_setif_branch_fuse(ir);
   }
@@ -2661,37 +2724,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   RA_FLAT_PASS(ra_ch, "ra:licm", TCC_OPT(tcc_state, opt_licm) && !tcc_ir_opt_pass_disabled("ssa:licm"),
                ssa_opt_licm_late(ir));
   if (ra_ch > 0) {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
-  }
-
-  /* SSA folding exposes small constant-trip memory loops after the early unroller. */
-  RA_FLAT_PASS(ra_ch, "ra:loop_unroll", TCC_OPT(tcc_state, opt_loop_unroll),
-               ssa_opt_loop_unroll_late(ir));
-  if (ra_ch > 0) {
-    if (TCC_OPT(tcc_state, opt_const_prop))
-      tcc_ir_opt_const_prop_tmp(ir);
-    /* Forwarding the unrolled offset-table reads leaves `T <- #k` feeding an
-     * index: propagate those too. */
-    if (TCC_OPT(tcc_state, opt_store_load_fwd) && tcc_ir_opt_sl_forward(ir) > 0 &&
-        TCC_OPT(tcc_state, opt_const_prop))
-      tcc_ir_opt_const_prop_tmp(ir);
-    if (TCC_OPT(tcc_state, opt_dead_store)) {
-      tcc_ir_opt_dse(ir);
-      tcc_ir_opt_dead_local_slot_elim(ir);
-    }
-    tcc_ir_opt_compact_nops(ir);
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
-    tcc_ir_dump_after_pass(ir, "ra:unroll_cleanup");
+    ra_rebuild_cfg(ir, &cfg, ssa);
   }
 
   /* Product + zero-extended words -> UMAAL.  Last of the IR rewrites: every
@@ -2701,6 +2734,15 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
     ra_fuse_umaal(ir);
   tcc_ir_dump_after_pass(ir, "ra:umaal");
 
+  /* Float product + add/sub -> VFMA/VFMS/VFNMS, where the source lets them
+   * contract (opt/ra/fma_fusion.c).  Unseen by every pass before, as UMAAL. */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:fma") && ra_fuse_fma(ir))
+    tcc_ir_dump_after_pass(ir, "ra:fma");
+  /* Sign-extended halfwords into MUL / MLA -> SMUL<x><y> / SMLA<x><y> (DSP
+   * extension), the extensions dropped.  After ra:umaal for the same reason. */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:smulxy") && ra_fuse_smulxy(ir))
+    tcc_ir_dump_after_pass(ir, "ra:smulxy");
+
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:bump_sink") && ra_bump_sink(ir))
     tcc_ir_dump_after_pass(ir, "ra:bump_sink");
 
@@ -2709,18 +2751,20 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:load_sink") && ra_load_sink(ir))
     tcc_ir_dump_after_pass(ir, "ra:load_sink");
 
+  /* A 64-bit mask test with a zero word reads the other word only; a temp
+   * copied into a variable is computed straight into it (opt/ra/load_sink.c). */
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:and64_test_half") && ra_and64_test_half(ir))
+    tcc_ir_dump_after_pass(ir, "ra:and64_test_half");
+  if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:tmp_into_var") && ra_tmp_into_var(ir))
+    tcc_ir_dump_after_pass(ir, "ra:tmp_into_var");
+
   /* A pure value computed in a loop but read only in a single-predecessor exit
    * block sinks there (opt/ra/exit_sink.c): one instruction per iteration and a
    * register held around the loop for a value needed once.  Changes block
    * boundaries, so the CFG is rebuilt like after ra:branch_thread below. */
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:exit_sink") && ra_exit_sink(ir))
   {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:exit_sink");
   }
 
@@ -2730,12 +2774,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   if (TCC_OPT(tcc_state, optimize) >= 1 && TCC_OPT(tcc_state, opt_jump_threading) && !tcc_ir_opt_pass_disabled("ra:branch_thread") &&
       ra_thread_known_branches(ir))
   {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:branch_thread");
   }
 
@@ -2744,12 +2783,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
    * the shared return. */
   if (TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:return_sink") && ra_return_sink(ir))
   {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:return_sink");
   }
 
@@ -2768,12 +2802,7 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       if (dfe_inserted)
       {
         /* as after the address hoists above */
-        tcc_ir_cfg_free(cfg);
-        cfg = tcc_ir_cfg_build(ir);
-        tcc_ir_cfg_compute_dominators(cfg);
-        ssa->cfg = cfg;
-        ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-        memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+        ra_rebuild_cfg(ir, &cfg, ssa);
       }
       tcc_ir_dump_after_pass(ir, "frame_dfe");
       if (!tcc_ir_opt_pass_disabled("dead_def"))
@@ -2785,22 +2814,20 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
   if (cleanup_changes && TCC_OPT(tcc_state, opt_jump_threading) &&
       !tcc_ir_opt_pass_disabled("ra:branch_thread") && !tcc_ir_opt_pass_disabled("ra:branch_thread_post_frame") &&
       ra_thread_known_branches(ir)) {
-    tcc_ir_cfg_free(cfg);
-    cfg = tcc_ir_cfg_build(ir);
-    tcc_ir_cfg_compute_dominators(cfg);
-    ssa->cfg = cfg;
-    ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-    memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+    ra_rebuild_cfg(ir, &cfg, ssa);
     tcc_ir_dump_after_pass(ir, "ra:branch_thread_post_frame");
     if (!tcc_ir_opt_pass_disabled("dead_def"))
       tcc_ir_dead_def(ir);
   }
+  tcc_ir_check_pass(ir, "dead_def_post_frame");
+  tcc_ir_check_alloc(); /* from here on registers, not names, say what a read sees */
 
   int *call_prefix = NULL;
   SSAInterval *intervals = NULL;
   int interval_count = 0;
   int max_vreg_pos = 0;
   uint64_t dirty_int = 0, dirty_fp = 0;
+  int parked_split = 0;
   for (int round = 0;; round++) {
     /* Build call prefix for call-crossing detection */
     call_prefix = ra_build_call_prefix(ir);
@@ -2828,6 +2855,10 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       ra_build_load_param_hints(intervals, interval_count, ir, max_vreg_pos);
     if (!ra_o0_direct(ir))
       ra_build_bfi_hints(intervals, interval_count, ir, max_vreg_pos);
+#ifdef TCC_TARGET_X86_64
+    if (!ra_o0_direct(ir) && !tcc_ir_opt_pass_disabled("ra:two_address"))
+      ra_build_two_address_hints(intervals, interval_count, ir, max_vreg_pos);
+#endif
     if (!ra_o0_direct(ir))
       ra_build_outgoing_param_hints(intervals, interval_count, ir, max_vreg_pos);
 
@@ -2906,6 +2937,40 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
       }
     }
 
+    /* A hoisted address or constant the scan spilled first gets one try at a
+     * register: a value live through its loop but not read there gives up its
+     * own (the live-through group of ra_split_spilled). */
+    if (!parked_split && ir->hoisted_addr_n && TCC_OPT(tcc_state, optimize) >= 2 &&
+        !tcc_ir_opt_pass_disabled("ra:parked_split")) {
+      int spilled = 0;
+      for (int i = 0; i < interval_count && !spilled; i++)
+        spilled = intervals[i].r0 < 0 && intervals[i].stack_location != 0 && ra_is_hoisted(ir, intervals[i].vreg);
+      if (spilled) {
+        parked_split = 1;
+        if (ra_split_spilled(ir, cfg, intervals, interval_count, max_vreg_pos, call_prefix, RA_SPLIT_PARKED) > 0) {
+          tcc_free(intervals);
+          intervals = NULL;
+          tcc_free(call_prefix);
+          call_prefix = NULL;
+          ra_rebuild_cfg(ir, &cfg, ssa);
+          round--; /* not a splitting round either */
+          continue;
+        }
+      }
+    }
+
+    /* A hoisted address the scan spilled is worse than none: undo it and
+     * allocate again (ra_unhoist_one). */
+    if (TCC_OPT(tcc_state, optimize) >= 1 &&
+        ra_unhoist_spilled_intervals(ir, intervals, interval_count) > 0) {
+      tcc_free(intervals);
+      intervals = NULL;
+      tcc_free(call_prefix);
+      call_prefix = NULL;
+      round--; /* not a splitting round; each temp is undone at most once */
+      continue;
+    }
+
     /* Spill-driven splitting: rewrite the spilled values' uses, then allocate
      * again from scratch (see ra_split_spilled).  The rescan after the first
      * split evicts new loop carriers (the temps it made take registers), which
@@ -2913,17 +2978,13 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
      * only -- def/reload groups again just reshuffle pressure (Wyhash.update
      * +4% with them). */
     if (round < 2 && TCC_OPT(tcc_state, optimize) >= 1 && !tcc_ir_opt_pass_disabled("ra:spill_split") &&
-        ra_split_spilled(ir, cfg, intervals, interval_count, max_vreg_pos, call_prefix, round > 0) > 0) {
+        ra_split_spilled(ir, cfg, intervals, interval_count, max_vreg_pos, call_prefix,
+                         round > 0 ? RA_SPLIT_LOOPS : RA_SPLIT_ALL) > 0) {
       tcc_free(intervals);
       intervals = NULL;
       tcc_free(call_prefix);
       call_prefix = NULL;
-      tcc_ir_cfg_free(cfg);
-      cfg = tcc_ir_cfg_build(ir);
-      tcc_ir_cfg_compute_dominators(cfg);
-      ssa->cfg = cfg;
-      ssa->block_phis = tcc_realloc(ssa->block_phis, cfg->num_blocks * sizeof(IRPhiNode *));
-      memset(ssa->block_phis, 0, cfg->num_blocks * sizeof(IRPhiNode *));
+      ra_rebuild_cfg(ir, &cfg, ssa);
       continue;
     }
     break;
@@ -2974,6 +3035,9 @@ void tcc_ir_ssa_regalloc(TCCIRState *ir, const RegAllocTarget *target, int spill
 
   ra_repair_incomplete_calls(ir);
 
+  ra_unhoist_spilled_addrs(ir);
+  if (TCC_OPT(tcc_state, optimize) >= 1)
+    ra_remat_spilled_temps(ir);
   ra_mark_rematerializable(ir);
 
   tcc_pass_timing_end(&ra2_pt, -1);

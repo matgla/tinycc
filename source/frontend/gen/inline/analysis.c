@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -38,7 +39,7 @@ static int struct_has_pointer_member(const CType *type)
   for (f = sym_first(type->ref); f; f = f->next)
   {
     int bt = f->type.t & VT_BTYPE;
-    if (bt == VT_PTR)
+    if (bt == VT_PTR || (MAYBE_ERRUNION(&f->type) && type_is_slice(&f->type)))
       return 1;
     if (bt == VT_STRUCT && struct_has_pointer_member(&f->type))
       return 1;
@@ -65,6 +66,13 @@ static int auto_inline_type_ok(int type_t)
   case VT_BOOL:
   case VT_STRUCT:
     return 1;
+#ifdef TCC_TARGET_X86_64
+  case VT_DOUBLE:
+    /* one xmm register here, as a float is; the called-once expansion
+     * already binds doubles (MiBench rsynth's K&R `resonator(r, input)
+     * double input;` stayed a call in its synthesis loop: 1.8x gcc) */
+    return 1;
+#endif
   default:
     return 0;
   }
@@ -215,10 +223,19 @@ int inline_body_has_return_stmt(TokenString *func_str)
   return 0;
 }
 
-/* Return 1 if the function body uses __builtin_apply_args().
- * That builtin captures the *calling* function's argument register block.
- * Inlining such a function changes whose frame is captured, producing wrong
- * results (pr47237). */
+/* Return 1 if the function body uses a builtin whose meaning belongs to the
+ * function that contains it, so the body must never be expanded into another
+ * function:
+ *   __builtin_apply_args  captures the *calling* function's argument register
+ *                         block; inlining changes whose frame is captured,
+ *                         producing wrong results (pr47237).
+ *   __builtin_apply       the argument block it forwards belongs to the
+ *                         enclosing frame's call.
+ *   __builtin_return      returns from the function that contains it; expanded
+ *                         into a caller, it returns from the caller instead
+ *                         (docs/bugs/builtin-return-in-inlined-body-returns-from-caller.md).
+ *   __builtin_longjmp / __builtin_setjmp  jump to a label in the enclosing
+ *                         frame, which a token replay cannot reproduce. */
 int inline_body_has_apply_args(TokenString *func_str)
 {
   const int *tp;
@@ -233,7 +250,8 @@ int inline_body_has_apply_args(TokenString *func_str)
     CValue tcv;
 
     tok_get(&tv, &tp, &tcv);
-    if (tv == TOK_builtin_apply_args || tv == TOK_builtin_longjmp || tv == TOK_builtin_setjmp)
+    if (tv == TOK_builtin_apply_args || tv == TOK_builtin_longjmp || tv == TOK_builtin_setjmp ||
+        tv == TOK_builtin_return || tv == TOK_builtin_apply)
       return 1;
     if (tv == TOK_EOF || tv == 0)
       break;
@@ -255,16 +273,31 @@ int inline_body_has_apply_args(TokenString *func_str)
  * Function calls are handled indirectly by rejecting any unknown identifier
  * sequence that looks like a call; if a body calls a function, we also drop
  * its side effects, so we conservatively reject token pair <ident> '('. */
+ /* The checks apply at the body's top level and inside expression braces:
+ * a statement expression `({ ... })` or a compound literal `{ ... }` inside
+ * the return expression (or a declaration initializer) is parsed by
+ * try_inline_const_eval under nocode_wanted, so a side effect inside its
+ * braces would be silently dropped while the return value folds to a
+ * constant.  Statement blocks (an `if` arm, say) are not expression braces:
+ * the parser skips a compile-time-false arm token-wise or bails out on a
+ * taken one, so their contents must stay unchecked.  Declaration initializers
+ * and for-headers keep their exemptions, at any depth. */
 int inline_body_has_side_effects(TokenString *func_str)
 {
   const int *tp;
   int depth = 0;
-  int brace_depth = 0; /* nesting of { } only — side-effect checks apply only at the body's top level */
+  int brace_depth = 0; /* nesting of { } only */
   int at_stmt_start = 1;
   int in_decl = 0; /* set when current stmt starts with a type-like token */
   int in_for_header = 0; /* inside for(...) header — skip mutation checks (local vars) */
   int for_paren_depth = 0; /* depth at which the for-header '(' was seen */
   int prev_tv = 0;
+  int expr_brace_depth = 0; /* open braces that began inside an expression */
+  unsigned char brace_is_expr[64];
+  int brace_stack_top = 0;
+  int paren_opener_prev[64]; /* token before each open '(' */
+  int paren_stack_top = 0;
+  int last_closed_opener_prev = 0; /* token before the '(' a ')' just closed */
   int dbg = TCC_LOG_INLINE_STRUCT;
 
   if (!func_str)
@@ -285,13 +318,31 @@ int inline_body_has_side_effects(TokenString *func_str)
 
     if (tv == '{')
     {
+      int is_expr;
       depth++;
       brace_depth++;
+      /* Expression brace: opened while a bracket is still open
+       * (`({ ... })`, an initializer inside parens), after `=` or `,`
+       * (an initializer), or after the `)` of a cast-like paren
+       * (`(struct S){ ... }` — the paren was not opened after a control
+       * keyword or a callee identifier).  Anything else is a statement
+       * block. */
+      is_expr = depth - brace_depth > 0 || prev_tv == '=' || prev_tv == ',';
+      if (!is_expr && prev_tv == ')')
+        is_expr = last_closed_opener_prev < TOK_UIDENT && last_closed_opener_prev != TOK_IF && last_closed_opener_prev != TOK_WHILE &&
+                  last_closed_opener_prev != TOK_FOR && last_closed_opener_prev != TOK_SWITCH && last_closed_opener_prev != TOK_DO &&
+                  last_closed_opener_prev != TOK_ELSE && last_closed_opener_prev != TOK_CASE;
+      if (brace_stack_top < (int)sizeof(brace_is_expr))
+        brace_is_expr[brace_stack_top++] = is_expr;
+      if (is_expr)
+        expr_brace_depth++;
     }
     else if (tv == '(' || tv == '[')
     {
       depth++;
-      if (prev_tv == TOK_FOR && tv == '(' && brace_depth == 1)
+      if (tv == '(' && paren_stack_top < (int)sizeof(paren_opener_prev) / (int)sizeof(paren_opener_prev[0]))
+        paren_opener_prev[paren_stack_top++] = prev_tv;
+      if (prev_tv == TOK_FOR && tv == '(')
       {
         in_for_header = 1;
         for_paren_depth = depth;
@@ -303,13 +354,15 @@ int inline_body_has_side_effects(TokenString *func_str)
         depth--;
       if (brace_depth > 0)
         brace_depth--;
+      if (brace_stack_top > 0 && brace_is_expr[--brace_stack_top])
+        expr_brace_depth--;
       /* Closing brace of a nested statement-block (if/while/for/etc.) at
-       * the function-body level means the NEXT token starts a fresh
-       * top-level statement.  Without this the declaration-init heuristic
+       * any level with no bracket still open means the NEXT token starts a
+       * fresh statement.  Without this the declaration-init heuristic
        * misclassifies `} unsigned int x = ...;` — it falls through to the
        * default `at_stmt_start=0` branch below, so the `=` fires the plain-
        * assignment check and rejects the whole body as having side effects. */
-      if (brace_depth == 1 && depth == 1)
+      if (depth == brace_depth)
       {
         at_stmt_start = 1;
         in_decl = 0;
@@ -319,18 +372,20 @@ int inline_body_has_side_effects(TokenString *func_str)
     }
     else if (tv == ')' || tv == ']')
     {
+      if (tv == ')' && paren_stack_top > 0)
+        last_closed_opener_prev = paren_opener_prev[--paren_stack_top];
       if (in_for_header && tv == ')' && depth == for_paren_depth)
         in_for_header = 0;
       if (depth > 0)
         depth--;
     }
 
-    /* Side-effect checks apply only at the function body's top level
-     * (brace_depth == 1). Nested subblocks — e.g. the bodies of `if`
-     * statements — are left to the parser in try_inline_const_eval: it
-     * either skips them (when the `if` condition is compile-time false)
-     * or bails out, so side effects there cannot silently execute. */
-    if (brace_depth == 1 && !in_for_header)
+    /* Mutation checks at the top level and inside expression braces: a
+     * statement expression or compound literal inside the return expression
+     * is parsed under nocode_wanted, so an increment, compound assignment
+     * or assignment inside its braces would be dropped while the value
+     * folds. */
+    if ((brace_depth == 1 || expr_brace_depth > 0) && !in_for_header)
     {
       if (tv == TOK_INC || tv == TOK_DEC)
       {
@@ -342,6 +397,22 @@ int inline_body_has_side_effects(TokenString *func_str)
       {
         if (dbg)
           LOG_INLINE_STRUCT("[side_eff] fire TOK_ASSIGN tv=%d", tv);
+        return 1;
+      }
+    }
+
+    /* Control and asm statements inside expression braces (a statement
+     * expression inside the return expression, for instance) are parsed
+     * under nocode_wanted too: a jump, loop, switch, inner return or asm
+     * write there would be dropped while the value folds.  Outside
+     * expression braces the parser bails out on these instead. */
+    if (expr_brace_depth > 0)
+    {
+      if (tv == TOK_FOR || tv == TOK_WHILE || tv == TOK_DO || tv == TOK_SWITCH || tv == TOK_GOTO || tv == TOK_RETURN ||
+          tv == TOK_ASM1 || tv == TOK_ASM2 || tv == TOK_ASM3)
+      {
+        if (dbg)
+          LOG_INLINE_STRUCT("[side_eff] fire nested control/asm tv=%d", tv);
         return 1;
       }
     }
@@ -364,7 +435,7 @@ int inline_body_has_side_effects(TokenString *func_str)
      * never evaluates its argument) are whitelisted: their "call" shape
      * has no runtime effect and their inner argument side effects, if any,
      * are flagged separately by the mutation checks above. */
-    if (brace_depth == 1 && tv == '(' && prev_tv >= TOK_UIDENT)
+    if ((brace_depth == 1 || expr_brace_depth > 0) && tv == '(' && prev_tv >= TOK_UIDENT)
     {
       switch (prev_tv)
       {
@@ -380,13 +451,14 @@ int inline_body_has_side_effects(TokenString *func_str)
       }
     }
 
-    /* Plain '=' handling at body top level:
-     *   - inside a declaration statement at depth 1 (declarator init): OK
+    /* Plain '=' handling at the top level and inside expression braces:
+     *   - inside a declaration statement at statement level (declarator
+     *     init, depth == brace_depth): OK
      *   - anywhere else: unsafe (nested assignment inside an init expr, or
-     *     a plain assignment statement) */
-    if (brace_depth == 1 && !in_for_header && tv == '=')
+     *     a plain assignment statement, e.g. inside a statement expression) */
+    if ((brace_depth == 1 || expr_brace_depth > 0) && !in_for_header && tv == '=')
     {
-      if (!(in_decl && depth == 1))
+      if (!(in_decl && depth == brace_depth))
       {
         if (dbg)
           LOG_INLINE_STRUCT("[side_eff] fire = in_decl=%d depth=%d prev_tv=%d(%s)", in_decl, depth, prev_tv,
@@ -398,7 +470,7 @@ int inline_body_has_side_effects(TokenString *func_str)
     if (dbg && brace_depth >= 1)
       LOG_INLINE_STRUCT("[side_eff] tok tv=%d(%s) bd=%d d=%d at_stmt=%d in_decl=%d", tv,
                         tv >= TOK_IDENT ? get_tok_str(tv, NULL) : "<op>", brace_depth, depth, at_stmt_start, in_decl);
-    if (at_stmt_start && depth == 1)
+    if (at_stmt_start && depth == brace_depth)
     {
       /* Heuristic: a statement starting with a type keyword is a declaration. */
       switch (tv)
@@ -414,6 +486,12 @@ int inline_body_has_side_effects(TokenString *func_str)
       case TOK_UNSIGNED:
       case TOK_FLOAT:
       case TOK_DOUBLE:
+      case TOK_FLOAT32:
+      case TOK_FLOAT64:
+      case TOK_FLOAT32X:
+      case TOK_FLOAT16:
+      case TOK_FP16:
+      case TOK_BF16:
       case TOK_BOOL:
       case TOK_CONST1:
       case TOK_CONST2:
@@ -435,7 +513,7 @@ int inline_body_has_side_effects(TokenString *func_str)
       }
       at_stmt_start = 0;
     }
-    if (tv == ';' && depth == 1)
+    if (tv == ';' && !in_for_header)
     {
       at_stmt_start = 1;
       in_decl = 0;
@@ -568,6 +646,7 @@ typedef struct InlineNameState
   int tok;
   int depth;  /* brace depth of the declaration while open */
   int for_bd; /* declared in a for header at this brace depth: ends with that statement; else -1 */
+  int for_pd; /* ... and at this paren depth (the for's own, 1 inside a statement expression) */
   uint8_t state;
 } InlineNameState;
 
@@ -607,6 +686,17 @@ static int inline_tok_is_declarator_qual(int t)
 {
   return (t >= TOK_CONST1 && t <= TOK_VOLATILE3) || (t >= TOK_RESTRICT1 && t <= TOK_RODATA_REL) || t == TOK__Atomic ||
          t == TOK_ATTRIBUTE1 || t == TOK_ATTRIBUTE2;
+}
+
+/* A parked name is a function.  A name a yasc module brought in has no
+ * identifier of its own: only sym_find knows it. */
+static int inline_name_is_typedef(int t)
+{
+  TokenSym *ts = table_ident[t - TOK_IDENT];
+  Sym *s = ts ? ts->sym_identifier : NULL;
+  if (ts && !s)
+    s = sym_find(t);
+  return s && !SYM_IS_PARKED(s) && (s->type.t & VT_TYPEDEF);
 }
 
 /* Walks a callee body as its replay will parse it and settles, for each name
@@ -651,7 +741,7 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
       InlineNameState *ns = inline_name_find(names, nnames, p->v & ~SYM_FIELD);
       vector_push_back(&decl_names, p->v & ~SYM_FIELD); /* a parameter is no typedef name */
       if (ns)
-        ns->state = INL_NAME_OPEN, ns->depth = 0, ns->for_bd = -1;
+        ns->state = INL_NAME_OPEN, ns->depth = 0, ns->for_bd = -1, ns->for_pd = -1;
     }
   for (size_t i = 0; i < toks.size; i++)
   {
@@ -715,10 +805,9 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
     if (tv == ';')
     {
       /* a for statement without braces ends at its first ';' at its own level (or later: then this errs FREE) */
-      if (pd == 0)
-        for (int k = 0; k < nnames; k++)
-          if (names[k].state == INL_NAME_OPEN && names[k].for_bd == bd)
-            names[k].state = INL_NAME_CLOSED;
+      for (int k = 0; k < nnames; k++)
+        if (names[k].state == INL_NAME_OPEN && names[k].for_bd == bd && names[k].for_pd == pd)
+          names[k].state = INL_NAME_CLOSED;
       if (mode == M_NONE ? pd == 0 : at_decl_level)
         mode = M_NONE, stmt_start = 1;
       continue;
@@ -779,9 +868,7 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
       int is_type = inline_tok_in(decl_typedefs.data, decl_typedefs.size, 2, tv);
       if (!is_type && !inline_tok_in(decl_names.data, decl_names.size, 1, tv))
       {
-        TokenSym *ts = table_ident[tv - TOK_IDENT];
-        Sym *s = ts ? ts->sym_identifier : NULL;
-        is_type = s && !SYM_IS_PARKED(s) && (s->type.t & VT_TYPEDEF);
+        is_type = inline_name_is_typedef(tv);
       }
       if (is_type)
       {
@@ -794,9 +881,7 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
       int is_type = inline_tok_in(decl_typedefs.data, decl_typedefs.size, 2, tv);
       if (!is_type && !inline_tok_in(decl_names.data, decl_names.size, 1, tv))
       {
-        TokenSym *ts = table_ident[tv - TOK_IDENT];
-        Sym *s = ts ? ts->sym_identifier : NULL;
-        is_type = s && !SYM_IS_PARKED(s) && (s->type.t & VT_TYPEDEF);
+        is_type = inline_name_is_typedef(tv);
       }
       if (is_type)
       {
@@ -818,7 +903,8 @@ static int inline_body_scan_names(TokenString *func_str, Sym *callee, const int 
         vector_push_back(&decl_typedefs, bd);
       }
       if (ns && ns->state != INL_NAME_FREE)
-        ns->state = INL_NAME_OPEN, ns->depth = in_for ? bd + 1 : bd, ns->for_bd = in_for ? bd : -1;
+        ns->state = INL_NAME_OPEN, ns->depth = in_for ? bd + 1 : bd, ns->for_bd = in_for ? bd : -1,
+        ns->for_pd = in_for ? decl_pd - 1 : -1;
       mode = M_AFTER;
       continue;
     }
@@ -1024,8 +1110,15 @@ int inline_body_has_large_local_array(TokenString *func_str, int limit)
       case TOK_SHORT:
         elem = 2;
         break;
+      case TOK_FLOAT16:
+        elem = 2;
+        break;
+      case TOK_BF16:
+        elem = 2;
+        break;
       case TOK_INT:
       case TOK_FLOAT:
+      case TOK_FLOAT32:
       case TOK_UNSIGNED:
       case TOK_SIGNED1:
       case TOK_SIGNED2:
@@ -1037,6 +1130,8 @@ int inline_body_has_large_local_array(TokenString *func_str, int limit)
         elem = 4; /* long long counts 4 too: an underestimate */
         break;
       case TOK_DOUBLE:
+      case TOK_FLOAT64:
+      case TOK_FLOAT32X:
         elem = 8;
         break;
       default:
@@ -1309,6 +1404,39 @@ int nested_callee_captures_reachable(TCCState *s, Sym *call_func_sym, NestedFunc
  * writes or takes their address).  When true, token-replay inlining is safe:
  * the inlined body will reference the parent's locals directly, and since it
  * only reads them the "VAR-to-VAR IR pattern" concern does not apply. */
+/* The next token of a body, line-number markers skipped: they sit between the
+ * tokens of a statement split over lines (`x\n= 7;`).  0 at the end. */
+static int inline_write_scan_next(const int **pp)
+{
+  int tv;
+  CValue cv;
+  do
+  {
+    if (!**pp)
+      return 0;
+    tok_get(&tv, pp, &cv);
+  } while (tv == TOK_LINENUM);
+  return tv == TOK_EOF ? 0 : tv;
+}
+
+/* Is the identifier just read (PREVS[0] is the token before it, [1] the one
+ * before that, ...; TP follows it) written or has its address taken?
+ * Parentheses around it are looked through: `(x) = 7`, `++(x)`, `&(x)`. */
+static int inline_ident_is_written(const int *tp, const int prevs[4])
+{
+  int m = 0, nx;
+  for (;;)
+  {
+    nx = inline_write_scan_next(&tp);
+    if (nx != ')' || m >= 3 || prevs[m] != '(')
+      break;
+    m++;
+  }
+  if (nx == '=' || TOK_ASSIGN(nx) || nx == TOK_INC || nx == TOK_DEC)
+    return 1; /* x = e, x += e, x++, x-- */
+  return prevs[m] == TOK_INC || prevs[m] == TOK_DEC || prevs[m] == '&'; /* ++x, --x, &x */
+}
+
 int nested_capture_is_read_only(NestedFunc *nf)
 {
   if (nf->nb_captured == 0)
@@ -1330,8 +1458,7 @@ int nested_capture_is_read_only(NestedFunc *nf)
 
   /* Collect the set of genuinely captured tokens (same logic as
    * nested_has_genuine_capture, but we store the tokens). */
-  int genuine[MAX_CAPTURED_VARS];
-  int ng = 0;
+  scoped_vector(int) genuine = {0};
   for (int ci = 0; ci < nf->nb_captured; ci++) {
     int ctok = nf->captured_tokens[ci];
     int shadowed = 0;
@@ -1345,11 +1472,10 @@ int nested_capture_is_read_only(NestedFunc *nf)
       }
     }
     if (!shadowed) {
-      if (ng >= MAX_CAPTURED_VARS)
-        return 0;
-      genuine[ng++] = ctok;
+      vector_push_back(&genuine, ctok);
     }
   }
+  int ng = (int)genuine.size;
   if (ng == 0)
     return 1;
 
@@ -1358,39 +1484,20 @@ int nested_capture_is_read_only(NestedFunc *nf)
    *   capture++  capture-- ++capture  --capture
    *   &capture            (address taken — could be used for indirect write) */
   const int *tp = tok_str_buf(nf->func_str);
-  int prev = 0;
-  while (*tp) {
-    int tv;
-    CValue tcv;
-    tok_get(&tv, &tp, &tcv);
-    if (tv == TOK_EOF || tv == 0)
+  int prevs[4] = {0, 0, 0, 0};
+  for (;;)
+  {
+    const int tv = inline_write_scan_next(&tp);
+    if (!tv)
       break;
-
-    for (int g = 0; g < ng; g++) {
-      if (tv != genuine[g])
-        continue;
-      /* This token is a genuine capture.  Peek at the next token. */
-      const int *peek = tp;
-      int next_tv = 0;
-      if (*peek) {
-        CValue dummy;
-        tok_get(&next_tv, &peek, &dummy);
+    for (int g = 0; g < ng; g++)
+      if (tv == genuine.data[g])
+      {
+        if (inline_ident_is_written(tp, prevs))
+          return 0;
+        break;
       }
-      /* Write: capture = expr, capture += expr, ... */
-      if (next_tv == '=' || TOK_ASSIGN(next_tv))
-        return 0;
-      /* Post-increment/decrement: capture++, capture-- */
-      if (next_tv == TOK_INC || next_tv == TOK_DEC)
-        return 0;
-      /* Pre-increment/decrement: ++capture, --capture */
-      if (prev == TOK_INC || prev == TOK_DEC)
-        return 0;
-      /* Address-of: &capture */
-      if (prev == '&')
-        return 0;
-      break;
-    }
-    prev = tv;
+    prevs[3] = prevs[2], prevs[2] = prevs[1], prevs[1] = prevs[0], prevs[0] = tv;
   }
   return 1;
 }
@@ -1407,39 +1514,42 @@ int inline_body_writes_ident(TokenString *func_str, int ident_tok)
   if (!func_str || ident_tok < TOK_UIDENT)
     return 0;
   const int *tp = tok_str_buf(func_str);
-  int prev = 0;
-  while (*tp)
+  int prevs[4] = {0, 0, 0, 0};
+  for (;;)
   {
-    int tv;
-    CValue tcv;
-    tok_get(&tv, &tp, &tcv);
-    if (tv == TOK_EOF || tv == 0)
+    const int tv = inline_write_scan_next(&tp);
+    if (!tv)
       break;
-    if (tv == ident_tok)
-    {
-      const int *peek = tp;
-      int next_tv = 0;
-      if (*peek)
-      {
-        CValue dummy;
-        tok_get(&next_tv, &peek, &dummy);
-      }
-      /* capture = expr, capture += expr, ... */
-      if (next_tv == '=' || TOK_ASSIGN(next_tv))
-        return 1;
-      /* capture++ capture-- */
-      if (next_tv == TOK_INC || next_tv == TOK_DEC)
-        return 1;
-      /* ++capture --capture */
-      if (prev == TOK_INC || prev == TOK_DEC)
-        return 1;
-      /* &capture (address taken -- could be written indirectly) */
-      if (prev == '&')
-        return 1;
-    }
-    prev = tv;
+    if (tv == ident_tok && inline_ident_is_written(tp, prevs))
+      return 1;
+    prevs[3] = prevs[2], prevs[2] = prevs[1], prevs[1] = prevs[0], prevs[0] = tv;
   }
   return 0;
+}
+
+typedef struct InlineScanParen
+{
+  int kind; /* '(', '[' or '{' */
+  int type_only; /* every token so far is a type-name token */
+  int saw_type; /* a type specifier, tag or typedef name was seen */
+  int opaque; /* contents are not a type name to judge: attribute, _Alignas,
+                 typeof, _BitInt, _Atomic, sizeof, an array bound, or braces */
+} InlineScanParen;
+
+static int inline_scan_is_type_spec(int t)
+{
+  /* unsigned/signed sort before TOK_VOID in the token enum, the rest of the
+   * specifiers between TOK_VOID and TOK_ENUM (typedef excluded). */
+  return (t >= TOK_VOID && t <= TOK_ENUM && t != TOK_TYPEDEF) || t == TOK_UNSIGNED || t == TOK_SIGNED1 ||
+         t == TOK_SIGNED2 || t == TOK_SIGNED3 || t == TOK__Atomic || t == TOK_TYPEOF1 || t == TOK_TYPEOF2 ||
+         t == TOK_TYPEOF3;
+}
+
+static int inline_scan_is_opaque_opener(int t)
+{
+  return t == TOK_ATTRIBUTE1 || t == TOK_ATTRIBUTE2 || t == TOK_ALIGNAS || t == TOK_ALIGNOF1 || t == TOK_ALIGNOF2 ||
+         t == TOK_ALIGNOF3 || t == TOK_TYPEOF1 || t == TOK_TYPEOF2 || t == TOK_TYPEOF3 || t == TOK_BITINT ||
+         t == TOK__Atomic || t == TOK_SIZEOF;
 }
 
 void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, int *has_inline_asm)
@@ -1447,6 +1557,10 @@ void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, in
   const int *tp;
   int prev_tok_val = 0;
   int prev2_tok_val = 0;
+  int last_closed_is_cast = 0;
+  scoped_vector(InlineScanParen) parens = {0};
+  scoped_vector(int) local_typedefs = {0};
+  int collecting_typedef = 0;
 
   *has_addr_of_label = 0;
   *has_inline_asm = 0;
@@ -1460,21 +1574,28 @@ void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, in
     CValue tcv;
 
     tok_get(&tv, &tp, &tcv);
+    if (tv == TOK_LINENUM)
+      continue;
     /* Detect &&label (address-of-label, GNU extension).
      * &&ident is address-of-label only when && appears where a primary
      * expression is expected --- i.e. the token before && is NOT the end
      * of an expression (identifier, number, ')', etc.).
      * When the token before && IS an expression-ender, && is the logical
-     * AND binary operator, not address-of-label. */
+     * AND binary operator, not address-of-label.  A ')' that closed a
+     * cast, e.g. (void *)(long)&&a, is the one expression-ender that is
+     * not: the cast still owes its operand, so && takes a label. */
     if (prev_tok_val == TOK_LAND && tv >= TOK_UIDENT)
     {
       /* prev2 is the token before '&&'.  If it could end an expression
-       * (identifier, constant, closing paren/bracket), this is logical AND. */
+       * (identifier, constant, closing paren/bracket), this is logical AND,
+       * unless that ')' closed a type-only paren (a cast). */
       int is_logical_and =
           (prev2_tok_val >= TOK_UIDENT || prev2_tok_val == TOK_PPNUM || prev2_tok_val == TOK_CINT ||
-           prev2_tok_val == TOK_CUINT || prev2_tok_val == TOK_CCHAR || prev2_tok_val == TOK_LCHAR ||
-           prev2_tok_val == TOK_CFLOAT || prev2_tok_val == TOK_CDOUBLE || prev2_tok_val == TOK_CLDOUBLE ||
-           prev2_tok_val == TOK_CLLONG || prev2_tok_val == TOK_CULLONG || prev2_tok_val == ')' || prev2_tok_val == ']');
+           prev2_tok_val == TOK_CUINT || prev2_tok_val == TOK_CCHAR || prev2_tok_val == TOK_LCHAR || prev2_tok_val == TOK_CCHAR16 ||
+           prev2_tok_val == TOK_CFLOAT || prev2_tok_val == TOK_CHALF || prev2_tok_val == TOK_CBF16 ||
+           prev2_tok_val == TOK_CDOUBLE || prev2_tok_val == TOK_CLDOUBLE ||
+           prev2_tok_val == TOK_CLLONG || prev2_tok_val == TOK_CULLONG || prev2_tok_val == ']' ||
+           (prev2_tok_val == ')' && !last_closed_is_cast));
       if (!is_logical_and)
         *has_addr_of_label = 1;
     }
@@ -1484,6 +1605,80 @@ void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, in
       break;
     if (tv == TOK_EOF || tv == 0)
       break;
+    if (tv == '(' || tv == '[' || tv == '{')
+    {
+      InlineScanParen frame;
+      frame.kind = tv;
+      frame.type_only = 1;
+      frame.saw_type = 0;
+      /* An array bound and a struct/enum/union definition's braces hold
+       * expressions and member lists, not a type name to judge, and the
+       * parens of __attribute__, _Alignas, typeof, _BitInt, _Atomic and
+       * sizeof hold no type name either; none spoils an enclosing
+       * type-only paren. */
+      /* Opaqueness propagates through parens only: a body or struct
+       * definition's braces are opaque, but a '(' inside them is still
+       * judged (a cast in the body, or a member's declarator). */
+      frame.opaque = tv != '(' || (parens.size && parens.data[parens.size - 1].opaque &&
+                                   parens.data[parens.size - 1].kind == '(') ||
+                     inline_scan_is_opaque_opener(prev_tok_val);
+      vector_push_back(&parens, frame);
+    }
+    else if (tv == ')' || tv == ']' || tv == '}')
+    {
+      if (parens.size && parens.data[parens.size - 1].kind == (tv == ')' ? '(' : tv == ']' ? '[' : '{'))
+      {
+        InlineScanParen frame = parens.data[--parens.size];
+        last_closed_is_cast = tv == ')' && !frame.opaque && frame.type_only && frame.saw_type;
+        if (parens.size && !parens.data[parens.size - 1].opaque && !frame.opaque)
+        {
+          if (!frame.type_only)
+            parens.data[parens.size - 1].type_only = 0;
+          if (frame.type_only && frame.saw_type)
+            parens.data[parens.size - 1].saw_type = 1;
+        }
+      }
+      else
+        last_closed_is_cast = 0;
+    }
+    else if (parens.size && !parens.data[parens.size - 1].opaque)
+    {
+      InlineScanParen *frame = &parens.data[parens.size - 1];
+      int type_only_ok = 0;
+      if (tv == '*' || tv == ',' || tv == '.')
+        type_only_ok = 1;
+      else if (inline_scan_is_type_spec(tv) || inline_tok_is_declarator_qual(tv) || tv == TOK_EXTENSION ||
+               tv == TOK_ALIGNAS || tv == TOK_NORETURN1 || tv == TOK_NORETURN2 || tv == TOK_NORETURN3)
+      {
+        type_only_ok = 1;
+        if (inline_scan_is_type_spec(tv))
+          frame->saw_type = 1;
+      }
+      if (!type_only_ok && tv >= TOK_UIDENT)
+      {
+        /* A typedef name, global or declared earlier in this body. */
+        size_t k;
+        for (k = 0; k < local_typedefs.size; k++)
+          if (local_typedefs.data[k] == tv)
+            break;
+        if (prev_tok_val == TOK_STRUCT || prev_tok_val == TOK_UNION || prev_tok_val == TOK_ENUM ||
+            /* A name after a type specifier in this paren is a parameter
+             * declaration's name, e.g. (int q) in a function-pointer type. */
+            frame->saw_type || inline_name_is_typedef(tv) || k < local_typedefs.size)
+          type_only_ok = 1, frame->saw_type = 1;
+      }
+      if (!type_only_ok)
+        frame->type_only = 0;
+    }
+    if (tv == TOK_TYPEDEF)
+      collecting_typedef = 1;
+    else if (collecting_typedef)
+    {
+      if (tv >= TOK_UIDENT)
+        vector_push_back(&local_typedefs, tv);
+      if (tv == ';' && !parens.size)
+        collecting_typedef = 0;
+    }
     prev2_tok_val = prev_tok_val;
     prev_tok_val = tv;
   }
@@ -1788,6 +1983,12 @@ static int guard_type_keyword(int t)
   case TOK_BOOL:
   case TOK_FLOAT:
   case TOK_DOUBLE:
+  case TOK_FLOAT32:
+  case TOK_FLOAT64:
+  case TOK_FLOAT32X:
+  case TOK_FLOAT16:
+  case TOK_FP16:
+  case TOK_BF16:
   case TOK_CONST1:
   case TOK_CONST2:
   case TOK_CONST3:

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -98,11 +108,10 @@ typedef struct IRSSAOptPass {
 
 void tcc_ir_ssa_opt_init(IRSSAOptCtx *ctx, struct TCCIRState *ir,
                          IRSSAState *ssa, IRCFG *cfg);
+void ssa_opt_rebuild_uses(IRSSAOptCtx *ctx);
 void tcc_ir_ssa_opt_rebuild(IRSSAOptCtx *ctx);
 void tcc_ir_ssa_opt_free(IRSSAOptCtx *ctx);
 int tcc_ir_ssa_opt_run(IRSSAOptCtx *ctx);
-/* The schedule for a body with nothing promotable (all variables address-taken). */
-int tcc_ir_ssa_opt_run_fallback(IRSSAOptCtx *ctx);
 /* Fixpoint over {load_cse, cprop, fold, branch, light dce} peeling
  * sequential constant-guard chains one folded branch per round. */
 int tcc_ir_ssa_opt_guard_collapse(IRSSAOptCtx *ctx);
@@ -128,7 +137,15 @@ int ssa_opt_run_gens(IRSSAOptCtx *ctx, const IRSSAOptGen *gens, int count);
  * Use-Def Helpers
  * ============================================================================ */
 
+/* The order of the blocks (block_layout.c) */
+void ssa_opt_lay_out_blocks(struct TCCIRState *ir, IRCFG *cfg, const int *order);
+int *ssa_opt_shuffle_blocks(struct TCCIRState *ir, int *key_n);
+void ssa_opt_unshuffle_blocks(struct TCCIRState *ir, int *key, int key_n);
+
 IRSSAVregInfo *ssa_opt_vinfo(IRSSAOptCtx *ctx, int32_t vreg);
+/* Non-zero if `vr` holds one value across the function: a single-def (or
+ * zero-def) TEMP, or a PARAM never directly written and never address-taken. */
+int ssa_opt_vreg_is_stable(IRSSAOptCtx *ctx, int32_t vr);
 void ssa_opt_vinfo_grow(IRSSAOptCtx *ctx, int new_cap);
 void ssa_opt_add_use_instr(IRSSAVregInfo *vi, int instr_idx);
 void ssa_opt_add_use_phi(IRSSAVregInfo *vi, int block, int slot);
@@ -213,12 +230,21 @@ int ssa_opt_loop_const_sim(struct TCCIRState *ir);
  * ssa_opt_loop_const_sim.  Gated by opt_loop_unroll (-O2).
  * See docs/plan_legacy_loop_unroll_ssa.md. */
 int ssa_opt_loop_unroll(struct TCCIRState *ir);
-/* Tiny read-only loops after phi resolution and byte-load combining. */
-int ssa_opt_loop_unroll_late(struct TCCIRState *ir);
 /* Constant-trip unrolling of loops with a mid-body exit (Zig readInt). */
 int ssa_opt_loop_unroll_midexit(struct TCCIRState *ir);
+/* One step of all of these between two rounds of early SSA (ssa:early_unroll):
+ * the innermost loops of a nest go first, the next round folds the copies. */
+int ssa_opt_early_unroll(struct TCCIRState *ir);
+/* Partial unrolling of counted loops with a runtime trip count (ssa:loop_unroll_partial). */
+int ssa_opt_loop_unroll_partial(struct TCCIRState *ir);
 /* Combine OR-chains of consecutive zero-extended byte loads into one halfword/word load. */
 int ssa_opt_load_combine(IRSSAOptCtx *ctx);
+/* A load folded into an arithmetic operand through `base + (i << s)` /
+ * `base + #k` / `a + b` becomes a LOAD_INDEXED (opt/ssa/memory/deref_indexed.c). */
+int ssa_opt_deref_indexed(IRSSAOptCtx *ctx);
+/* Indexed accesses at `x + c` off one base share `base + (x << s)` and take c
+ * as an immediate offset (opt/ssa/memory/addr_reassoc.c, ILP32). */
+int ssa_opt_addr_reassoc(IRSSAOptCtx *ctx);
 
 /* Decrement-to-zero (ssa:decrement_to_zero).  Rewrites count-up pure-counter
  * loops with a separate pre-test guard (produced by ssa:loop_rotate, left by
@@ -227,7 +253,8 @@ int ssa_opt_load_combine(IRSSAOptCtx *ctx);
  * loops; reuses the engine dtz_try_region (ir/opt_loop_utils.c).  Flat IR,
  * right after ssa_opt_loop_unroll.  Gated -O1+ (matches ssa:loop_rotate, the
  * shape provider).  See docs/plan_legacy_loop_decrement_to_zero_ssa.md. */
-int ssa_opt_decrement_to_zero(struct TCCIRState *ir);
+/* Decrement-to-zero (ssa:decrement_to_zero). */
+int ssa_opt_decrement_to_zero_ssa(IRSSAOptCtx *ctx);
 
 /* Decrement-to-carry (ssa:decrement_to_carry).  The `for (; n >= K; n -= K)`
  * family decrement_to_zero cannot take (its countdown bound is the step, not
@@ -237,10 +264,10 @@ int ssa_opt_decrement_to_zero(struct TCCIRState *ir);
  * the codegen CMP skip then elides (`subs; bcs` latch, `subs; bcc` guard, one
  * instruction per latch less than `subs; cmp; bcs`).  The counter must be
  * read nowhere else and dead at every exit (the body sees it one K lower).
- * Dominance-verified outermost natural loops via the engine dtc_try_region.
- * Flat IR, right after ssa_opt_decrement_to_zero.  Gated -O1+; knob
+ * Dominance-verified outermost natural loops via dtc_try_region_cfg.
+ * Runs right after SSA construction, gated -O1+; knob
  * TCC_DISABLE_PASS=ssa:decrement_to_carry. */
-int ssa_opt_decrement_to_carry(struct TCCIRState *ir);
+int ssa_opt_decrement_to_carry_cfg(struct TCCIRState *ir, struct IRCFG *cfg);
 
 /* Bottom-testing for the `while`-shaped loops rotation cannot match
  * (ssa:loop_bottom_test).  ssa:loop_rotate hard-requires the frontend header
@@ -286,12 +313,6 @@ int ssa_opt_iv_strength_reduction(struct TCCIRState *ir);
  * See docs/plan_legacy_loop_reroll_ssa.md. */
 int ssa_opt_reroll(struct TCCIRState *ir);
 
-/* OR-bool-diamond (ssa:or_bool_diamond).  Folds the `acc |= (cond ? 1 : 0)`
- * stack-slot materialization into per-arm ORs (engine in source/opt/ssa/cfg/or_bool_diamond.c).
- * Flat IR, right after ssa:cfg_cleanup, whose eliminate_fallthrough creates
- * the required STORE-slot/OR adjacency.  Gated opt_const_prop (-O1+). */
-int ssa_opt_or_bool_diamond(struct TCCIRState *ir);
-
 /* Drop phi operands flowing from dead_pred_block into phis at target_block_idx.
  * Used after folding/eliminating an edge so that phi resolution does not emit
  * copies for the dead path. */
@@ -335,6 +356,15 @@ int ssa_opt_indirect_stack_offset(IRSSAOptCtx *ctx, const IRQuadCompact *q, int 
 /* Loads and stores through a TEMP holding a constant frame address become
  * direct StackLoc accesses (stack_resolve.c). */
 int ssa_opt_stack_deref_fold(IRSSAOptCtx *ctx);
+
+/* The constant frame offset TEMP VR holds, every hop a value's only definition
+ * (phi included); 0 when it is not one.  *out_slot_vr is the slot's own
+ * negative vreg. */
+int ssa_opt_resolve_frame_addr(IRSSAOptCtx *ctx, int32_t vr, int *out_off, int32_t *out_slot_vr);
+
+/* ssa:slot_const -- a read of a frame slot whose last write on every path is
+ * one constant store takes the constant (memory/slot_const.c). */
+int ssa_opt_slot_const(IRSSAOptCtx *ctx);
 /* Reads of a struct copy redirected to its source; the copy goes once unread
  * (copy_fwd.c). */
 int ssa_opt_copy_fwd(IRSSAOptCtx *ctx);
@@ -353,4 +383,12 @@ int ssa_opt_indirect_stack_offset_ex(IRSSAOptCtx *ctx, const IRQuadCompact *q, i
  * ============================================================================ */
 
 void tcc_ir_ssa_opt_register_target(const IRSSAOptGen *gens, int count);
+
+/* Run MemorySSA (if enabled) + SSA optimization engine + post-SSA cleanups. */
+void tcc_ir_opt_run_ssa_pipeline(struct TCCIRState *ir, struct IRCFG *cfg,
+                                 struct IRSSAState *ssa);
+
+/* Run only target-independent scalar/CFG/memory SSA passes (early pre-loop tier). */
+void tcc_ir_opt_run_ssa_early(struct TCCIRState *ir, struct IRCFG *cfg,
+                              struct IRSSAState *ssa);
 

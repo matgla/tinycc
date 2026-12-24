@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -25,11 +35,13 @@ int tcc_ir_callee_is_noreturn(Sym *callee)
 {
   if (!callee)
     return 0;
-  if (callee->type.ref && callee->type.ref->f.func_noreturn)
+  if (sym_func_noreturn(callee))
     return 1;
 
+  /* The name says what the C library's function does: not a static function
+   * of this unit (its definition may come later), nor one already defined. */
   ElfSym *esym = elfsym(callee);
-  if (esym && esym->st_shndx != SHN_UNDEF)
+  if ((esym && esym->st_shndx != SHN_UNDEF) || !ir_opt_sym_is_library_helper(callee))
     return 0;
 
   const char *name = get_tok_str(callee->asm_label ? callee->asm_label : callee->v, NULL);
@@ -63,6 +75,9 @@ static int tcc_ir_opt_dce__timed(TCCIRState *ir)
     return 0;
   /* This instruction worklist does not enumerate the CFG's asm-goto edges. */
   if (ir->func_has_asm_goto)
+    return 0;
+  /* Keep address-taken label blocks distinct (e.g. `&&L != &&M`). */
+  if (ir->func_has_label_addr)
     return 0;
 
   uint8_t *reachable = tcc_mallocz((n + 7) / 8);

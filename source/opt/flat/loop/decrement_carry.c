@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -17,6 +27,14 @@
 #include "opt_xform.h"
 #include "opt_utils.h"
 #include "opt_loop_utils.h"
+
+/* V read as a value operand, a MAC's accumulator included. */
+static int dtc_op_reads_counter(TCCIRState *ir, IRQuadCompact *q, int32_t v)
+{
+  return (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v) ||
+         (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v) ||
+         (tcc_ir_op_has_value_slot3(q->op) && tcc_ir_op_accum_vreg(ir, q) == v);
+}
 
 /* Ops allowed in the latch reschedule window between the counter SUB and the
  * latch CMP: no control flow (the window ops keep their relative order, and a
@@ -46,11 +64,7 @@ static int dtc_window_op_ok(TCCIRState *ir, IRQuadCompact *q, int32_t v)
     return 0;
   if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == v)
     return 0;
-  if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v)
-    return 0;
-  if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v)
-    return 0;
-  return 1;
+  return !dtc_op_reads_counter(ir, q, v);
 }
 
 /* The counter operand as the pattern requires it: a plain (non-deref)
@@ -89,6 +103,207 @@ static int dtc_resolve_through_nop_pad(TCCIRState *ir, IRCFG *cfg, int b)
   return b;
 }
 
+/* A write of V whose value does not come from V, so it replaces what the loop
+ * left in it.  `V <-- V op #K` is not such a write: what it stores still
+ * carries the loop's value (and it reads V, which the scan below sees). */
+static int dtc_op_redefines_counter(TCCIRState *ir, IRQuadCompact *q, int32_t v)
+{
+  if (!irop_config[q->op].has_dest || tcc_ir_op_dest_vreg(ir, q) != v)
+    return 0;
+  if (tcc_ir_op_dest_is_lval(ir, q))
+    return 0; /* a store through an lval home, not a write to V */
+  return !dtc_op_reads_counter(ir, q, v);
+}
+
+/* What the counter audit answers: whether a read of V can still see the value
+ * the loop left in it, and whether one block stands on every way out of the
+ * loop, where a fixup could undo the shift for all of them at once. */
+typedef struct DtcAudit
+{
+  int live_after;   /* some read after the loop sees the loop's value */
+  int single_exit;  /* the loop leaves through one block reached from no other */
+  int exit_idx;     /* that block's first instruction, -1 unless single_exit */
+} DtcAudit;
+
+/* Whether some read of V can still see the value the loop left in it, and where
+ * a fixup would reach it.  Both questions are answered on the CFG, not on the
+ * layout: only the blocks an edge out of the loop reaches run after it — which
+ * includes code laid out before the loop that a `goto` back to it enters — and a
+ * redefinition hides the value from a read only where it sits on every path from
+ * an exit to that read.  A redefinition standing on one path out of the loop, an
+ * arm of an if or the body of a later loop, leaves the reads on the other paths
+ * seeing it, which is what a scan of the instructions after the loop that stops
+ * at the first redefinition gets wrong. */
+static DtcAudit dtc_audit_counter(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
+                                  int guard_jmpif, int latch_jmpif, int32_t v)
+{
+  DtcAudit a;
+  a.live_after = 0;
+  a.single_exit = 0;
+  a.exit_idx = -1;
+
+  int n = ir->next_instruction_index;
+  int nb = cfg->num_blocks;
+  /* Two allocations hold the whole audit: after / root / killed as per-block
+   * flags, redef_at / the walk order / the exit roots as per-block ints. */
+  uint8_t *flags = tcc_mallocz((size_t)nb * 3);
+  int *ints = tcc_malloc(sizeof(int) * (size_t)nb * 3);
+  uint8_t *after = flags, *root = flags + nb, *killed = flags + 2 * nb;
+  int *redef_at = ints, *order = ints + nb, *roots = ints + 2 * nb;
+  int n_roots = 0, n_order = 0;
+
+  int exit_idx = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[guard_jmpif]);
+  int ft = latch_jmpif + 1;
+  while (ft < n && ir->compact_instructions[ft].op == TCCIR_OP_NOP)
+    ft++;
+
+  /* An edge out of the loop enters a block that runs after the loop; so does
+   * every edge out of one of those blocks.  `order` doubles as the queue. */
+  for (int b = 0; b < nb; b++)
+  {
+    if (!member[b])
+      continue;
+    IRBasicBlock *bb = &cfg->blocks[b];
+    for (int s = 0; s < bb->num_succs; s++)
+    {
+      int t = bb->succs[s];
+      if (t >= 0 && t < nb && !member[t] && !after[t])
+      {
+        after[t] = root[t] = 1;
+        roots[n_roots++] = t;
+        order[n_order++] = t;
+      }
+    }
+  }
+  /* The zero-trip guard is no member, yet its exit edge carries the shifted
+   * counter too.  Its target is a root of its own unless the latch falls
+   * through to the same code. */
+  int gt = exit_idx >= 0 && exit_idx < n ? cfg->instr_to_block[exit_idx] : -1;
+  if (gt >= 0 && gt < nb && !member[gt])
+  {
+    if (!root[gt] && ft != exit_idx)
+      roots[n_roots++] = gt;
+    root[gt] = 1;
+    if (!after[gt])
+    {
+      after[gt] = 1;
+      order[n_order++] = gt;
+    }
+  }
+  for (int k = 0; k < n_order; k++)
+  {
+    IRBasicBlock *bb = &cfg->blocks[order[k]];
+    for (int s = 0; s < bb->num_succs; s++)
+    {
+      int t = bb->succs[s];
+      if (t >= 0 && t < nb && !after[t])
+      {
+        after[t] = 1;
+        order[n_order++] = t;
+      }
+    }
+  }
+
+  for (int b = 0; b < nb; b++)
+    redef_at[b] = -1; /* the first write of V in the block, if it has one */
+  for (int i = 0; i < n; i++)
+  {
+    int b = cfg->instr_to_block[i];
+    if (b < 0 || b >= nb || !after[b])
+      continue;
+    if (!dtc_op_redefines_counter(ir, &ir->compact_instructions[i], v))
+      continue;
+    if (redef_at[b] < 0 || i < redef_at[b])
+      redef_at[b] = i;
+  }
+
+  /* killed[b]: every path from an exit to the entry of b writes V.  An exit edge
+   * itself carries the loop's value, so the roots stay clear; a path into b ends
+   * at one of b's predecessors, and a straight-line block passes a write on
+   * every path through it.  Monotone, so sweeping until nothing changes is the
+   * least fixed point; a block reachable from an exit always has a predecessor
+   * that is, so `every` is never vacuous. */
+  for (int round = 0; round < n_order; round++)
+  {
+    int changed = 0;
+    for (int k = 0; k < n_order; k++)
+    {
+      int b = order[k];
+      if (root[b] || killed[b])
+        continue;
+      IRBasicBlock *bb = &cfg->blocks[b];
+      int every = 1;
+      for (int p = 0; p < bb->num_preds; p++)
+      {
+        int pr = bb->preds[p];
+        if (pr < 0 || pr >= nb || !after[pr])
+          continue; /* not a way an exit reaches this block */
+        if (!killed[pr] && redef_at[pr] < 0)
+        {
+          every = 0;
+          break;
+        }
+      }
+      if (every)
+      {
+        killed[b] = 1;
+        changed = 1;
+      }
+    }
+    if (!changed)
+      break;
+  }
+
+  /* Reads after the loop.  Inside the loop the counter feeds only its own two
+   * tests, which the audit below holds; outside it, a read the loop's value
+   * reaches is live unless something on every path to it replaced V first. */
+  for (int i = 0; i < n && !a.live_after; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    int b = cfg->instr_to_block[i];
+    if (b < 0 || b >= nb || !after[b] || member[b])
+      continue;
+    if (!dtc_op_reads_counter(ir, q, v))
+      continue;
+    if (killed[b] || (redef_at[b] >= 0 && redef_at[b] < i))
+      continue;
+    a.live_after = 1;
+  }
+
+  /* The common exit: the guard's jump target, which must also be where the latch
+   * falls through, reached from no other block, and the only block the loop
+   * reaches at all (a break, a computed jump or an asm goto out of the body is a
+   * second exit that leaves the shifted value and runs no fixup).  A guard that
+   * jumps past the last instruction leaves the function itself: no block owns
+   * that position, so the audit has no block to name and reports no common exit
+   * (the rewrite still holds when nothing after the loop reads V). */
+  if (n_roots == 1 && ft == exit_idx && exit_idx >= 0 && exit_idx < n)
+  {
+    int eb = cfg->instr_to_block[exit_idx];
+    IRBasicBlock *ebb = &cfg->blocks[eb];
+    int guard_b = cfg->instr_to_block[guard_jmpif];
+    int latch_b = cfg->instr_to_block[latch_jmpif];
+    if (ebb->num_preds == 2)
+    {
+      a.single_exit = 1;
+      for (int q = 0; q < ebb->num_preds; q++)
+      {
+        int pred = dtc_resolve_through_nop_pad(ir, cfg, ebb->preds[q]);
+        if (pred != guard_b && pred != latch_b)
+          a.single_exit = 0;
+      }
+    }
+    if (a.single_exit)
+      a.exit_idx = exit_idx;
+  }
+
+  tcc_free(flags);
+  tcc_free(ints);
+  return a;
+}
+
 /* Counted-down `for (; n >= K; n -= K)` loop -> guard-predecremented form whose
  * latch CMP reads the value the body just used, so the SUBS that computes the
  * next value re-derives identical flags and the codegen CMP skip applies:
@@ -103,11 +318,13 @@ static int dtc_resolve_through_nop_pad(TCCIRState *ir, IRCFG *cfg, int b)
  * i's latch tests the counter value the body saw, in both forms the body runs
  * while every test so far held (for any predicate, since the counter only
  * feeds the tests).  The body sees the counter shifted one K lower and every
- * exit leaves it one SUB lower, so the rewrite demands the counter be read
- * nowhere else and defined nowhere inside the loop.
+ * exit leaves it one SUB lower, so the rewrite demands the counter be defined
+ * nowhere inside the loop, and be read after the loop only where a
+ * `V <-- V ADD #K` at a block every way out passes through can undo the shift
+ * (dtc_audit_counter, dtc_try_region's counter audit).
  * Returns 1 if rewritten. */
-int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
-                   int start, int end, int header_idx)
+int dtc_try_region_cfg(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
+                       int start, int end, int header_idx, int update_cfg)
 {
   int n = ir->next_instruction_index;
 
@@ -229,74 +446,17 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
       return 0;
   }
 
-  /* Counter audit.  Both exits (guard and latch) leave V exactly one K below
-   * the source loop's exit value, so when nothing after the loop reads V the
-   * rewrite is finished as-is.  When something does (memset's counter feeding
-   * the next narrower loop), a single `V <-- V ADD #K` at the common exit
-   * block restores the source value on both paths — but then the loop may
-   * have no other exit (a break would leave the shifted value) and the exit
-   * block may not be reachable from anywhere else (the fixup would run
-   * spuriously). */
-  int reads_after = 0;
-  for (int i = end + 1; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
-    if ((irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == v) ||
-        (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v))
-    {
-      reads_after = 1;
-      break;
-    }
-    if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == v &&
-        !tcc_ir_op_dest_is_lval(ir, q))
-      break; /* redefinition: nothing after reads the loop's exit value */
-  }
-
-  int exit_idx = -1; /* fixup insertion point, -1 = no fixup needed */
-  if (reads_after)
-  {
-    /* The common exit: the guard's jump target, which must also be where the
-     * latch falls through. */
-    exit_idx = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[guard_jmpif]);
-    int ft = latch_jmpif + 1;
-    while (ft < n && ir->compact_instructions[ft].op == TCCIR_OP_NOP)
-      ft++;
-    if (ft != exit_idx)
-      return 0;
-    /* Its only predecessors are the guard's and latch's blocks (a latch's
-     * fall-through may cross NOP padding blocks first). */
-    {
-      int eb = cfg->instr_to_block[exit_idx];
-      IRBasicBlock *ebb = &cfg->blocks[eb];
-      int guard_b2 = cfg->instr_to_block[guard_jmpif];
-      int latch_b2 = cfg->instr_to_block[latch_jmpif];
-      if (ebb->num_preds != 2)
-        return 0;
-      for (int q = 0; q < ebb->num_preds; q++)
-      {
-        int pred = dtc_resolve_through_nop_pad(ir, cfg, ebb->preds[q]);
-        if (pred != guard_b2 && pred != latch_b2)
-          return 0;
-      }
-    }
-    /* No other edge leaves the loop: every out-range jump would exit with the
-     * shifted counter and no fixup. */
-    for (int i = start; i <= end; i++)
-    {
-      IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
-      {
-        int t = (int)tcc_ir_op_dest_imm(ir, q);
-        if (t < start || t > end)
-          return 0;
-      }
-      else if (q->op == TCCIR_OP_SWITCH_TABLE || q->op == TCCIR_OP_SWITCH_LOAD ||
-               q->op == TCCIR_OP_IJUMP)
-        return 0;
-    }
-  }
+  /* Counter audit.  Both exits (guard and latch) leave V exactly one K below the
+   * source loop's exit value, so when no read after the loop can still see it the
+   * rewrite is finished as-is, whatever other exits the loop has.  When one can,
+   * one `V <-- V ADD #K` at the block every way out passes through restores the
+   * source value on every path — and only there: the audit says whether such a
+   * block exists at all, since a fixup in a block another path enters without
+   * the loop would raise that path's counter for no reason. */
+  DtcAudit au = dtc_audit_counter(ir, cfg, member, guard_jmpif, latch_jmpif, v);
+  if (au.live_after && !au.single_exit)
+    return 0;
+  int exit_idx = au.live_after ? au.exit_idx : -1; /* fixup point, -1 = none needed */
 
   for (int i = 0; i < n; i++)
   {
@@ -308,6 +468,8 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
       return 0;
     if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == v && i <= end)
       return 0;
+    if (tcc_ir_op_has_value_slot3(q->op) && tcc_ir_op_accum_vreg(ir, q) == v && i >= g && i <= end)
+      return 0;
     if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == v &&
         !(i == s || i < g || i > end))
       return 0;
@@ -318,14 +480,25 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
   IROperand sub_dest = tcc_ir_op_get_dest(ir, latch_sub);
   IROperand sub_src1 = tcc_ir_op_get_src1(ir, latch_sub);
   IROperand sub_src2 = tcc_ir_op_get_src2(ir, latch_sub);
+  int c_blk = (update_cfg && cfg) ? cfg->instr_to_block[c] : -1;
+  int g_blk = (update_cfg && cfg) ? cfg->instr_to_block[guard_jmpif] : -1;
   ir->compact_instructions[s].op = TCCIR_OP_NOP;
   tcc_ir_pool_ensure(ir, exit_idx >= 0 ? 9 : 6);
   /* Latch SUB moves after the latch CMP. */
   if (insert_instr_at(ir, c + 1, TCCIR_OP_SUB, sub_dest, sub_src1, sub_src2) < 0)
     return 0;
+  if (c_blk >= 0)
+    tcc_ir_cfg_note_insert_in_block(cfg, c + 1, c_blk);
   /* Guard gains the same pre-decrement between its CMP and JUMPIF. */
   if (insert_instr_at(ir, guard_jmpif, TCCIR_OP_SUB, sub_dest, sub_src1, sub_src2) < 0)
     return 0;
+  if (g_blk >= 0)
+  {
+    if (guard_jmpif == cfg->blocks[g_blk].start_idx)
+      tcc_ir_cfg_note_insert(cfg, guard_jmpif);
+    else
+      tcc_ir_cfg_note_insert_in_block(cfg, guard_jmpif, g_blk);
+  }
   /* Counter read after the loop: restore the source exit value (+K) at the
    * common exit, before the first reader.  The guard JUMPIF sits one below its
    * SUB insert; its target was kept current by the inserts above, so the fixup
@@ -338,8 +511,16 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
     if (gq->op != TCCIR_OP_JUMPIF)
       return 0;
     int fixup_pos = (int)tcc_ir_op_dest_imm(ir, gq);
+    int eb = (update_cfg && cfg && fixup_pos >= 0 && fixup_pos < cfg->num_instrs)
+                 ? cfg->instr_to_block[fixup_pos]
+                 : -1;
     if (insert_instr_at(ir, fixup_pos, TCCIR_OP_ADD, sub_dest, sub_src1, sub_src2) < 0)
       return 0;
+    if (eb >= 0)
+    {
+      tcc_ir_cfg_note_insert_in_block(cfg, fixup_pos, eb);
+      ir->compact_instructions[fixup_pos + 1].is_jump_target = 0;
+    }
     gq = &ir->compact_instructions[guard_jmpif + 1]; /* the insert may realloc */
     ir->compact_instructions[fixup_pos].is_jump_target = 1;
     IROperand tgt;
@@ -349,4 +530,10 @@ int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
     tcc_ir_op_set_dest(ir, gq, tgt);
   }
   return 1;
+}
+
+int dtc_try_region(TCCIRState *ir, IRCFG *cfg, const uint8_t *member,
+                   int start, int end, int header_idx)
+{
+  return dtc_try_region_cfg(ir, cfg, member, start, end, header_idx, 0);
 }

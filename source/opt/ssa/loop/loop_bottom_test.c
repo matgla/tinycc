@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* ssa:loop_bottom_test — the second half of loop rotation, for the one shape
@@ -226,6 +236,52 @@ static int lbt_body_profitable(const TCCIRState *ir, int from, int to, int32_t v
   return 1;
 }
 
+/* Does the SHL/MUL at I scale an address -- its result added into a value the
+ * body dereferences (`a <- base ADD t; *a`)?  A multiply of DATA
+ * (`in[i] * scale`) is no addressing mode and costs the access nothing. */
+static int lbt_feeds_address(const TCCIRState *ir, int from, int to, int i)
+{
+  IROperand d = tcc_ir_op_get_dest(ir, &ir->compact_instructions[i]);
+  int32_t t = irop_has_vreg(d) ? irop_get_vreg(d) : -1;
+  if (t < 0 || d.is_lval)
+    return 1;
+  for (int j = from; j <= to; j++)
+  {
+    const IRQuadCompact *aq = &ir->compact_instructions[j];
+    if (aq->op != TCCIR_OP_ADD)
+      continue;
+    if (tcc_ir_op_src1_vreg(ir, aq) != t && tcc_ir_op_src2_vreg(ir, aq) != t)
+      continue;
+    IROperand ad = tcc_ir_op_get_dest(ir, aq);
+    int32_t a = irop_has_vreg(ad) ? irop_get_vreg(ad) : -1;
+    if (a < 0 || ad.is_lval)
+      return 1;
+    for (int k = from; k <= to; k++)
+    {
+      const IRQuadCompact *mq = &ir->compact_instructions[k];
+      if (mq->op == TCCIR_OP_NOP)
+        continue;
+      for (int side = 0; side < 3; side++)
+      {
+        if (side == 0 ? !irop_config[mq->op].has_dest
+                      : side == 1 ? !irop_config[mq->op].has_src1 : !irop_config[mq->op].has_src2)
+          continue;
+        IROperand o = side == 0 ? tcc_ir_op_get_dest(ir, mq)
+                                : side == 1 ? tcc_ir_op_get_src1(ir, mq) : tcc_ir_op_get_src2(ir, mq);
+        if (!irop_has_vreg(o) || irop_get_vreg(o) != a)
+          continue;
+        /* an address slot: dereferenced, or an indexed access's base/index
+           (LOAD_INDEXED: src1, src2; STORE_INDEXED: dest, src2) -- not the
+           value loaded or stored */
+        if (o.is_lval || (mq->op == TCCIR_OP_LOAD_INDEXED && side != 0) ||
+            (mq->op == TCCIR_OP_STORE_INDEXED && side != 1))
+          return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* A register-scaled access -- `ldr rd,[rn,rm,lsl #k]`, whether already fused
  * into an indexed op or still open as `t <- i SHL #k; a <- base ADD t; *a`.
  * The M33 charges an extra cycle for it that QEMU's icount does not
@@ -244,7 +300,7 @@ static int lbt_body_has_scaled_index(const TCCIRState *ir, int from, int to)
         return 1;
       continue;
     }
-    if (op == TCCIR_OP_SHL || op == TCCIR_OP_MUL)
+    if ((op == TCCIR_OP_SHL || op == TCCIR_OP_MUL) && lbt_feeds_address(ir, from, to, i))
       return 1;
   }
   return 0;
@@ -737,6 +793,35 @@ static void lhd_rename_src(const LhdRename *r, IROperand *op)
     }
 }
 
+static int lhd_out_of_span_arm_has_call(TCCIRState *ir, int start, int hi, int be)
+{
+  int n = ir->next_instruction_index;
+  int returns_to_loop = 0, has_call = 0;
+  for (int p = start, steps = 0; p >= 0 && p < n && steps < 64; p++, steps++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[p];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID)
+      has_call = 1;
+    else if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID ||
+             q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
+      break;
+    else if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
+    {
+      int dest = (int)tcc_ir_op_dest_imm(ir, q);
+      if (dest >= hi && dest <= be)
+      {
+        returns_to_loop = 1;
+        break;
+      }
+      if (q->op == TCCIR_OP_JUMP)
+        break;
+    }
+  }
+  return returns_to_loop && has_call;
+}
+
 static int lhd_try_backedge(TCCIRState *ir, int be)
 {
   int n = ir->next_instruction_index;
@@ -839,7 +924,7 @@ static int lhd_try_backedge(TCCIRState *ir, int be)
    * too (bench_indirect_calls, +8%). */
   {
     const int exit_land = lbt_skip_nops(ir, exit_target);
-    int body_branches = 0, second_exit = 0;
+    int body_branches = 0, second_exit = 0, outer_back = 0;
     for (int k = hi; k < be; k++)
     {
       const IRQuadCompact *q = &ir->compact_instructions[k];
@@ -851,10 +936,19 @@ static int lhd_try_backedge(TCCIRState *ir, int be)
         continue;
       body_branches++;
       const int t = (int)tcc_ir_op_dest_imm(ir, q);
+      if (t >= 0 && t < hi)
+        outer_back = 1;
       if (t < 0 || ((t < hi || t > be) && lbt_skip_nops(ir, t) != exit_land))
+      {
+        if (t > be && lhd_out_of_span_arm_has_call(ir, lbt_skip_nops(ir, t), hi, be))
+          return 0;
         second_exit = 1;
+      }
     }
-    if (ncost == 0 && (!body_branches || second_exit))
+    /* Allow a single-branch early-exit scan (`while (i < n) { if (hit) found; i++; }`,
+     * such as find_zero/name_len), while rejecting multi-branch/outer-exit loops
+     * like binary_search. */
+    if (ncost == 0 && (!body_branches || (second_exit && (body_branches > 1 || outer_back))))
       return 0;
   }
 
@@ -1155,7 +1249,9 @@ int ssa_opt_loop_header_dup(TCCIRState *ir)
 {
   if (!ir || ir->next_instruction_index == 0)
     return 0;
-  if (ir->func_has_label_addr)
+  /* an asm goto's labels are anchored on instructions this rewrites, and its
+   * edges are not among the jump targets the guards are checked against */
+  if (ir->func_has_label_addr || ir->func_has_asm_goto)
     return 0;
   for (int i = 0; i < ir->next_instruction_index; i++)
     if (ir->compact_instructions[i].op == TCCIR_OP_IJUMP)

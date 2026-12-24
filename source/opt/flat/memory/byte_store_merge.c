@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -331,7 +341,7 @@ int tcc_ir_opt_byte_store_merge(TCCIRState *ir)
   int n = ir->next_instruction_index;
   int changes = 0;
 
-  if (n == 0)
+  if (n == 0 || ir->func_has_label_addr)
     return 0;
 
   /* rse_resolve_store_addr resolves a TEMP base through this map; without it
@@ -627,7 +637,7 @@ static int cmd_is_aligned_memcpy(TCCIRState *ir, IRQuadCompact *q)
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   return ir_opt_name_in(name, "__aeabi_memcpy4\0__aeabi_memcpy8\0__aeabi_memmove4\0__aeabi_memmove8\0");
@@ -972,11 +982,26 @@ static int cmd_try_one(TCCIRState *ir, int ci)
     rel += w;
   }
 
+  /* A load inside the region reads memory that may be aliased by D: moving a
+     dest store above it would change what the load reads.  Find the last such
+     load; only slots after it are eligible for the new stores. */
+  int last_load = -1;
+  for (int i = fill_lo; i <= ci; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_LOAD_INDEXED ||
+        q->op == TCCIR_OP_LOAD_POSTINC)
+      last_load = i;
+  }
+
   /* Slots = collected fills + 3 params + call, ascending. Descriptors go into
      the LAST n_desc so the new stores stay at the original copy point. */
   int slots[CMD_MAX_BYTES + 4];
   int n_slots = 0;
-  for (int i = fill_lo; i <= ci && n_slots < (int)(sizeof(slots) / sizeof(slots[0])); i++)
+  int slot_lo = fill_lo;
+  if (last_load + 1 > slot_lo)
+    slot_lo = last_load + 1;
+  for (int i = slot_lo; i <= ci && n_slots < (int)(sizeof(slots) / sizeof(slots[0])); i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     int is_fill = 0;

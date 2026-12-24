@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -58,8 +68,8 @@ typedef struct {
   /* Some volatile access touches the frame (volatile_frame_access). */
   int vol_done;
   int vol_frame;
-  int asm_back_done;
-  int asm_back;
+  int hidden_back_done;
+  int hidden_back;
 } SCCPState;
 
 static SCCPCell *sccp_cell(SCCPState *s, int32_t vreg)
@@ -270,7 +280,7 @@ static int sccp_store_target_off(IRSSAOptCtx *ctx, IRQuadCompact *sq,
   if (sq->op == TCCIR_OP_STORE_INDEXED) {
     int off = sccp_indirect_slot(ctx, sq, SSA_OPT_INDIRECT_DEST);
     if (off != INT_MIN && out_btype)
-      *out_btype = irop_get_btype(sd);
+      *out_btype = irop_get_btype(tcc_ir_op_get_src1(ir, sq)); /* the value's width, not the base's */
     return off;
   }
   return INT_MIN;
@@ -422,23 +432,9 @@ static int sccp_op_writes_opaque_memory(TccIrOp op)
  * object the frontend did not record) the answer is the whole frame. */
 static void sccp_frame_extent(SCCPState *s, int off, int *lo, int *hi)
 {
-  int l1 = 0, h1 = 0, l2 = 0, h2 = 0;
-  int a = tcc_ir_frame_object_at(s->ctx->ir, off, &l1, &h1);
-  int b = off > INT_MIN && tcc_ir_frame_object_at(s->ctx->ir, off - 1, &l2, &h2);
-  if (!a && !b) {
+  if (!tcc_ir_frame_addr_extent(s->ctx->ir, off, lo, hi)) {
     *lo = INT_MIN;
     *hi = INT_MAX;
-    return;
-  }
-  if (a && b) {
-    *lo = l1 < l2 ? l1 : l2;
-    *hi = h1 > h2 ? h1 : h2;
-  } else if (a) {
-    *lo = l1;
-    *hi = h1;
-  } else {
-    *lo = l2;
-    *hi = h2;
   }
 }
 
@@ -774,6 +770,8 @@ static int sccp_loop_clobbers_slot(SCCPState *s, int load_idx, int soff, int loa
     s->loops = tcc_ir_detect_loops(s->ctx->ir);
     s->loops_done = 1;
   }
+  if (s->loops && s->loops->incomplete)
+    return 1; /* some cycle is in no reported loop */
   if (!s->loops || s->loops->num_loops == 0)
     return 0;
   int load_size = sccp_btype_bytes(load_btype);
@@ -842,6 +840,8 @@ static int sccp_loop_writes_slot_between(SCCPState *s, int from_idx, int to_idx,
     s->loops = tcc_ir_detect_loops(s->ctx->ir);
     s->loops_done = 1;
   }
+  if (s->loops && s->loops->incomplete)
+    return 1; /* some cycle is in no reported loop */
   if (!s->loops || s->loops->num_loops == 0)
     return 0;
   int load_size = sccp_btype_bytes(load_btype);
@@ -948,29 +948,119 @@ static int sccp_volatile_frame_access(SCCPState *s)
   return s->vol_frame;
 }
 
-/* Does an asm goto jump back to a label at or above it?  The loop scans here
- * (tcc_ir_detect_loops) know only JUMP/JUMPIF back edges, so a slot written in
- * such a loop would read as the value stored before it. */
-static int sccp_has_asm_goto_back_edge(SCCPState *s)
+/* Does the jump table at `at` close a cycle without any JUMP/JUMPIF back edge:
+ * does a target at or above it get back to it by going only downwards?  That is
+ * a state machine whose dispatch is laid out below its cases.  A cycle that
+ * takes a jump backwards is in a reported loop. */
+static int sccp_switch_table_closes_cycle(TCCIRState *ir, int at)
 {
-  if (s->asm_back_done)
-    return s->asm_back;
-  s->asm_back_done = 1;
+  IRQuadCompact *tq = &ir->compact_instructions[at];
+  int id = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, tq));
+  if (id < 0 || id >= ir->num_switch_tables)
+    return 1;
+  unsigned char *reaches = tcc_mallocz(at + 1);
+  reaches[at] = 1;
+  for (int i = at - 1; i >= 0; i--)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+      continue;
+    if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
+    {
+      int t = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_dest(ir, q));
+      reaches[i] = (t > i && t <= at && reaches[t]) || (q->op == TCCIR_OP_JUMPIF && reaches[i + 1]);
+    }
+    else if (q->op == TCCIR_OP_SWITCH_TABLE)
+      reaches[i] = 1; /* an inner switch: assume one of its cases gets there */
+    else
+      reaches[i] = reaches[i + 1];
+  }
+  const TCCIRSwitchTable *table = &ir->switch_tables[id];
+  int closes = table->default_target >= 0 && table->default_target <= at && reaches[table->default_target];
+  for (int k = 0; k < table->num_entries && !closes; k++)
+    closes = table->targets[k] >= 0 && table->targets[k] <= at && reaches[table->targets[k]];
+  tcc_free(reaches);
+  return closes;
+}
+
+/* Is there a cycle the loop scans here cannot see?  tcc_ir_detect_loops knows
+ * only JUMP/JUMPIF back edges, so a slot written in a loop closed some other way
+ * would read as the value stored before it. */
+static int sccp_has_hidden_back_edge(SCCPState *s)
+{
+  if (s->hidden_back_done)
+    return s->hidden_back;
+  s->hidden_back_done = 1;
   TCCIRState *ir = s->ctx->ir;
-  if (!ir->func_has_asm_goto)
+  const unsigned feat = ir_opt_fn_features(ir);
+  /* where a computed goto goes is not known */
+  if (feat & IR_FN_IJUMP)
+    return s->hidden_back = 1;
+  if (!(feat & IR_FN_SWITCH_TABLE) && !ir->func_has_asm_goto)
     return 0;
-  for (int i = 0; i < ir->next_instruction_index && !s->asm_back; i++)
-    for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, &ir->compact_instructions[i], k)) >= 0; k++)
+  for (int i = 0; i < ir->next_instruction_index && !s->hidden_back; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_SWITCH_TABLE)
+      s->hidden_back = sccp_switch_table_closes_cycle(ir, i);
+    for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
       if (t <= i)
-        s->asm_back = 1;
-  return s->asm_back;
+        s->hidden_back = 1;
+  }
+  return s->hidden_back;
+}
+
+/* Return 1 if any CFG predecessor path from load_block back to store_block
+ * visits a block laid out outside [store_block, load_block] in IR index order.
+ * The linear scans in sccp_no_aliasing_between / sccp_resolved_stack_write_between
+ * only inspect (store_idx, load_idx), so a backward jump to code placed below
+ * store_idx (or above load_idx) can hide a clobbering write from them. */
+static int sccp_path_leaves_linear_range(IRCFG *cfg, int store_block, int load_block)
+{
+  if (store_block < 0 || load_block < 0 || store_block == load_block)
+    return 0;
+  const int nb = cfg->num_blocks;
+  if (nb <= 0)
+    return 0;
+  const int lo = cfg->blocks[store_block].start_idx;
+  const int hi = cfg->blocks[load_block].end_idx;
+  uint8_t *seen = tcc_mallocz((size_t)(nb + 7) / 8);
+  int *stack = tcc_malloc((size_t)nb * sizeof(int));
+  int sp = 0;
+  int leaves = 0;
+
+  seen[load_block >> 3] |= (uint8_t)(1u << (load_block & 7));
+  stack[sp++] = load_block;
+  while (sp > 0) {
+    int b = stack[--sp];
+    const IRBasicBlock *bb = &cfg->blocks[b];
+    for (int pi = 0; pi < bb->num_preds; pi++) {
+      int p = bb->preds[pi];
+      if (p < 0 || p >= nb || p == store_block)
+        continue;
+      if (seen[p >> 3] & (uint8_t)(1u << (p & 7)))
+        continue;
+      const IRBasicBlock *pb = &cfg->blocks[p];
+      if (pb->start_idx < lo || pb->end_idx > hi) {
+        leaves = 1;
+        break;
+      }
+      seen[p >> 3] |= (uint8_t)(1u << (p & 7));
+      stack[sp++] = p;
+    }
+    if (leaves)
+      break;
+  }
+  tcc_free(stack);
+  tcc_free(seen);
+  return leaves;
 }
 
 static int sccp_resolve_stack_load_raw(SCCPState *s, int soff, int load_btype,
                                        int instr_idx, int64_t *out, int *dep_pos)
 {
   IRCFG *cfg = s->ctx->cfg;
-  if (sccp_volatile_frame_access(s) || sccp_has_asm_goto_back_edge(s))
+  if (sccp_volatile_frame_access(s) || sccp_has_hidden_back_edge(s))
     return SCCP_BOTTOM;
   int block = cfg->instr_to_block[instr_idx];
   IRBasicBlock *bb = &cfg->blocks[block];
@@ -1016,7 +1106,9 @@ static int sccp_resolve_stack_load_raw(SCCPState *s, int soff, int load_btype,
       int store_block = cfg->instr_to_block[matched_idx];
       int aliases_between = 0;
       if (matched_idx >= 0) {
-        if (store_block == entry_block)
+        if (sccp_path_leaves_linear_range(cfg, store_block, block))
+          aliases_between = 1;
+        else if (store_block == entry_block)
           aliases_between = sccp_resolved_stack_write_between(s, matched_idx, instr_idx, soff, load_btype);
         else
           aliases_between = !sccp_no_aliasing_between(s, matched_idx, instr_idx, soff, load_btype);
@@ -1303,21 +1395,19 @@ int ssa_opt_eval_binary(int op, int64_t v1, int64_t v2, int64_t *result, int is_
   return sccp_eval_binary(op, v1, v2, result, is_64);
 }
 
-static int sccp_eval_cond(int64_t v1, int64_t v2, int tok)
+static int sccp_apply_barrel(uint8_t bs, int64_t *v2_inout)
 {
-  switch (tok) {
-  case 0x94: return v1 == v2;
-  case 0x95: return v1 != v2;
-  case 0x9c: return v1 < v2;
-  case 0x9d: return v1 >= v2;
-  case 0x9e: return v1 <= v2;
-  case 0x9f: return v1 > v2;
-  case 0x92: return (uint64_t)v1 < (uint64_t)v2;
-  case 0x93: return (uint64_t)v1 >= (uint64_t)v2;
-  case 0x96: return (uint64_t)v1 <= (uint64_t)v2;
-  case 0x97: return (uint64_t)v1 > (uint64_t)v2;
-  default: return -1;
+  uint32_t m = (uint32_t)(uint64_t)(*v2_inout);
+  unsigned amount = bs & 0x1Fu;
+  switch (bs >> 5) {
+  case 1: m <<= amount; break;
+  case 2: m = (amount == 0) ? 0u : (m >> amount); break;
+  case 3: m = (uint32_t)((int32_t)m >> (amount == 0 ? 31u : amount)); break;
+  case 4: m = amount ? ((m >> amount) | (m << (32u - amount))) : m; break;
+  default: return 0;
   }
+  *v2_inout = (int64_t)(int32_t)m;
+  return 1;
 }
 
 static void sccp_visit_phi(SCCPState *s, IRPhiNode *phi, int block)
@@ -1435,14 +1525,16 @@ static void sccp_visit_instr(SCCPState *s, int idx)
       goto handle_control_flow;
     }
 
-    /* A fused barrel shift is invisible in the operands: never evaluate it. */
-    if (tcc_ir_barrel_shift_at(ir, q)) {
+    /* Evaluated in evaluate_compare_condition/sccp_eval_insn when barrel_shifts[] holds the shift. */
+    uint8_t bs = tcc_ir_barrel_shift_at(ir, q);
+    int is_64 = (dest.btype == IROP_BTYPE_INT64);
+    if (bs && (is_64 || (q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB &&
+                          q->op != TCCIR_OP_AND && q->op != TCCIR_OP_OR &&
+                          q->op != TCCIR_OP_XOR))) {
       if (sccp_set_bottom(dest_cell))
         sccp_add_ssa(s, TCCIR_DECODE_VREG_POSITION(dest_vr));
       goto handle_control_flow;
     }
-
-    int is_64 = (dest.btype == IROP_BTYPE_INT64);
 
     if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_STORE) {
       IROperand src = tcc_ir_op_get_src1(ir, q);
@@ -1490,9 +1582,26 @@ static void sccp_visit_instr(SCCPState *s, int idx)
         goto handle_control_flow;
       }
 
+      /* The lattice keeps a word sign-extended.  As an operand of a 64-bit
+       * operation it may be read zero-extended (the halves of a split
+       * counter), and which is not known here: a negative one is no constant. */
+      if (is_64)
+      {
+        const int shift = q->op == TCCIR_OP_SHL || q->op == TCCIR_OP_SHR || q->op == TCCIR_OP_SAR;
+        if ((irop_get_btype(src1) != IROP_BTYPE_INT64 && (v1 < 0 || v1 > INT32_MAX)) ||
+            (!shift && irop_get_btype(src2) != IROP_BTYPE_INT64 && (v2 < 0 || v2 > INT32_MAX)))
+        {
+          if (sccp_set_bottom(dest_cell))
+            sccp_add_ssa(s, TCCIR_DECODE_VREG_POSITION(dest_vr));
+          goto handle_control_flow;
+        }
+      }
+
       int64_t result;
       int changed;
-      if (sccp_eval_binary(q->op, v1, v2, &result, is_64))
+      if (bs && !sccp_apply_barrel(bs, &v2))
+        changed = sccp_set_bottom(dest_cell);
+      else if (sccp_eval_binary(q->op, v1, v2, &result, is_64))
         changed = sccp_meet(dest_cell, result);
       else
         changed = sccp_set_bottom(dest_cell);
@@ -1504,7 +1613,9 @@ static void sccp_visit_instr(SCCPState *s, int idx)
     if (q->op == TCCIR_OP_LOAD && irop_config[q->op].has_src1) {
       IROperand src = tcc_ir_op_get_src1(ir, q);
       int32_t svr = irop_get_vreg(src);
-      if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_VAR) {
+      /* `V***DEREF***` reads where V points, not V */
+      if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_VAR &&
+          !(src.tag == IROP_TAG_VREG && src.is_lval && !irop_is_local(src))) {
         int64_t val;
         int dep_src_pos;
         int st = sccp_resolve_var(s, src, idx, &val, &dep_src_pos);
@@ -1620,25 +1731,11 @@ handle_control_flow:
           int bs_ok = 1;
           uint8_t cbs = tcc_ir_barrel_shift_at(ir, cmp_q);
           if (cbs) {
-            if (cmp_btype == IROP_BTYPE_INT64) {
+            if (cmp_btype == IROP_BTYPE_INT64 || !sccp_apply_barrel(cbs, &v2))
               bs_ok = 0;
-            } else {
-              uint32_t m = (uint32_t)v2;
-              int amount = cbs & 0x1F;
-              switch (cbs >> 5) {
-              case 1: m = m << amount; break;
-              case 2: m = m >> amount; break;
-              case 3: m = (m >> amount) |
-                          (((m & 0x80000000u) && amount) ? ~(0xFFFFFFFFu >> amount) : 0u);
-                break;
-              case 4: m = amount ? ((m >> amount) | (m << (32 - amount))) : m; break;
-              default: bs_ok = 0; break;
-              }
-              v2 = (int64_t)(int32_t)m;
-            }
           }
           int tok = (int)tcc_ir_op_src1_imm(ir, q);
-          int result = bs_ok ? sccp_eval_cond(v1, v2, tok) : -1;
+          int result = bs_ok ? evaluate_compare_condition(v1, v2, tok) : -1;
           if (result >= 0) {
             if (result)
               sccp_add_cfg_edge(s, block, target_block);
@@ -1815,6 +1912,15 @@ static int sccp_materialize_const_phis(SCCPState *s)
             tcc_ir_op_src2_vreg(ir, uq) == dvr)
           in_src = 1;
         if (!in_src) { ok = 0; break; }   /* dest/accum/other position */
+        /* a use as an address must keep its dereference */
+        if ((irop_config[uq->op].has_src1 && tcc_ir_op_src1_vreg(ir, uq) == dvr && tcc_ir_op_get_src1(ir, uq).is_lval) ||
+            (irop_config[uq->op].has_src2 && tcc_ir_op_src2_vreg(ir, uq) == dvr && tcc_ir_op_get_src2(ir, uq).is_lval))
+        { ok = 0; break; }
+        /* the base of a store is not rewritten, even when the value is */
+        if ((uq->op == TCCIR_OP_STORE_INDEXED || uq->op == TCCIR_OP_STORE_POSTINC ||
+             (uq->op == TCCIR_OP_STORE && tcc_ir_op_dest_is_lval(ir, uq))) &&
+            tcc_ir_op_dest_vreg(ir, uq) == dvr)
+        { ok = 0; break; }
       }
       if (!ok) {
         pp = &phi->next;
@@ -1909,6 +2015,8 @@ static int sccp_apply(SCCPState *s)
       if (svi) ssa_opt_remove_use_instr(svi, vi->def_instr);
     }
 
+    if (ir->barrel_shifts && q->orig_index >= 0 && q->orig_index < ir->barrel_shifts_len)
+      ir->barrel_shifts[q->orig_index] = 0;
     q->op = TCCIR_OP_ASSIGN;
     tcc_ir_set_src1(ir, vi->def_instr, imm);
     tcc_ir_set_src2_none(ir, vi->def_instr);
@@ -2007,6 +2115,9 @@ static int sccp_apply(SCCPState *s)
               if (kdv >= 0 &&
                   TCCIR_DECODE_VREG_TYPE(kdv) == TCCIR_VREG_TYPE_VAR &&
                   TCCIR_DECODE_VREG_POSITION(kdv) == var_pos) {
+                /* `*V = x` writes where V points (V itself, maybe): stop */
+                if (kd.is_lval && !irop_is_local(kd))
+                  break;
                 if (kq->op == TCCIR_OP_ASSIGN || kq->op == TCCIR_OP_STORE) {
                   IROperand ks = tcc_ir_op_get_src1(ir, kq);
                   if (irop_is_immediate(ks) && !ks.is_lval) {
@@ -2130,14 +2241,16 @@ int ssa_opt_sccp(IRSSAOptCtx *ctx)
     int li = entry->end_idx - 1;
     while (li >= entry->start_idx && ctx->ir->compact_instructions[li].op == TCCIR_OP_NOP)
       li--;
+    int ends_with_terminator = 0;
     if (li >= entry->start_idx) {
-      IRQuadCompact *last = &ctx->ir->compact_instructions[li];
-      if (last->op != TCCIR_OP_JUMP && last->op != TCCIR_OP_JUMPIF &&
-          last->op != TCCIR_OP_IJUMP && last->op != TCCIR_OP_RETURNVALUE &&
-          last->op != TCCIR_OP_RETURNVOID && last->op != TCCIR_OP_SWITCH_TABLE) {
-        for (int si = 0; si < entry->num_succs; si++)
-          sccp_add_cfg_edge(&s, 0, entry->succs[si]);
-      }
+      int lop = ctx->ir->compact_instructions[li].op;
+      ends_with_terminator = (lop == TCCIR_OP_JUMP || lop == TCCIR_OP_JUMPIF ||
+                              lop == TCCIR_OP_IJUMP || lop == TCCIR_OP_RETURNVALUE ||
+                              lop == TCCIR_OP_RETURNVOID || lop == TCCIR_OP_SWITCH_TABLE);
+    }
+    if (!ends_with_terminator) {
+      for (int si = 0; si < entry->num_succs; si++)
+        sccp_add_cfg_edge(&s, 0, entry->succs[si]);
     }
   }
 

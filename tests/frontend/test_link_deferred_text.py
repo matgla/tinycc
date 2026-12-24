@@ -142,3 +142,38 @@ def test_a_static_function_named_like_an_objects_keeps_its_code(tcc, tmp_path, l
     text = section_bytes(out.read_bytes(), ".text")
     assert section_bytes(lib.read_bytes(), ".text.twin") in text
     assert section_bytes(main_obj.read_bytes(), ".text.twin") in text
+
+
+FAR_SCRIPT = """MEMORY {
+  FLASH (rx) : ORIGIN = 0x10000000, LENGTH = 1M
+  RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 256K
+}
+ENTRY(_start)
+SECTIONS {
+  .text : { *(.text*) } > FLASH
+  .fast : { *(.fast*) } > RAM AT> FLASH
+  .data : { *(.data*) } > RAM AT> FLASH
+  .bss : { *(.bss*) } > RAM
+}
+"""
+
+
+def test_a_far_call_from_a_function_left_on_disk_gets_a_veneer(tcc, tmp_path):
+    """Which branches need one is decided before the bytes are read in."""
+    fast = "__attribute__((section(\".fast\"), noinline)) int fast(int x) { return x + 1; }\n"
+    callers = "extern int fast(int);\n" + "".join(
+        f"int far_{i}(int x) {{ return fast(x) * {i + 3}; }}\nint tail_{i}(int x) {{ return fast(x + {i}); }}\n"
+        for i in range(4))
+    main = ("".join(f"extern int far_{i}(int), tail_{i}(int);\n" for i in range(4)) + "int _start(void) { return "
+            + " + ".join(f"far_{i}({i}) + tail_{i}({i})" for i in range(4)) + "; }\n")
+    script = tmp_path / "far.ld"
+    script.write_text(FAR_SCRIPT)
+    r, out = link(tcc, tmp_path, "-T", script, build(tcc, tmp_path, main, "main"),
+                  build(tcc, tmp_path, callers, "callers"), build(tcc, tmp_path, fast, "fast"))
+    assert r.returncode == 0 and not r.stderr, r.stderr
+    data = out.read_bytes()
+    secs = sections(data)
+    text = section_bytes(data, ".text")
+    # ldr.w pc, [pc, #0] and the callee's address, one for all the callers
+    veneer = b"\xdf\xf8\x00\xf0" + struct.pack("<I", secs[".fast"][3] | 1)
+    assert text.count(veneer) == 1

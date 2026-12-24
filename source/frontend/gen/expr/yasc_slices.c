@@ -9,7 +9,7 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
-/* yasc_slices.c -- yasc's slices (docs/plans/yasc_slices.md).
+/* yasc_slices.c -- yasc's slices (docs/yasc/slices.md).
  *
  * `[]T` is a pointer and a length that go together: `s[i]` is checked
  * against `s.len` (a trap otherwise, at every -O; the optimizer drops the
@@ -33,7 +33,14 @@
 
 #include "gen_priv.h"
 
+/* Interned slice nodes: Syms from the pools tccgen_finish frees, so
+ * yasc_slices_reset drops the list. */
 static Sym *slice_nodes;
+
+void yasc_slices_reset(void)
+{
+  slice_nodes = NULL;
+}
 
 ST_FUNC int type_is_slice(CType *type)
 {
@@ -70,8 +77,9 @@ static void slice_type(CType *type, const CType *elem, int sentinel)
 }
 
 /* `[]` (or `[:0]`) before the declaration's type: wrap what the declarator
- * built before its first function or array derivation, as `!T` (type_decl) */
-void yasc_slice_wrap(CType *type, int sentinel)
+ * built before its first function or array derivation, as `!T` (type_decl).
+ * QUALS: the slice's own const and volatile (`const []T`) */
+void yasc_slice_wrap(CType *type, int sentinel, int quals)
 {
   const int bt = type->t & VT_BTYPE;
   int align;
@@ -88,6 +96,7 @@ void yasc_slice_wrap(CType *type, int sentinel)
   }
   CType elem = *type;
   slice_type(type, &elem, sentinel);
+  type->t |= quals;
 }
 
 /* "[]T" / "[:0]T" for type_to_str */
@@ -95,7 +104,9 @@ int yasc_slice_to_str(char *buf, int buf_size, CType *type, const char *varstr)
 {
   if (!type_is_slice(type))
     return 0;
-  const char *pre = slice_sentinel(type) ? "[:0]" : "[]";
+  char pre[32];
+  snprintf(pre, sizeof pre, "%s%s%s", (type->t & VT_CONSTANT) ? "const " : "",
+           (type->t & VT_VOLATILE) ? "volatile " : "", slice_sentinel(type) ? "[:0]" : "[]");
   pstrcpy(buf, buf_size, pre);
   type_to_str(buf + strlen(pre), buf_size - (int)strlen(pre), slice_elem(type), varstr);
   return 1;
@@ -111,19 +122,22 @@ ST_FUNC void yasc_slice_misuse(void)
 
 static void as_u64(void)
 {
-  vtop->type.t = VT_LLONG | VT_UNSIGNED;
+  vtop->type.t = VT_LLONG | VT_UNSIGNED | (vtop->type.t & VT_VOLATILE);
   vtop->type.ref = NULL;
 }
 
 /* vtop: a slice -> a value both halves can be read from twice: a variable
  * stays (each read loads the same value), anything else goes to an
  * anonymous local (SSA promotes it), as ubsan_fix does for 64-bit values --
+ * a volatile one too: it is read once, or ptr and len could come apart --
  * copies of one register pair on the value stack must not each extend it. */
 static void slice_fix(void)
 {
   TCCIRState *ir = tcc_state->ir;
-  const CType t = vtop->type;
-  if ((vtop->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop->sym && !vtop->sym->a.addrtaken)
+  CType t = vtop->type;
+  t.t &= ~VT_VOLATILE;
+  if ((vtop->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && vtop->sym && !vtop->sym->a.addrtaken &&
+      !(vtop->type.t & VT_VOLATILE))
     return;
   int vr = ir ? tcc_ir_get_vreg_var(ir) : -1;
   loc = tcc_ir_frame_alloc(loc, 8, -8);
@@ -174,6 +188,7 @@ static void push_ptr(const SValue *sv, CType *elem)
 static void array_decay(CType *elem)
 {
   CType pt = *elem;
+  const_init_forget_local_addr(vtop);
   if (vtop->r & VT_LVAL)
     gaddrof();
   mk_pointer_yasc(&pt, YASC_VIEW);
@@ -183,6 +198,18 @@ static void array_decay(CType *elem)
 /* stack: ptr (a pointer), len (unsigned) -> a slice of type T */
 static void make_slice(CType *t)
 {
+  /* a static initializer's: no code to build it, the address is a symbol's.
+     The constant keeps both halves (c.i: the addend, the length above it),
+     init_putv writes them */
+  if ((nocode_wanted & DATA_ONLY_WANTED) && (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
+      (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM))
+  {
+    const uint32_t len = (uint32_t)vtop->c.i;
+    vpop();
+    vtop->c.i = (uint32_t)vtop->c.i | (uint64_t)len << 32;
+    vtop->type = *t;
+    return;
+  }
   gen_cast_s(VT_LLONG | VT_UNSIGNED);
   vpushi(32);
   gen_op(TOK_SHL);
@@ -198,6 +225,34 @@ static void index_operand(const char *what)
 {
   if (!is_integer_btype(vtop->type.t & VT_BTYPE) || (vtop->type.t & VT_BTYPE) == VT_PTR)
     tcc_error("%s is an integer", what);
+  if ((vtop->type.t & VT_BTYPE) == VT_LLONG)
+  {
+    /* the whole index: one with a high word is past every length, so it
+       narrows to ~0u, not to its low half */
+    if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+    {
+      if ((unsigned long long)vtop->c.i >> 32)
+        vtop->c.i = 0xffffffffu;
+    }
+    else
+    {
+      gv(RC_INT);
+      vdup();
+      gen_cast_s(VT_LLONG | VT_UNSIGNED);
+      vpushi(32);
+      gen_op(TOK_SHR);
+      gen_cast_s(VT_INT | VT_UNSIGNED);
+      vpushi(0);
+      gen_op(TOK_NE);
+      gen_cast_s(VT_INT | VT_UNSIGNED);
+      vpushi(0);
+      vswap();
+      gen_op('-');
+      vswap();
+      gen_cast_s(VT_INT | VT_UNSIGNED);
+      gen_op('|');
+    }
+  }
   gen_cast_s(VT_INT | VT_UNSIGNED);
   if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
     gv(RC_INT);
@@ -212,7 +267,19 @@ static int elem_converts(CType *d, CType *s)
 {
   if (!compare_types(d, s, 1))
     return 0;
-  return ((s->t & ~d->t) & (VT_CONSTANT | VT_VOLATILE)) == 0;
+  if ((s->t & ~d->t) & (VT_CONSTANT | VT_VOLATILE))
+    return 0;
+  /* a pointer element keeps what it says: no element that may be null as
+     one that is not, none that owns nothing as owned */
+  while ((d->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (s->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && d->ref && s->ref)
+  {
+    const int qd = type_yasc(d), qs = type_yasc(s);
+    if ((qd & (YASC_OWNED | YASC_VIEW)) && (qs & (YASC_OWNED | YASC_VIEW)) && !((qd | qs) & YASC_UNCHECKED) &&
+        (((qs & YASC_MAYBE) && !(qd & YASC_MAYBE)) || ((qd & YASC_OWNED) && !(qs & YASC_OWNED))))
+      return 0;
+    d = pointed_type(d), s = pointed_type(s);
+  }
+  return 1;
 }
 
 /* vtop converted to DT: a slice to a slice, an array to a slice; a slice to
@@ -243,11 +310,14 @@ void yasc_slice_assign(CType *dt)
   }
   if ((st->t & VT_ARRAY) && !(st->t & VT_VLA) && st->ref && st->ref->c >= 0 && elem_converts(slice_elem(dt), &st->ref->type))
   {
-    /* an array holding a string exactly (a literal: its last element its
-       only zero) gives the string; any other array all its elements */
-    int n = st->ref->c, slen;
-    const char *s = try_get_constant_string(vtop, &slen);
-    int string = s && slen + 1 == n;
+    /* a character array holding a string exactly (a literal: its last
+       element its only zero) gives the string; any other array all its
+       elements */
+    int n = st->ref->c, slen = n - 1, string = 0;
+    if ((st->ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_BYTE)
+      string = ((vtop->r & VT_SYM) && vtop->sym && vtop->sym->v >= SYM_FIRST_ANOM &&
+                (vtop->sym->ymod & SYM_STR_LITERAL)) ||
+               (try_get_constant_string(vtop, &slen) && slen + 1 == n);
     if (slice_sentinel(dt) && !string)
       tcc_error("%s to %s: only a string literal is known to end in a zero", b1, b2);
     if (string)
@@ -298,15 +368,21 @@ void yasc_slice_member(void)
  * and a store into it (vstore: `=`, `op=`, `++`, `--`) adds the check
  * `i == len && (T)v != 0` -- nothing when v is a zero constant. */
 int yasc_sentinel_live; /* the note is set: vstore looks */
-static struct
+typedef struct
 {
   SValue elem;      /* the element lvalue slice_index gave */
   SValue base, ix;  /* the slice (slice_fix'ed: read again) and the index */
-} sentinel_note;
+} SentinelNote;
+
+/* every [:0] element indexed in the function: the right side of a store may
+   index others before the store is made */
+static SentinelNote *sentinel_notes;
+static int nb_sentinel_notes, sentinel_notes_cap;
 
 void yasc_sentinel_reset(void)
 {
   yasc_sentinel_live = 0;
+  nb_sentinel_notes = 0;
 }
 
 static int same_lvalue(const SValue *a, const SValue *b)
@@ -333,7 +409,11 @@ static void push_nonzero(const CType *et)
 void yasc_sentinel_store(void)
 {
   TCCIRState *ir = tcc_state->ir;
-  if (!same_lvalue(&vtop[-1], &sentinel_note.elem) || nocode_wanted || !ir)
+  SentinelNote *note = NULL;
+  for (int i = nb_sentinel_notes; i-- > 0 && !note;)
+    if (same_lvalue(&vtop[-1], &sentinel_notes[i].elem))
+      note = &sentinel_notes[i];
+  if (!note || nocode_wanted || !ir)
     return;
   CType et = vtop[-1].type;
   et.t &= ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
@@ -348,8 +428,8 @@ void yasc_sentinel_store(void)
   }
   else
     gv(RC_TYPE(vtop->type.t)); /* read once: a condition, a call */
-  vpushv(&sentinel_note.ix);
-  push_len(&sentinel_note.base);
+  vpushv(&note->ix);
+  push_len(&note->base);
   gen_op(TOK_EQ);
   if (SV_IS_CONST(vtop))
   {
@@ -402,9 +482,15 @@ static void slice_index(void)
   indir();
   if (sentinel && !(slice_elem(&st)->t & VT_CONSTANT))
   {
-    sentinel_note.elem = *vtop;
-    sentinel_note.base = base;
-    sentinel_note.ix = ix;
+    if (nb_sentinel_notes == sentinel_notes_cap)
+    {
+      sentinel_notes_cap = sentinel_notes_cap ? 2 * sentinel_notes_cap : 8;
+      sentinel_notes = tcc_realloc(sentinel_notes, sentinel_notes_cap * sizeof *sentinel_notes);
+    }
+    sentinel_notes[nb_sentinel_notes].elem = *vtop;
+    sentinel_notes[nb_sentinel_notes].base = base;
+    sentinel_notes[nb_sentinel_notes].ix = ix;
+    nb_sentinel_notes++;
     yasc_sentinel_live = 1;
   }
 }

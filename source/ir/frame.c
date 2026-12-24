@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /*
@@ -56,8 +66,9 @@
 #include "opt_utils.h"
 #include <limits.h>
 
-#define FRAME_OBJ_ARG_COPY 1 /* a by-value argument's copy, never user-visible */
-#define FRAME_OBJ_RET_TEMP 2 /* a call's struct result */
+#define FRAME_OBJ_ARG_COPY 1   /* a by-value argument's copy, never user-visible */
+#define FRAME_OBJ_RET_TEMP 2   /* a call's struct result */
+#define FRAME_OBJ_OVERALIGN 4  /* requested alignment > 4 bytes */
 
 static int frame_record(int loc, int size, int mask, int flags)
 {
@@ -85,7 +96,7 @@ static int frame_record(int loc, int size, int mask, int flags)
     o[0] = off;
     o[1] = loc - off;
     o[2] = size > 0 ? size : 1;
-    o[3] = flags;
+    o[3] = flags | (mask < -4 ? FRAME_OBJ_OVERALIGN : 0);
     o[4] = 0;
   }
   return off;
@@ -352,6 +363,42 @@ void tcc_ir_label_sync(TCCIRState *ir)
     label_resolve(ir, &ir->label_pos[IR_LABEL_WORDS * k]);
 }
 
+/* Whether control may enter [lo, hi] from outside other than by a JUMP, a
+ * JUMPIF or falling in: a switch table names a target there, or a label lies
+ * there that a computed goto or an asm goto may take. */
+int tcc_ir_hidden_entry(TCCIRState *ir, int lo, int hi)
+{
+  if (!ir->label_count && !ir->num_switch_tables)
+    return 0;
+  int hidden = ir->func_has_asm_goto;
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    hidden |= q->op == TCCIR_OP_IJUMP;
+    if (q->op != TCCIR_OP_SWITCH_TABLE || (i >= lo && i <= hi))
+      continue;
+    const int id = (int)tcc_ir_op_src2_imm(ir, q);
+    if (id < 0 || id >= ir->num_switch_tables)
+      continue;
+    const TCCIRSwitchTable *t = &ir->switch_tables[id];
+    if (t->default_target >= lo && t->default_target <= hi)
+      return 1;
+    for (int k = 0; t->targets && k < t->num_entries; k++)
+      if (t->targets[k] >= lo && t->targets[k] <= hi)
+        return 1;
+  }
+  if (!hidden)
+    return 0;
+  tcc_ir_label_sync(ir);
+  for (int k = 0; k < ir->label_count; k++)
+  {
+    const int at = ir->label_pos[IR_LABEL_WORDS * k + 1];
+    if (at >= lo && at <= hi)
+      return 1;
+  }
+  return 0;
+}
+
 /* The instruction just inserted at `pos` belongs to the block that started
  * at `pos + 1`: every way into that block -- a branch, a switch entry, a
  * label, which an asm goto names -- now enters at `pos`. */
@@ -389,11 +436,32 @@ void tcc_ir_keep_label_ahead(TCCIRState *ir, int pos)
   }
 }
 
+/* The instruction at `pos` was copied elsewhere and is about to become a NOP:
+ * the labels it anchored stay here.  The copy keeps its orig_index, which the
+ * backend's side tables are keyed by, so the NOP takes a new one. */
+void tcc_ir_labels_stay(TCCIRState *ir, int pos)
+{
+  IRQuadCompact *q = &ir->compact_instructions[pos];
+  const int old = q->orig_index;
+  int fresh = -1;
+  for (int k = 0; k < ir->label_count; k++)
+  {
+    int32_t *l = &ir->label_pos[IR_LABEL_WORDS * k];
+    if (l[2] != old)
+      continue;
+    if (fresh < 0)
+      fresh = q->orig_index = tcc_ir_fresh_orig_index(ir);
+    l[1] = pos;
+    l[2] = fresh;
+  }
+}
+
 /* One instruction was inserted before `before_idx`: an end at or after it
  * moves up, so an insertion right before the end counts as inside the body.
  * Label positions move the same way (as jump targets do). */
 void tcc_ir_frame_scope_insert(TCCIRState *ir, int before_idx)
 {
+  tcc_ir_exec_scope_insert(ir, before_idx);
   for (int k = 0; ir && k < ir->label_count; k++)
     if (ir->label_pos[IR_LABEL_WORDS * k + 1] >= before_idx)
       ir->label_pos[IR_LABEL_WORDS * k + 1]++;
@@ -459,6 +527,21 @@ void tcc_ir_frame_scope_remap(TCCIRState *ir, const int *map, int old_n, int new
   }
 }
 
+/* [d, e) moved down to b, ahead of the code that was at b + 1 .. d - 1. */
+void tcc_ir_frame_scope_rotate(TCCIRState *ir, int b, int d, int e)
+{
+  const int ld = e - d;
+  for (int k = 0; ir && k < ir->frame_obj_count; k++)
+  {
+    int32_t *o = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+    const int end = frame_scope_get(o), start = o[4] - 1;
+    if (end > b + 1 && end <= d)
+      frame_scope_set(o, end + ld);
+    if (start > b && start < d)
+      o[4] += ld;
+  }
+}
+
 /* Instructions lo..hi were duplicated or reordered among themselves (loop
  * unrolling, relayout): a body ending inside may now have code anywhere in
  * that range, so it ends past hi. */
@@ -512,9 +595,19 @@ int tcc_ir_frame_object_size_at(TCCIRState *ir, int start)
   return -1;
 }
 
+int tcc_ir_frame_object_overaligned(TCCIRState *ir, int start)
+{
+  if (!ir || ir->frame_relaid)
+    return 0;
+  for (int k = 0; k < ir->frame_obj_count; k++)
+    if (ir->frame_objs[FRAME_OBJ_WORDS * k] == start)
+      return (ir->frame_objs[FRAME_OBJ_WORDS * k + 3] & FRAME_OBJ_OVERALIGN) != 0;
+  return 0;
+}
+
 int tcc_ir_frame_object_at(TCCIRState *ir, int off, int *lo, int *hi)
 {
-  if (!ir || ir->frame_relaid || !ir->frame_obj_count)
+  if (!ir || !ir->frame_obj_count)
     return 0;
   if (ir->frame_index_objs != ir->frame_obj_count)
   {
@@ -562,6 +655,23 @@ int tcc_ir_frame_object_at(TCCIRState *ir, int off, int *lo, int *hi)
   return 0;
 }
 
+/* The bytes [*lo, *hi) memory reached through an address at OFF may span: the
+ * object there, and the one ending there, as a pointer one past an array's end
+ * can be indexed back into it.  With no object recorded at OFF (a by-value
+ * argument's home has none) the end is not known: *hi is INT_MAX.  0 when the
+ * layout knows neither. */
+int tcc_ir_frame_addr_extent(TCCIRState *ir, int off, int *lo, int *hi)
+{
+  int l, h;
+  int at = tcc_ir_frame_object_at(ir, off, lo, hi);
+  if (off == INT_MIN || !tcc_ir_frame_object_at(ir, off - 1, &l, &h))
+    return at;
+  *lo = l;
+  if (!at)
+    *hi = INT_MAX;
+  return 1;
+}
+
 /* GCC's list (special_function_p), leading underscores ignored. */
 static int frame_name_returns_twice(const char *name)
 {
@@ -591,7 +701,13 @@ int tcc_ir_calls_returns_twice(TCCIRState *ir)
     if (irop_get_tag(callee) != IROP_TAG_SYMREF)
       continue;
     Sym *sym = irop_get_sym_ex(ir, callee);
-    if (sym && frame_name_returns_twice(get_tok_str(sym->v, NULL)))
+    if (!sym)
+      continue;
+    /* by the attribute, or the name of what is called: an asm label (a yasc
+       alias's too) names it */
+    if ((sym->type.t & VT_BTYPE) == VT_FUNC && sym->type.ref && sym->type.ref->f.func_returns_twice)
+      return 1;
+    if (frame_name_returns_twice(get_tok_str(sym->asm_label ? sym->asm_label : sym->v, NULL)))
       return 1;
   }
   return 0;
@@ -949,6 +1065,14 @@ static int frame_op_passes_value(int op)
   case TCCIR_OP_UMULL:
   case TCCIR_OP_UMAAL:
   case TCCIR_OP_SMULL:
+  case TCCIR_OP_SMULBB:
+  case TCCIR_OP_SMULBT:
+  case TCCIR_OP_SMULTB:
+  case TCCIR_OP_SMULTT:
+  case TCCIR_OP_SMLABB:
+  case TCCIR_OP_SMLABT:
+  case TCCIR_OP_SMLATB:
+  case TCCIR_OP_SMLATT:
   case TCCIR_OP_DIV:
   case TCCIR_OP_UDIV:
   case TCCIR_OP_PDIV:
@@ -976,6 +1100,7 @@ static int frame_op_passes_value(int op)
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
     return 1;
   default:
     return 0;
@@ -1035,7 +1160,7 @@ static int frame_callee_nocapture(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return 0;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym); /* the library's, not a same-named function of this unit */
   if (!name)
     return 0;
   for (unsigned k = 0; k < sizeof keeps_none / sizeof keeps_none[0]; k++)
@@ -1085,7 +1210,7 @@ static int frame_callee_arg0_size_index(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return -1;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym); /* the library's, not a same-named function of this unit */
   if (!name)
     return -1;
   for (unsigned k = 0; k < sizeof size2 / sizeof size2[0]; k++)
@@ -1142,6 +1267,13 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF || q->op == TCCIR_OP_SWITCH_TABLE ||
         q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID || q->op == TCCIR_OP_IJUMP)
       leader[i + 1] = 1;
+    else if (q->op == TCCIR_OP_INLINE_ASM)
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+      {
+        if (t < n)
+          leader[t] = 1;
+        leader[i + 1] = 1;
+      }
   }
   for (int i = 0; i < n; i++)
   {
@@ -1166,6 +1298,9 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
     int fall = q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_SWITCH_TABLE && q->op != TCCIR_OP_RETURNVALUE &&
                q->op != TCCIR_OP_RETURNVOID && q->op != TCCIR_OP_IJUMP;
     int extra = q->op == TCCIR_OP_SWITCH_TABLE ? ir->switch_tables[tcc_ir_op_src2_imm(ir, q)].num_entries + 1 : 1;
+    if (q->op == TCCIR_OP_INLINE_ASM)
+      while (tcc_ir_asm_goto_target(ir, q, extra - 1) >= 0)
+        extra++;
     if (nsucc + extra + 1 > scap)
     {
       scap = (nsucc + extra + 1) * 2;
@@ -1185,6 +1320,10 @@ static int frame_rpo(TCCIRState *ir, int n, int *pos, int **be_out, int *nbe_out
         continue;
       }
       int back = pass == 2;
+      if (q->op == TCCIR_OP_INLINE_ASM)
+        for (int k = 0, ti; (ti = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+          if (ti < n && (block_of[ti] <= b) == back)
+            succ[nsucc++] = block_of[ti];
       if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
       {
         int ti = (int)tcc_ir_op_dest_imm(ir, q);
@@ -1364,21 +1503,27 @@ static void frame_ev_add(FrameEvents *ev, int i, int s, int kind, int off, int w
 /* Bytes an access of this operand's type moves, or 0 if unknown. */
 static int frame_btype_width(IROperand op)
 {
+  int w;
   switch (irop_get_btype(op))
   {
   case IROP_BTYPE_INT8:
-    return 1;
+    w = 1;
+    break;
   case IROP_BTYPE_INT16:
-    return 2;
+    w = 2;
+    break;
   case IROP_BTYPE_INT32:
   case IROP_BTYPE_FLOAT32:
-    return 4;
+    w = 4;
+    break;
   case IROP_BTYPE_INT64:
   case IROP_BTYPE_FLOAT64:
-    return 8;
+    w = 8;
+    break;
   default:
     return 0;
   }
+  return op.is_complex ? w * 2 : w;
 }
 
 /* The event for operand `opnd` (classified `kind`, naming segment `t`) of
@@ -1653,7 +1798,7 @@ static int frame_is_copy_helper(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return 0;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym); /* the library's, not a same-named function of this unit */
   for (unsigned k = 0; name && k < sizeof names / sizeof names[0]; k++)
     if (!strcmp(name, names[k]))
       return 1;
@@ -1858,6 +2003,16 @@ static int frame_word_access(FrameLive *fl, int x, int s, int d, int *seg, int *
   return *width > 0 && *rel >= 0 && *rel + *width <= fl->seg[id].size;
 }
 
+/* The call at X gets object OBJ through an argument, pushed wherever. */
+static int frame_call_gets(FrameLive *fl, int x, int obj, const int *param_call)
+{
+  for (int j = 0; j < x; j++)
+    if (fl->ir->compact_instructions[j].op == TCCIR_OP_FUNCPARAMVAL && param_call[j] == x &&
+        frame_insn_touches(fl, j, obj, -1, param_call))
+      return 1;
+  return 0;
+}
+
 /* Whether S and D may share their bytes with the moves mv[0..nmv) deleted:
  * [lo, hi] is straight-line code (one block, no edge back to itself) where
  * S's lifetime ends and D's begins.  Both are run symbolically, as two objects
@@ -1887,7 +2042,8 @@ static int frame_word_copy_sound(FrameLive *fl, int s, int d, int lo, int hi, co
     IRQuadCompact *q = &ir->compact_instructions[x];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    if (fl->seg[d].escaped && (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID))
+    if ((q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID) &&
+        (fl->seg[d].escaped || frame_call_gets(fl, x, s, param_call) || frame_call_gets(fl, x, d, param_call)))
       ok = 0;
     else if (member[x])
     {
@@ -2486,7 +2642,7 @@ static int frame_lifetimes(FrameLive *fl)
           frame_taint_join(fl, id, frame_op_taint(fl, tcc_ir_op_get_src1(ir, q)));
         if (irop_config[op].has_src2)
           frame_taint_join(fl, id, frame_op_taint(fl, tcc_ir_op_get_src2(ir, q)));
-        if (tcc_ir_op_is_mac(op))
+        if (tcc_ir_op_has_value_slot3(op))
           frame_taint_join(fl, id, frame_op_taint(fl, tcc_ir_op_get_accum(ir, q)));
       }
     }
@@ -2635,7 +2791,9 @@ static int frame_lifetimes(FrameLive *fl)
         int c = frame_call_id(ir, enc);
         int idx = TCCIR_DECODE_PARAM_IDX((uint32_t)irop_get_imm64_ex(ir, enc));
         int sret = idx == 0 && c < ir->sret_calls_size && ir->sret_calls[c];
-        if (!fl->seg[t].kind && !sret && !(param_call[i] != i && nocapture[param_call[i]]))
+        /* only a by-value copy is never seen by the callee: `f(g().arr)` passes
+         * the temporary's own address, which may be kept for the full expression */
+        if (fl->seg[t].kind != FRAME_OBJ_ARG_COPY && !sret && !(param_call[i] != i && nocapture[param_call[i]]))
           frame_escape(fl, t);
       }
       break;
@@ -3150,6 +3308,13 @@ static int frame_build_segments(TCCIRState *ir, int bottom, FrameSeg **pseg)
     int off, s;
     if (frame_operand_offset(pool[i], bottom, &off) && (s = frame_seg_find(seg, nseg, off)) >= 0)
       seg[s].live = 1;
+    else if (!pool[i].is_lval && frame_operand_concrete(pool[i], &off) && off == 0 &&
+             nseg > 0 && seg[nseg - 1].end == 0)
+    {
+      /* An address at offset 0 is one past the end of the topmost object. */
+      seg[nseg - 1].live = 1;
+      seg[nseg - 1].pinned = 1;
+    }
   }
   /* Inline asm lowers its operands from the SValues saved with it, which the
    * operand rewrite below never reaches: what they name stays, in place. */
@@ -3277,6 +3442,30 @@ int tcc_ir_frame_relayout(TCCIRState *ir, int *ploc)
     }
     else
       pool[i].u.imm32 = off + seg[s].delta;
+  }
+
+  /* Update frame_objs to reflect the new offsets so post-relayout
+   * tcc_ir_frame_object_at queries (compute_stack_layout) stay valid. */
+  {
+    int kept = 0;
+    for (int k = 0; k < nobj; k++)
+    {
+      int32_t *src = &ir->frame_objs[FRAME_OBJ_WORDS * k];
+      int s = (src[0] >= bottom && src[0] < 0) ? frame_seg_find(seg, nseg, src[0]) : -1;
+      int delta = 0;
+      if (s >= 0)
+      {
+        if (!seg[s].live)
+          continue;
+        delta = seg[s].delta;
+      }
+      int32_t *dst = &ir->frame_objs[FRAME_OBJ_WORDS * kept++];
+      for (int w = 0; w < FRAME_OBJ_WORDS; w++)
+        dst[w] = src[w];
+      dst[0] += delta;
+    }
+    ir->frame_obj_count = kept;
+    ir->frame_index_objs = -1;
   }
 
   tcc_free(seg);

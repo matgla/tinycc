@@ -13,7 +13,6 @@ FLAT_OPT_INC = -I$(TOP)/source/opt/flat -I$(TOP)/source/opt/flat/include \
 FLAT_OPT_SRC = \
 	source/opt/flat/scalar/bool.c \
 	source/opt/flat/scalar/branch.c \
-	source/opt/flat/scalar/stack_bool_diamond.c \
 	source/opt/flat/scalar/const_string_calls.c \
 	source/opt/flat/scalar/const_call_fold.c \
 	source/opt/flat/scalar/addrof_const_fold.c \
@@ -25,23 +24,17 @@ FLAT_OPT_SRC = \
 	source/opt/flat/scalar/narrow_store.c \
 	source/opt/flat/scalar/self_copy.c \
 	source/opt/flat/scalar/var_tmp_fwd.c \
-	source/opt/flat/scalar/inline_param_copy.c \
 	source/opt/flat/scalar/known_bits.c \
 	source/opt/flat/scalar/const_prop_tmp.c \
-	source/opt/flat/scalar/value_tracking.c \
 	source/opt/flat/scalar/const_var_prop.c \
-	source/opt/flat/scalar/const_aggregate.c \
 	source/opt/flat/scalar/switch_collapse.c \
-	source/opt/flat/scalar/add_reassoc.c \
-	source/opt/flat/scalar/cmp_field_fuse.c \
-	source/opt/flat/scalar/cmp_expr_fold.c \
 	source/opt/flat/scalar/bitfield.c \
 	source/opt/flat/memory/symaddr_cse.c \
 	source/opt/flat/memory/dse.c \
-	source/opt/flat/memory/var_store_elim.c \
-	source/opt/flat/memory/entry_store_prop.c \
+	source/opt/flat/memory/param_home_fwd.c \
 	source/opt/flat/memory/sret_nrvo.c \
-	source/opt/flat/memory/sl_forward.c \
+	source/opt/flat/memory/global_sl_fwd.c \
+	source/opt/flat/memory/yf_promote.c \
 	source/opt/flat/memory/copy_source_load_fwd.c \
 	source/opt/flat/memory/dead_local_slot.c \
 	source/opt/flat/memory/dead_temp_local.c \
@@ -69,14 +62,12 @@ FLAT_OPT_SRC = \
 	source/opt/flat/scalar/sdiv_pow2.c \
 	source/opt/flat/memory/dead_lea_store.c \
 	source/opt/flat/memory/store_inplace_arith.c \
-	source/opt/flat/scalar/redundant_loop_check.c \
 	source/opt/flat/cfg/if_convert.c \
 	source/opt/flat/dce/body_essential.c \
 	source/opt/flat/dce/noreturn_collapse.c \
 	source/opt/flat/dce/trap_only_body_suppress.c \
 	source/opt/flat/dce/infinite_self_recursion.c \
 	source/opt/flat/dce/noreturn_call_epilogue.c \
-	source/opt/flat/dce/dead_addrvar_elim.c \
 	source/opt/flat/dce/uninit_ub.c \
 	source/opt/flat/dce/ub_only_body_elide.c \
 	source/opt/flat/dce/const_return_uninit_elide.c \
@@ -96,7 +87,6 @@ FLAT_OPT_SRC = \
 	source/opt/flat/loop/loop_relayout.c \
 	source/opt/flat/loop/seq_guard_elim.c \
 	source/opt/flat/loop/bounds_iv.c \
-	source/opt/flat/loop/decrement_to_zero.c \
 	source/opt/flat/loop/decrement_carry.c \
 	source/opt/flat/loop/const_sim.c \
 	source/opt/flat/loop/reroll.c \

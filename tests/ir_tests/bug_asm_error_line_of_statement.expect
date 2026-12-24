@@ -1,0 +1,5 @@
+[BAD]
+bug_asm_error_line_of_statement.c:15: error: known instruction expected
+
+[OK]
+ok

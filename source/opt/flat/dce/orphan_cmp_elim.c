@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -75,6 +85,20 @@ static int orphan_cmp_scan(TCCIRState *ir, int from_idx, uint8_t *visited, int *
   return 1;
 }
 
+/* A compare helper's PARAM can be the volatile object itself. */
+static int flag_cmp_param_is_volatile(TCCIRState *ir, int call_idx)
+{
+  int call_id = TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, &ir->compact_instructions[call_idx]));
+  for (int i = call_idx - 1; i >= 0; --i)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_FUNCPARAMVAL && TCCIR_DECODE_CALL_ID((uint32_t)tcc_ir_op_src2_imm(ir, q)) == call_id &&
+        (tcc_ir_instr_access_is_volatile(ir, q) || tcc_ir_operand_names_volatile_var(ir, tcc_ir_op_get_src1(ir, q))))
+      return 1;
+  }
+  return 0;
+}
+
 int tcc_ir_opt_orphan_cmp_elim_ex(TCCIRState *ir, void (*nop)(void *, int), void *opaque)
 {
   int n = ir->next_instruction_index;
@@ -93,7 +117,7 @@ int tcc_ir_opt_orphan_cmp_elim_ex(TCCIRState *ir, void (*nop)(void *, int), void
     if (q->op == TCCIR_OP_FUNCCALLVOID)
     {
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
-      const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+      const char *name = ir_opt_helper_table_name(callee);
       if (nop || !ir_opt_is_flag_cmp_helper_name(name))
         continue;
       is_flag_cmp_call = 1;
@@ -106,7 +130,7 @@ int tcc_ir_opt_orphan_cmp_elim_ex(TCCIRState *ir, void (*nop)(void *, int), void
       continue;
 
     /* Dead flags can still require volatile operand reads. */
-    if (tcc_ir_instr_access_is_volatile(ir, q))
+    if (tcc_ir_instr_access_is_volatile(ir, q) || (is_flag_cmp_call && flag_cmp_param_is_volatile(ir, i)))
       continue;
 
     if (!dirty)

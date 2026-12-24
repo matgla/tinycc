@@ -168,7 +168,7 @@ class LinkEnv:
         obj = self.workdir / "cyc_shim.o"
         cflags = [f for f in self.argv[1:] if f.startswith(("-I", "-m", "-f", "-B"))
                   and not f.startswith("-fvisibility")]
-        r = subprocess.run([str(self.tcc), "-O0", *cflags, "-c", str(SHIM_SRC),
+        r = subprocess.run([str(self.tcc), "-O0", "-ccompat", *cflags, "-c", str(SHIM_SRC),
                             "-o", str(obj)], capture_output=True, text=True)
         if r.returncode != 0 or not obj.exists():
             raise RuntimeError(f"shim compile failed (exit {r.returncode})\n{r.stderr[-800:]}")

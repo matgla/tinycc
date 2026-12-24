@@ -75,7 +75,11 @@ jobs:
           source .venv/bin/activate
           # `shell: bash` runs with -eo pipefail, so a failing make still fails
           # the step even though its output is teed to a log we upload on failure.
-          make test CI=1 -j$(nproc) 2>&1 | tee /tmp/make-test.log
+          # (the x86_64 gate is the x86_64 job's)
+          # ASan's frames are several times bigger: the 10000-level nesting
+          # tests (bug_struct_nesting_deep.c) need more than 8 MiB of stack.
+          ulimit -s 65536
+          make test CI=1 TEST_X86_64=0 -j$(nproc) 2>&1 | tee /tmp/make-test.log
 
       - name: Float ABI matrix (softfp / hard)
         # `make test` exercises the soft ABI plus the self-contained hard-float
@@ -128,6 +132,51 @@ jobs:
         with:
           name: make-test-failure-artifacts
           path: ci-failure-artifacts.tar.gz
+          retention-days: 14
+          if-no-files-found: warn
+
+  # The x86_64 Linux target (docs/plans/x86_64_target.md): `make test-x86_64`, the
+  # gate `make test` runs on an x86_64 host.  IR programs, GCC torture and SysV
+  # interop with gcc, built by x86_64-tcc and run natively against the image's
+  # glibc; a test of tests/ir_tests/x86_64_baseline.txt that stops passing fails
+  # the job.  ASan build, as in build-and-test.
+  x86_64:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    container:
+      image: ghcr.io/matgla/tinycc-armv8m:0.1.0
+      options: --user root --privileged
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Address-space randomisation ASan fits in
+        # see build-and-test
+        run: echo 28 > /proc/sys/vm/mmap_rnd_bits
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: ./configure --enable-cross --enable-O2 --debug --enable-asan
+
+      - name: x86_64 gate
+        shell: bash
+        run: |
+          virtualenv .venv
+          source .venv/bin/activate
+          make test-x86_64 CI=1 -j$(nproc) 2>&1 | tee /tmp/x86_64-gate.log
+
+      - name: Upload the gate's log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86_64-gate-log
+          path: /tmp/x86_64-gate.log
           retention-days: 14
           if-no-files-found: warn
 

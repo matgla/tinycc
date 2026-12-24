@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -108,8 +118,17 @@ int tcc_ir_opt_invariant_global_load_hoist(TCCIRState *ir)
         already = 1;
         break;
       }
-    if (!already && num_written < IGLH_MAX_WRITTEN)
-      written_globals[num_written++] = sref->sym;
+    if (!already)
+    {
+      if (num_written < IGLH_MAX_WRITTEN)
+        written_globals[num_written++] = sref->sym;
+      else
+      {
+        /* Too many distinct written globals to track individually: bail out
+         * rather than silently treating the overflow symbols as read-only. */
+        return 0;
+      }
+    }
   }
 
   /* Precompute per-instruction "clobbers any global" flag.  Calls and stores
@@ -231,7 +250,7 @@ int tcc_ir_opt_invariant_global_load_hoist(TCCIRState *ir)
 
     int is_written = 0;
     for (int k = 0; k < num_written; k++)
-      if (written_globals[k] == ref->sym)
+      if (sym_may_same_object(written_globals[k], ref->sym))
       {
         is_written = 1;
         break;

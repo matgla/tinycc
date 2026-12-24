@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -31,6 +41,14 @@ const uint32_t ir_op_props[TCCIR_OP_COUNT] = {
     [TCCIR_OP_UMULL] = K,
     [TCCIR_OP_SMULL] = K,
     [TCCIR_OP_UMAAL] = K | IROP_A_SLOT3,
+    [TCCIR_OP_SMULBB] = K,
+    [TCCIR_OP_SMULBT] = K,
+    [TCCIR_OP_SMULTB] = K,
+    [TCCIR_OP_SMULTT] = K,
+    [TCCIR_OP_SMLABB] = K | IROP_A_SLOT3,
+    [TCCIR_OP_SMLABT] = K | IROP_A_SLOT3,
+    [TCCIR_OP_SMLATB] = K | IROP_A_SLOT3,
+    [TCCIR_OP_SMLATT] = K | IROP_A_SLOT3,
     [TCCIR_OP_DIV] = K,
     [TCCIR_OP_UMOD] = K,
     [TCCIR_OP_IMOD] = K,
@@ -54,6 +72,7 @@ const uint32_t ir_op_props[TCCIR_OP_COUNT] = {
     [TCCIR_OP_RBIT] = K,
     [TCCIR_OP_REV] = K,
     [TCCIR_OP_REV16] = K,
+    [TCCIR_OP_REV64] = K,
     [TCCIR_OP_ASSIGN] = K,
     [TCCIR_OP_LEA] = K,
 
@@ -72,6 +91,9 @@ const uint32_t ir_op_props[TCCIR_OP_COUNT] = {
     [TCCIR_OP_FCMP] = K | IROP_A_FP | IR_HZ_FLAGS_SET,
     [TCCIR_OP_FMIN] = K | IROP_A_FP,
     [TCCIR_OP_FMAX] = K | IROP_A_FP,
+    [TCCIR_OP_FMA] = K | IROP_A_FP | IROP_A_SLOT3,
+    [TCCIR_OP_FMS] = K | IROP_A_FP | IROP_A_SLOT3,
+    [TCCIR_OP_FNMS] = K | IROP_A_FP | IROP_A_SLOT3,
     [TCCIR_OP_CVT_FTOF] = K | IROP_A_FP,
     [TCCIR_OP_CVT_ITOF] = K | IROP_A_FP,
     [TCCIR_OP_CVT_FTOI] = K | IROP_A_FP,
@@ -125,7 +147,7 @@ const uint32_t ir_op_props[TCCIR_OP_COUNT] = {
     [TCCIR_OP_LONGJMP] = K | IR_HZ_NONLOCAL | IROP_A_NO_FALLTHROUGH,
     [TCCIR_OP_NL_LONGJMP] = K | IR_HZ_NONLOCAL | IROP_A_NO_FALLTHROUGH,
     [TCCIR_OP_BUILTIN_APPLY_ARGS] = K | IR_HZ_NONLOCAL,
-    [TCCIR_OP_BUILTIN_APPLY] = K | IR_HZ_NONLOCAL,
+    [TCCIR_OP_BUILTIN_APPLY] = K | IR_HZ_NONLOCAL | IROP_A_SLOT3,
     [TCCIR_OP_BUILTIN_RETURN] = K | IR_HZ_NONLOCAL | IROP_A_NO_FALLTHROUGH,
 
     [TCCIR_OP_NOP] = K,

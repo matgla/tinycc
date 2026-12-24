@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -79,13 +89,10 @@ void ir_opt_du_build_mode(TCCIRState *ir, IROptDU *du, uint8_t mode)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    /* STORE-family ops keep the address pointer in `dest`: that is a use, not a
-     * def.  So does any op whose dest is an lvalue -- it writes THROUGH the
-     * vreg: an asm output `"=m"(s->b)` is `ASM_OUTPUT T1***DEREF***`, and
-     * counting it as a def of T1 let a fold turn `T1 <- T0 ADD #4` into a
-     * load of the field, leaving the asm to store through the loaded value. */
-    int dest_is_addr_use = (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
-                            q->op == TCCIR_OP_STORE_POSTINC) ||
+    /* STORE_INDEXED/POSTINC always keep the base pointer in `dest` (a use).
+     * Plain STORE and other ops with an lval `dest` likewise write THROUGH
+     * `dest`; a plain STORE whose `dest` is a non-lval TEMP defines it. */
+    int dest_is_addr_use = (q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC) ||
                            (irop_config[q->op].has_dest && tcc_ir_op_dest_is_lval(ir, q));
     if (irop_config[q->op].has_dest)
     {
@@ -118,7 +125,7 @@ void ir_opt_du_build_mode(TCCIRState *ir, IROptDU *du, uint8_t mode)
         du->use[idx]++;
     }
     /* MLA's 4th accumulator operand is a use; missing it makes its result look dead (seed 4274). */
-    if (tcc_ir_op_is_mac(q->op))
+    if (tcc_ir_op_has_value_slot3(q->op))
     {
       int idx = ir_opt_du_idx(du, tcc_ir_op_accum_vreg(ir, q));
       if (idx >= 0 && du->use[idx] < 2)

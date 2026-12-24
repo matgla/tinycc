@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -1611,6 +1612,8 @@ ST_FUNC void tcc_diag_reset(TCCState *s1)
  * system_header, or a body replayed from one (tcc_sys_mark_file). */
 static int diag_in_sys_header(TCCState *s1, BufferedFile *f, const char *fname, int line)
 {
+  if (line && s1->nb_sys_files && !s1->diag_replay_file)
+    return tcc_sys_file(s1, fname, line);
   if (fname == f->filename && f->sys)
     return 1;
   if (!s1->nb_sys_files)
@@ -1802,7 +1805,26 @@ static NORETURN void error_longjmp(TCCState *s1, int fatal)
     tcc_recover_jump(s1); /* returns when this error cannot be recovered from */
   if (!s1->fe_speculative)
     tcc_recover_release(s1);
-  while (nb_stk_data)
+  while (nb_stk_data && !s1->fe_speculative)
+    tcc_free(*(void **)stk_data[--nb_stk_data]);
+  s1->diag_noabort = 0;
+  longjmp(s1->error_jmp_buf, 1);
+}
+
+/* Leave the unit's compile without an error (tcc_compile's setjmp): a module
+   compiled with -fmodule-interface whose export section ended, or, with
+   s1->yasc_need_src set, one whose import needs an interface built first --
+   that one counts as failed, and the driver builds the interface and compiles
+   the unit again (decl/module.c). */
+ST_FUNC NORETURN void tcc_compile_stop(TCCState *s1, int failed)
+{
+  if (failed)
+    s1->nb_errors++;
+  s1->error_fatal = 0;
+  s1->max_errors_defer = s1->max_errors_hit = 0;
+  if (!s1->fe_speculative)
+    tcc_recover_release(s1);
+  while (nb_stk_data && !s1->fe_speculative)
     tcc_free(*(void **)stk_data[--nb_stk_data]);
   s1->diag_noabort = 0;
   longjmp(s1->error_jmp_buf, 1);
@@ -1869,7 +1891,8 @@ static void error1(int mode, const char *tag, const char *fmt, va_list ap)
   if (mode == ERROR_WARN)
   {
     /* the options as they were at the diagnostic's line (#pragma diagnostic) */
-    const unsigned char *w = diag_state_at(s1, fname, line);
+    const int at_line = line ? line : (f ? f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr) : 0);
+    const unsigned char *w = diag_state_at(s1, fname, at_line);
     if (w[offsetof(TCCState, warn_error) - offsetof(TCCState, warn_none)])
       mode = ERROR_ERROR;
     if (s1->warn_num)
@@ -1894,6 +1917,13 @@ static void error1(int mode, const char *tag, const char *fmt, va_list ap)
       mode = ERROR_NOABORT;
   }
 
+  if (f && 0 == line && s1->diag_asm_line)
+  {
+    /* An error ends the statement's assembly: what follows is the parser's. */
+    line = s1->diag_asm_line;
+    if (mode != ERROR_WARN)
+      s1->diag_asm_line = 0;
+  }
   if (f && 0 == line)
     line = f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr);
   /* the message alone (the JSON / SARIF output takes it without the locus) */
@@ -2174,7 +2204,7 @@ ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
 {
   const char *name = tcc_filename_intern(filename);
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
+    if (s1->sys_files[i].name == name && !s1->sys_files[i].end_line)
     {
       if (line < s1->sys_files[i].line)
         s1->sys_files[i].line = line;
@@ -2183,7 +2213,20 @@ ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
   if (!(s1->nb_sys_files & (s1->nb_sys_files - 1)))
     s1->sys_files = tcc_realloc(s1->sys_files, (s1->nb_sys_files ? 2 * s1->nb_sys_files : 4) * sizeof *s1->sys_files);
   s1->sys_files[s1->nb_sys_files].name = name;
-  s1->sys_files[s1->nb_sys_files++].line = line;
+  s1->sys_files[s1->nb_sys_files].line = line;
+  s1->sys_files[s1->nb_sys_files++].end_line = 0;
+}
+
+/* Close any open system-header range for FILENAME at LINE (exclusive). */
+ST_FUNC void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line)
+{
+  const char *name;
+  if (!s1->nb_sys_files)
+    return;
+  name = tcc_filename_intern(filename);
+  for (int i = 0; i < s1->nb_sys_files; i++)
+    if (s1->sys_files[i].name == name && !s1->sys_files[i].end_line && s1->sys_files[i].line <= line)
+      s1->sys_files[i].end_line = line;
 }
 
 /* FILENAME is a system header at LINE (tcc_sys_mark_file) */
@@ -2194,8 +2237,9 @@ ST_FUNC int tcc_sys_file(TCCState *s1, const char *filename, int line)
     return 0;
   name = tcc_filename_intern(filename);
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
-      return line >= s1->sys_files[i].line;
+    if (s1->sys_files[i].name == name && line >= s1->sys_files[i].line &&
+        (!s1->sys_files[i].end_line || line < s1->sys_files[i].end_line))
+      return 1;
   return 0;
 }
 
@@ -2210,8 +2254,9 @@ static int diag_sys_at(TCCState *s1, BufferedFile *f, const char *name, int line
   if (!s1->nb_sys_files)
     return 0;
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
-      return line >= s1->sys_files[i].line;
+    if (s1->sys_files[i].name == name && line >= s1->sys_files[i].line &&
+        (!s1->sys_files[i].end_line || line < s1->sys_files[i].end_line))
+      return 1;
   return 0;
 }
 
@@ -2227,6 +2272,8 @@ ST_FUNC int tcc_in_sys_header(void)
   const char *name;
   if (s1->warn_system_headers)
     return 0; /* -Wsystem-headers: speak there as anywhere */
+  if (macro_ptr && !s1->diag_replay_file && tcc_sys_macro_prev())
+    return 1;
   if (!file)
     return 0;
   if (!s1->diag_replay_file && !s1->nb_sys_files)
@@ -2380,6 +2427,11 @@ ST_FUNC void tcc_close(void)
   }
   if (bf->true_filename != bf->filename)
     tcc_free(bf->true_filename);
+  if (bf->src_copy)
+  {
+    cstr_free(bf->src_copy);
+    tcc_free(bf->src_copy);
+  }
   file = bf->prev;
   tok_flags = bf->prev_tok_flags;
   if (file)
@@ -2413,6 +2465,49 @@ ST_FUNC int tcc_open(TCCState *s1, const char *filename)
 static void tcc_safe_defaults(TCCState *s);
 static void tcc_implied_warnings(TCCState *s);
 
+/* A .yc file is yasc whatever the command line says: under -ccompat (or an
+   explicit -std=c..) it is compiled as without it -- the safe defaults, the
+   yasc dialect from its first line -- and the options are put back for the
+   files after it.  A build hands every file the same flags (build_rootfs.sh
+   gives libc's -ccompat), and the extension is what says which are yasc. */
+typedef struct YascFileSave
+{
+  unsigned char *warn;
+  unsigned cversion;
+  unsigned char ccompat, yasc_std, strict_lifetime, fortify;
+} YascFileSave;
+
+static int options_W_count(void);
+static unsigned options_W_offset(int i);
+
+static void yasc_file_enter(TCCState *s, YascFileSave *v)
+{
+  int n = options_W_count();
+  v->warn = tcc_malloc(n);
+  for (int i = 0; i < n; i++)
+    v->warn[i] = *((unsigned char *)s + options_W_offset(i));
+  v->cversion = s->cversion;
+  v->ccompat = s->ccompat;
+  v->yasc_std = s->yasc_std;
+  v->strict_lifetime = s->strict_lifetime;
+  v->fortify = s->fortify;
+  s->ccompat = 0;
+}
+
+static void yasc_file_leave(TCCState *s, YascFileSave *v)
+{
+  int n = options_W_count();
+  for (int i = 0; i < n; i++)
+    *((unsigned char *)s + options_W_offset(i)) = v->warn[i];
+  tcc_free(v->warn);
+  s->cversion = v->cversion;
+  s->ccompat = v->ccompat;
+  s->yasc_std = v->yasc_std;
+  s->strict_lifetime = v->strict_lifetime;
+  s->fortify = v->fortify;
+  unused_options_changed(s);
+}
+
 static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
 {
   unsigned compile_start = 0;
@@ -2431,6 +2526,11 @@ static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
     phase_start = compile_start;
   }
 
+  YascFileSave yasc_save;
+  int yasc_file = (filetype & AFF_YASC) && s1->ccompat;
+
+  if (yasc_file)
+    yasc_file_enter(s1, &yasc_save);
   tcc_safe_defaults(s1);
   tcc_implied_warnings(s1);
   tcc_enter_state(s1);
@@ -2504,6 +2604,9 @@ static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
       /* -fcallgraph-info: the unit's address-taken functions, by its own symbols */
       if (s1->callgraph_info)
         tcc_stack_usage_unit_end(s1);
+      /* the file's last chance for a pending asm `.set` / `name = expr`:
+         its target may be defined after the asm unit that wrote it */
+      tcc_asm_end_file();
       tccelf_end_file(s1);
     }
     tcc_init_stamp("elf end");
@@ -2535,6 +2638,8 @@ static int tcc_compile(TCCState *s1, int filetype, const char *str, int fd)
     s1->bench_compile_count++;
     tcc_bench_log(s1, filetype & (AFF_TYPE_ASM | AFF_TYPE_ASMPP) ? "assemble" : "compile", str, elapsed);
   }
+  if (yasc_file)
+    yasc_file_leave(s1, &yasc_save);
   return s1->nb_errors != 0 ? -1 : 0;
 }
 
@@ -2574,6 +2679,7 @@ LIBTCCAPI TCCState *tcc_new(void)
   s->tcc_ext = 1;
   s->nocommon = 1;
   s->fortify = 2;
+  s->yasc_facts = 1; /* used only in the safe default (strict lifetimes) at -O1+; -fno-yasc-facts */
   s->dollars_in_identifiers = 1; /*on by default like in gcc/clang*/
   s->cversion = 201112;          /* default to C11 */
   s->warn_implicit_function_declaration = 1;
@@ -2585,8 +2691,12 @@ LIBTCCAPI TCCState *tcc_new(void)
   s->warn_implicit_move = 1; /* yasc only: nothing else has owned pointers */
   s->warn_unused_result = 1;
   s->warn_deprecated_declarations = 1;
+  s->warn_yasc_c_api = 1; /* only a yasc_c_api attribute (a header written from yasc) brings it */
+  s->warn_yasc_unsafe_call = 1; /* yasc code only, and only a yasc_unsafe declaration brings it */
+  s->warn_unimplemented_call = 1; /* only a yasc_unimplemented declaration brings it, in C or yasc */
   s->ms_extensions = 1;
   s->max_errors = 8; /* -fmax-errors=8: the first errors, then stop */
+  s->fp_contract = 1; /* -ffp-contract=on: within one expression, as clang */
   s->unwind_tables = 1;
   s->internal_spill = 1;
   /* vreg 0 is a real vreg, so "no vreg bound" has to be -1, not the zeroed
@@ -2675,6 +2785,8 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_typesig_reset();
   tcc_taint_link_free(s1);
   tcc_stack_usage_free(s1);
+  tcc_free(s1->gc_keep);
+  tcc_free(s1->gc_used_syms);
   /* free target-specific backend state */
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
   arm_deinit(s1);
@@ -2686,6 +2798,8 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_free(s1->sys_globals);
   tcc_free(s1->func_const_result_cache);
   tcc_free(s1->split_pads);  /* an error before the object is written */
+  tcc_free(s1->split_align_starts);
+  tcc_free(s1->split_aligns);
   tcc_free(s1->text_pieces);
 
   /* free lazy object files (Phase 2 GC) */
@@ -2715,7 +2829,16 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_free(s1->yasc_module);
   dynarray_reset(&s1->yasc_includes, &s1->nb_yasc_includes);
   dynarray_reset(&s1->module_dirs, &s1->nb_module_dirs);
+  dynarray_reset(&s1->module_src_dirs, &s1->nb_module_src_dirs);
+  tcc_free(s1->yasc_need_module);
+  tcc_free(s1->yasc_need_src);
+  tcc_free(s1->yasc_need_by);
   tcc_free(s1->module_header_dir);
+  tcc_free(s1->module_header_private_dir);
+  cstr_free(&s1->yasc_c_header_text);
+  tcc_free(s1->yasc_c_header_lines);
+  tcc_free(s1->yasc_c_header_sizes);
+  tcc_free(s1->yasc_c_header_place);
 
   tcc_free(s1->tcc_lib_path);
   tcc_free(s1->soname);
@@ -2772,17 +2895,10 @@ LIBTCCAPI int tcc_set_output_type(TCCState *s, int output_type)
        data relocations directly from R_ARM_ABS32 entries without
        needing the full DYN infrastructure (which breaks GOT filling
        for local symbols) */
-#elif defined(s)
-    if (s->no_pie)
-    {
-      /* Explicitly disabled via -no-pie */
-    }
-    else
-    {
-      output_type |= TCC_OUTPUT_DYN;
-    }
 #else
-    output_type |= TCC_OUTPUT_DYN;
+    /* (this was `#elif defined(s)` -- no such macro, so -no-pie was ignored) */
+    if (!s->no_pie)
+      output_type |= TCC_OUTPUT_DYN;
 #endif
   }
 #endif
@@ -2927,6 +3043,10 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
 
     obj_type = tcc_object_type(fd, &ehdr);
     lseek(fd, 0, SEEK_SET);
+    /* A symbol clash is reported while the file loads, which goes on: the file
+       has to fail here, as the output pass and a later compile reset the
+       count. */
+    const int errors = s1->nb_errors;
 
     switch (obj_type)
     {
@@ -2962,6 +3082,8 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
       break;
     }
     close(fd);
+    if (ret >= 0 && s1->nb_errors != errors)
+      ret = -1;
   }
   else
   {
@@ -2973,7 +3095,7 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
     if (!ret && (s1->stack_usage || s1->callgraph_info) && s1->output_type != TCC_OUTPUT_OBJ &&
         s1->output_type != TCC_OUTPUT_PREPROCESS && !s1->syntax_only &&
         !(flags & (AFF_TYPE_ASM | AFF_TYPE_ASMPP)))
-      tcc_stack_usage_write(s1, tcc_basename(filename));
+      ret = tcc_stack_usage_write(s1, tcc_basename(filename));
   }
   s1->current_filename = NULL;
   return ret;
@@ -2995,6 +3117,8 @@ static int guess_filetype(const char *filename)
         filetype = AFF_TYPE_ASM;
       else if (!PATHCMP(ext, "c") || !PATHCMP(ext, "h") || !PATHCMP(ext, "i"))
         filetype = AFF_TYPE_C;
+      else if (!PATHCMP(ext, "yc"))
+        filetype = AFF_TYPE_C | AFF_YASC;
       else
         filetype |= AFF_TYPE_BIN;
     }
@@ -3232,6 +3356,30 @@ static void args_parser_add_file(TCCState *s, const char *filename, int filetype
   dynarray_add(&s->files, &s->nb_files, f);
 }
 
+/* The driver builds a module's interface that a compile stopped for
+   (decl/module.c yasc_need_build): the same options, SRC the only input,
+   -fmodule-interface, nothing linked, no object, no -MD file. */
+LIBTCCAPI void tcc_yasc_interface_job(TCCState *s, const char *src)
+{
+  int i;
+  for (i = 0; i < s->nb_files; i++)
+    tcc_free(s->files[i]);
+  tcc_free(s->files);
+  s->files = NULL;
+  s->nb_files = 0;
+  s->nb_libraries = 0;
+  args_parser_add_file(s, src, 0);
+  s->filetype = 0;
+  s->output_type = TCC_OUTPUT_OBJ;
+  s->option_r = 0;
+  s->module_interface = 1;
+  s->gen_deps = 0;
+  s->just_deps = 0;
+  s->syntax_only = 0;
+  s->run_test = 0;
+  s->dflag &= ~16;
+}
+
 static void args_parser_add_group_marker(TCCState *s, int marker_type)
 {
   struct filespec *f = tcc_malloc(sizeof *f + 1);
@@ -3394,6 +3542,13 @@ static int tcc_set_linker(TCCState *s, const char *option)
     }
     else if (p)
     {
+      /* replayed with the next -Wl: the options before it are done */
+      char *data = s->linker_arg.data;
+      if (data && option > data && option < data + s->linker_arg.size)
+      {
+        s->linker_arg.size = strlen(option) + 1;
+        memmove(data, option, s->linker_arg.size);
+      }
       return 0;
     }
     else
@@ -3454,6 +3609,7 @@ enum
   TCC_OPTION_mfp_inline,
   TCC_OPTION_mfp_lib,
   TCC_OPTION_march,
+  TCC_OPTION_mcpu,
   TCC_OPTION_m,
   TCC_OPTION_f,
   TCC_OPTION_isystem,
@@ -3478,6 +3634,8 @@ enum
   TCC_OPTION_x,
   TCC_OPTION_ar,
   TCC_OPTION_impdef,
+  TCC_OPTION_yasc_c_header,
+  TCC_OPTION_format,
   TCC_OPTION_dynamiclib,
   TCC_OPTION_flat_namespace,
   TCC_OPTION_two_levelnamespace,
@@ -3550,6 +3708,7 @@ static const TCCOption tcc_options[] = {
     {"Wp,", TCC_OPTION_Wp, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
     {"W", TCC_OPTION_W, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
     {"O", TCC_OPTION_O, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
+    {"format", TCC_OPTION_format, 0}, /* before "f" */
     {"fpie", TCC_OPTION_fpie, 0},
     {"fpic", TCC_OPTION_fpic, 0},
     {"fno-pic", TCC_OPTION_fno_pic, 0},
@@ -3565,6 +3724,7 @@ static const TCCOption tcc_options[] = {
     {"mfp-lib", TCC_OPTION_mfp_lib, TCC_OPTION_HAS_ARG},
     {"march=", TCC_OPTION_march, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
     {"march", TCC_OPTION_march, TCC_OPTION_HAS_ARG},
+    {"mcpu=", TCC_OPTION_mcpu, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
     {"mpic-data-is-text-relative", TCC_OPTION_mpic_data_is_text_relative, 0},
     {"slow-memory", TCC_OPTION_slow_memory, 0},
     {"stack-size=", TCC_OPTION_stack_size, TCC_OPTION_HAS_ARG | TCC_OPTION_NOSEP},
@@ -3596,6 +3756,7 @@ static const TCCOption tcc_options[] = {
     {"x", TCC_OPTION_x, TCC_OPTION_HAS_ARG},
     {"T", TCC_OPTION_T, TCC_OPTION_HAS_ARG},
     {"ar", TCC_OPTION_ar, 0},
+    {"yasc-c-header", TCC_OPTION_yasc_c_header, 0},
     /* ignored (silently, except after -Wunsupported) */
     {"arch", 0, TCC_OPTION_HAS_ARG},
     {"C", 0, 0},
@@ -3653,6 +3814,9 @@ static const FlagDef options_W[] = {
     /* Not in -Wall (gcc has no such check): a CFG walk in a function with a
        printf-style call and an untrusted source (ir/taint.c) */
     {offsetof(TCCState, warn_tainted_format), WD_SAFE, "tainted-format"},
+    {offsetof(TCCState, warn_yasc_c_api), WD_ALL | WD_SAFE, "yasc-c-api"},
+    {offsetof(TCCState, warn_yasc_unsafe_call), WD_ALL | WD_SAFE, "yasc-unsafe-call"},
+    {offsetof(TCCState, warn_unimplemented_call), WD_ALL | WD_SAFE, "unimplemented-call"},
     {offsetof(TCCState, warn_implicit_function_declaration), WD_ALL | WD_SAFE_ERR, "implicit-function-declaration"},
     {offsetof(TCCState, warn_discarded_qualifiers), WD_ALL | WD_SAFE_ERR, "discarded-qualifiers"},
     /* Not in -Wall: a CFG walk per function, yasc only; the safe default has it. */
@@ -3676,6 +3840,15 @@ static const FlagDef options_W[] = {
     /* On by default, yasc only: an owned variable handed on without move(p). */
     {offsetof(TCCState, warn_implicit_move), WD_STRICT, "implicit-move"},
     {offsetof(TCCState, warn_unchecked), WD_STRICT, "unchecked"},
+    {offsetof(TCCState, warn_redundant_view), WD_SAFE, "redundant-view"},
+    /* yasc: `const` on any level an in parameter points to (const anyway) */
+    {offsetof(TCCState, warn_redundant_const), WD_SAFE, "redundant-const"},
+    /* yasc module: `static` at file scope, where no `export` already means private */
+    {offsetof(TCCState, warn_redundant_static), WD_SAFE, "redundant-static"},
+    {offsetof(TCCState, warn_implicit_module_import), 0, "implicit-module-import"},
+    /* yasc: `inout` wider than the body needs -- written before it is read
+       on every path (out), or never written (in, the default) */
+    {offsetof(TCCState, warn_param_access), WD_SAFE, "param-access"},
     /* yasc spells the null pointer one way: nullptr (NULL and 0 are
        regular C).  On in the safe default; -ccompat code says nothing. */
     {offsetof(TCCState, warn_zero_as_null_pointer_constant), WD_SAFE, "zero-as-null-pointer-constant"},
@@ -3689,9 +3862,15 @@ static const FlagDef options_W[] = {
        accident. */
     {offsetof(TCCState, warn_strict_prototypes), WD_SAFE, "strict-prototypes"},
     {offsetof(TCCState, warn_missing_prototypes), WD_SAFE, "missing-prototypes"},
+    /* gcc: -Wextra.  A designator naming bits an earlier element already
+       set: the earlier value is lost (in a union, the whole other member). */
+    {offsetof(TCCState, warn_override_init), WD_SAFE | WD_EXTRA, "override-init"},
     {offsetof(TCCState, warn_pointer_arith), WD_SAFE, "pointer-arith"},
     {offsetof(TCCState, warn_cast_qual), WD_SAFE, "cast-qual"},
     {offsetof(TCCState, warn_cast_align), WD_SAFE, "cast-align"},
+    /* yasc only: a C cast does whatever it takes; cast<...>(x) names what may
+       change (docs/yasc/casts.md).  An error in the safe default. */
+    {offsetof(TCCState, warn_old_style_cast), WD_SAFE_ERR, "old-style-cast"},
     /* gcc has it on by default */
     {offsetof(TCCState, warn_address_of_packed_member), WD_ALL, "address-of-packed-member"},
     /* Not in -Wall (nor in gcc's): they take a limit, -Wframe-larger-than=N
@@ -3779,6 +3958,19 @@ static const FlagDef options_W[] = {
     {offsetof(TCCState, warn_use_after_free), WD_ALL, "use-after-free"},
     {0, 0, NULL}};
 
+static int options_W_count(void)
+{
+  int n = 0;
+  while (options_W[n].name)
+    n++;
+  return n;
+}
+
+static unsigned options_W_offset(int i)
+{
+  return options_W[i].offset;
+}
+
 /* the -W name of the option at WNUM (TCCState.warn_num), for the
    machine-readable diagnostics' ruleId / option */
 static const char *warn_option_name(int wnum)
@@ -3822,6 +4014,10 @@ static void tcc_safe_defaults(TCCState *s)
       /* -Wno-error=X keeps X on as a warning, as it does for one on by default */
       if ((*f & WARN_NOE) && (p->flags & (WD_ALL | WD_SAFE | WD_SAFE_ERR)))
         *f |= WARN_ON;
+      /* switched on (-Wx, -Wall, -Wextra) and nothing said of its severity:
+         an error still */
+      if (*f == WARN_ON && (p->flags & WD_SAFE_ERR))
+        *f |= WARN_ERR;
       continue;
     }
     if (p->flags & (WD_ALL | WD_SAFE))
@@ -3836,23 +4032,33 @@ static void tcc_safe_defaults(TCCState *s)
    parameters. */
 static void tcc_implied_warnings(TCCState *s)
 {
-  int no_extra = 0;
-  for (const FlagDef *p = options_W; p->name; ++p)
-    if (p->offset == offsetof(TCCState, warn_extra))
-      no_extra = warn_user_test(s, p - options_W) && !(s->warn_extra & WARN_ON);
+  int no_extra = 0, no_unused = 0;
   for (const FlagDef *p = options_W; p->name; ++p)
   {
-    if (warn_user_test(s, p - options_W))
+    if (p->offset == offsetof(TCCState, warn_extra))
+      no_extra = warn_user_test(s, p - options_W) && !(s->warn_extra & WARN_ON);
+    /* -Wno-unused: -Wall does not bring the unused parameters back */
+    if (p->offset == offsetof(TCCState, warn_unused))
+      no_unused = warn_user_test(s, p - options_W) && !(s->warn_unused & WARN_ON);
+  }
+  for (const FlagDef *p = options_W; p->name; ++p)
+  {
+    unsigned char *f = (unsigned char *)s + p->offset;
+    /* -Wno-error=x says only how x is reported: it does not turn x off, so what
+       implies x still switches it on (and it stays no error) */
+    const int severity_only = warn_user_test(s, p - options_W) && *f == WARN_NOE;
+    if (warn_user_test(s, p - options_W) && !severity_only)
       continue;
     /* -Wno-extra: the unused parameters go too (the safe default has them) */
     if ((p->flags & WD_EXTRA_UNUSED) && no_extra)
-      *((unsigned char *)s + p->offset) = 0;
+      *f = 0;
     if (p->offset == offsetof(TCCState, warn_sign_conversion) && (s->warn_conversion & WARN_ON))
-      s->warn_sign_conversion = s->warn_conversion;
+      s->warn_sign_conversion = severity_only ? (*f | WARN_ON) : s->warn_conversion;
     /* -Wextra with -Wunused or -Wall: the unused parameters, wherever the
        options came */
-    if ((p->flags & WD_EXTRA_UNUSED) && (s->warn_extra & WARN_ON) && ((s->warn_unused | s->warn_all) & WARN_ON))
-      *((unsigned char *)s + p->offset) = s->warn_extra;
+    if ((p->flags & WD_EXTRA_UNUSED) && (s->warn_extra & WARN_ON) &&
+        (s->warn_unused & WARN_ON || (s->warn_all & WARN_ON && !no_unused)))
+      *f = severity_only ? (*f | WARN_ON) : s->warn_extra;
   }
   unused_options_changed(s);
 }
@@ -3879,6 +4085,7 @@ static int sanitize_names(TCCState *s1, const char *list, unsigned *bits, int le
                {"bounds", SAN_BOUNDS},
                {"array-bounds", SAN_BOUNDS},
                {"unreachable", SAN_UNREACHABLE},
+               {"cast", SAN_CAST},
                {"all", SAN_UNDEFINED}};
   *bits = 0;
   while (*list)
@@ -3907,7 +4114,9 @@ static int tcc_runtime_check_option(TCCState *s, const char *opt)
   {
     if (sanitize_names(s, opt, &bits, 0) < 0)
       return -1;
-    s->sanitize |= bits;
+    s->sanitize |= bits & ~SAN_CAST;
+    if (bits & SAN_CAST)
+      s->cast_checks_off = 0;
     return 1;
   }
   if (strstart("no-sanitize=", &opt))
@@ -3915,6 +4124,8 @@ static int tcc_runtime_check_option(TCCState *s, const char *opt)
     if (sanitize_names(s, opt, &bits, 0) < 0)
       return -1;
     s->sanitize &= ~bits;
+    if (bits & SAN_CAST)
+      s->cast_checks_off = 1;
     return 1;
   }
   /* The mode of the checks (gcc's and clang's options, without a list: all).
@@ -3986,6 +4197,7 @@ static int tcc_runtime_check_option(TCCState *s, const char *opt)
 static const FlagDef options_f[] = {{offsetof(TCCState, char_is_unsigned), 0, "unsigned-char"},
                                     {offsetof(TCCState, char_is_unsigned), FD_INVERT, "signed-char"},
                                     {offsetof(TCCState, nocommon), FD_INVERT, "common"},
+                                    {offsetof(TCCState, no_strict_aliasing), FD_INVERT, "strict-aliasing"},
                                     {offsetof(TCCState, leading_underscore), 0, "leading-underscore"},
                                     {offsetof(TCCState, ms_extensions), 0, "ms-extensions"},
                                     {offsetof(TCCState, dollars_in_identifiers), 0, "dollars-in-identifiers"},
@@ -3999,6 +4211,7 @@ static const FlagDef options_f[] = {{offsetof(TCCState, char_is_unsigned), 0, "u
                                     {offsetof(TCCState, syntax_only), 0, "syntax-only"},
                                     {offsetof(TCCState, unsafe_report), 0, "unsafe-report"},
                                     {offsetof(TCCState, yasc_facts), 0, "yasc-facts"},
+                                    {offsetof(TCCState, decls_dump), 0, "dump-decls"},
                                     {offsetof(TCCState, fortify), 0, "fortify"},
                                     /* IR optimization flags */
                                     {offsetof(TCCState, opt_dce), 0, "dce"},
@@ -4021,9 +4234,12 @@ static const FlagDef options_f[] = {{offsetof(TCCState, char_is_unsigned), 0, "u
                                     {offsetof(TCCState, opt_iv_strength_red), 0, "iv-strength-red"},
                                     {offsetof(TCCState, opt_loop_unroll), 0, "loop-unroll"},
                                     {offsetof(TCCState, opt_reroll), 0, "reroll-blocks"},
+                                    {offsetof(TCCState, opt_unroll_loops), 0, "unroll-loops"},
                                     {offsetof(TCCState, opt_peephole), 0, "peephole"},
                                     {offsetof(TCCState, opt_jump_threading), 0, "jump-threading"},
                                     {offsetof(TCCState, opt_vrp), 0, "vrp"},
+                                    {offsetof(TCCState, opt_wrapv), 0, "wrapv"},
+                                    {offsetof(TCCState, opt_wrapv), FD_INVERT, "strict-overflow"},
                                     {offsetof(TCCState, opt_float_narrow), 0, "float-narrow"},
                                     {offsetof(TCCState, opt_inline_functions), 0, "inline-functions"},
                                     {offsetof(TCCState, opt_inline_small), 0, "inline-small-functions"},
@@ -4057,11 +4273,60 @@ static const struct FlagDef *diag_option(const char *name)
   const size_t len = eq ? (size_t)(eq - name) : strlen(name);
   for (const FlagDef *p = options_W; p->name; ++p)
     if (!strncmp(p->name, name, len) && !p->name[len])
-      return p;
+      return eq && !strncmp(name, "unused", len) && len == 6 ? NULL : p;
   return NULL;
 }
 
 static void unsafe_live(TCCState *s1, int what);
+
+/* An #include starts or ends at LINE of FILE: the options in force go with it,
+   so a report by line finds them there, as the parser does. */
+ST_FUNC void tcc_diag_include_edge(TCCState *s1, const char *file, int line)
+{
+  if (s1->nb_diag_pragmas)
+    diag_record(s1, file, line);
+}
+
+static void diag_levels_copy(TCCState *s1, unsigned char levels[4], int restore)
+{
+  unsigned char *const at[4] = {&s1->array_bounds_level, &s1->format_overflow_level, &s1->format_truncation_level,
+                                &s1->stringop_level};
+  for (int i = 0; i < 4; i++)
+    if (restore)
+      *at[i] = levels[i];
+    else
+      levels[i] = *at[i];
+}
+
+/* `-Wfoo=N` in a diagnostic pragma: 1 to go on (*value 0 when N turns the
+   warning off), 0 for an option that takes no number. */
+static int diag_pragma_level(TCCState *s1, const char *option, int *value)
+{
+  static const char *const names[] = {"array-bounds", "format-overflow", "format-truncation", "stringop-overflow",
+                                      "alloc-size-larger-than", "frame-larger-than", "stack-usage"};
+  unsigned char *const at[4] = {&s1->array_bounds_level, &s1->format_overflow_level, &s1->format_truncation_level,
+                                &s1->stringop_level};
+  const char *eq = strchr(option, '=');
+  const size_t len = eq - option;
+  for (int i = 0; i < 7; i++)
+  {
+    if (strncmp(names[i], option, len) || names[i][len])
+      continue;
+    if (i < 4 && *value)
+    {
+      char *end;
+      const unsigned long n = strtoul(eq + 1, &end, 10);
+      if (!eq[1] || *end || n > (i ? 4 : 2))
+        return 0;
+      if (n)
+        *at[i] = n;
+      else
+        *value = 0;
+    }
+    return 1;
+  }
+  return 0;
+}
 
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line)
 {
@@ -4071,6 +4336,7 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
   {
     if (!(s1->nb_diag_stack & (s1->nb_diag_stack - 1)))
       s1->diag_stack = tcc_realloc(s1->diag_stack, (s1->nb_diag_stack ? 2 * s1->nb_diag_stack : 4) * sizeof(DiagSnap));
+    diag_levels_copy(s1, s1->diag_stack[s1->nb_diag_stack].levels, 0);
     memcpy(s1->diag_stack[s1->nb_diag_stack++].w, &s1->warn_none, DIAG_W_SIZE);
     return;
   }
@@ -4082,6 +4348,7 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
       return;
     }
     memcpy(&s1->warn_none, s1->diag_stack[--s1->nb_diag_stack].w, DIAG_W_SIZE);
+    diag_levels_copy(s1, s1->diag_stack[s1->nb_diag_stack].levels, 1);
     /* the strict options are what the region says, not what the push saw: a
        push inside unsafe { } saved them off */
     if (s1->unsafe_depth)
@@ -4110,6 +4377,11 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
       return;
     }
     value = action == DIAG_PRAGMA_IGNORED ? 0 : action == DIAG_PRAGMA_ERROR ? WARN_ON | WARN_ERR : WARN_ON | WARN_NOE;
+    if (p && strchr(option, '=') && !diag_pragma_level(s1, option, &value))
+    {
+      tcc_warning_c(warn_unsupported)("#pragma diagnostic: unknown option '-W%s'", option);
+      return;
+    }
     if (s1->strict_lifetime && value != (WARN_ON | WARN_ERR) && (all ? 0 : (p->flags & WD_STRICT)))
     {
       tcc_warning("#pragma diagnostic: -W%s is an error in yasc and cannot be lowered: use unsafe { }", p->name);
@@ -4210,6 +4482,15 @@ ST_FUNC void tcc_unsafe_begin(TCCState *s1, const char *file, int line)
   }
 }
 
+/* -funsafe-report for an unsafe statement that opens no region
+   (unsafe_suppress): WHAT at LINE, once */
+ST_FUNC void tcc_unsafe_note(TCCState *s1, const char *file, int line, const char *what)
+{
+  if (s1->unsafe_report && file && line &&
+      diag_once_set(s1, diag_once_hash(0x5afe, 0, tcc_filename_intern(file), line, NULL), 1))
+    fprintf(stderr, "%s:%d: note: %s\n", file, line, what);
+}
+
 /* LINE: the first line after the region */
 ST_FUNC void tcc_unsafe_end(TCCState *s1, const char *file, int line)
 {
@@ -4275,7 +4556,7 @@ static int set_limit_flag(TCCState *s1, const char *name)
         return -1;
       }
       *set = 1;
-      *w = err ? WARN_ON | WARN_ERR : (*w & WARN_ERR) | WARN_ON;
+      *w = err ? WARN_ON | WARN_ERR : (*w & (WARN_ERR | WARN_NOE)) | WARN_ON; /* a -Wno-error=x before stands */
     }
     warn_user_set(s, (int)(diag_option(names[i]) - options_W));
     return 1;
@@ -4295,9 +4576,17 @@ static int set_level_flag(TCCState *s1, const char *name)
                                       "format-truncation", "array-bounds"};
   const char *r = name;
   int err = strstart("error=", &r);
-  /* plain -Warray-bounds is level 1, as in gcc (set_flag does the rest) */
+  /* plain -Warray-bounds is level 1, as in gcc (set_flag does the rest);
+     -Wno-array-bounds clears the level so a later -Wall does not revive =2. */
   if (!err && !strcmp(r, "array-bounds"))
     s->array_bounds_level = 1;
+  if (!err && !strcmp(r, "no-array-bounds"))
+  {
+    s->array_bounds_level = 0;
+    s->warn_array_bounds = 0;
+    warn_user_set(s, (int)(diag_option("array-bounds") - options_W));
+    return 1;
+  }
   for (int i = 0; i < 5; i++)
   {
     const char *v = r;
@@ -4327,7 +4616,7 @@ static int set_level_flag(TCCState *s1, const char *name)
     if (i ? !n : n >= 0xffffffffull)
       *w = 0;
     else
-      *w = err ? WARN_ON | WARN_ERR : (*w & WARN_ERR) | WARN_ON;
+      *w = err ? WARN_ON | WARN_ERR : (*w & (WARN_ERR | WARN_NOE)) | WARN_ON; /* a -Wno-error=x before stands */
     warn_user_set(s, (int)(diag_option(names[i]) - options_W));
     return 1;
   }
@@ -4346,6 +4635,9 @@ static int set_flag(TCCState *s, const FlagDef *flags, const char *name)
   /* when called with options_W, look for -W[no-]error=<option> */
   if ((flags->flags & WD_ALL) && strstart("error=", &r))
     value = value ? WARN_ON | WARN_ERR : WARN_NOE, mask = WARN_ON;
+  else if (flags == options_W && value)
+    mask = WARN_ERR | WARN_NOE; /* -Wx, -Wall, -Wextra switch it on: what -W[no-]error= or the safe
+                                   default said of its severity stands */
 
   /* -Wall and -Wextra: the entry, then the group's members after it */
   int group = 0;
@@ -4409,6 +4701,8 @@ static const char dumpmachine_str[] =
 #if defined TCC_TARGET_YasOS
     "-yasos"
 #endif
+#elif defined TCC_TARGET_X86_64
+    "x86_64-pc-linux-gnu"
 #endif
     ;
 
@@ -4475,6 +4769,9 @@ static int args_parser_listfile(TCCState *s, const char *filename, int optind, i
   *pargc = s->argc = argc, *pargv = s->argv = argv;
   return 0;
 }
+
+/* set while the options of a `#pragma comment(option)` are parsed */
+static int options_midfile;
 
 PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
 {
@@ -4575,7 +4872,7 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       ++noaction;
       break;
     case TCC_OPTION_l:
-      args_parser_add_file(s, optarg, AFF_TYPE_LIB | (s->filetype & ~AFF_TYPE_MASK));
+      args_parser_add_file(s, optarg, AFF_TYPE_LIB | (s->filetype & ~(AFF_TYPE_MASK | AFF_YASC)));
       s->nb_libraries++;
       break;
     case TCC_OPTION_pthread:
@@ -4586,10 +4883,14 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       break;
 #ifdef CONFIG_TCC_BCHECK
     case TCC_OPTION_b: /* the armv8m cross only (tcc.h); runtime lib/bcheck-bm.c */
+      if (options_midfile)
+        return tcc_error_noabort("-b cannot be set by #pragma comment(option): its sections are made before the file is read");
       s->do_bounds_check = 1;
       break;
 #endif
     case TCC_OPTION_g:
+      if (options_midfile)
+        return tcc_error_noabort("-g cannot be set by #pragma comment(option): the debug state is made before the file is read");
       s->do_debug = 2;
       s->dwarf = CONFIG_DWARF_VERSION;
       if (strstart("dwarf", &optarg))
@@ -4606,6 +4907,8 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
     case TCC_OPTION_c:
       x = TCC_OUTPUT_OBJ;
     set_output_type:
+      if (options_midfile)
+        return tcc_error_noabort("-%s changes the compiler action: it cannot be set by #pragma comment(option)", popt->name);
       if (s->output_type)
         tcc_warning("-%s: overriding compiler action already specified", popt->name);
       s->output_type = x;
@@ -4702,6 +5005,19 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         }
         break;
       }
+      /* -ffp-contract=off|on|fast, as gcc and clang (ra:fma) */
+      if (strstart("fp-contract=", &optarg))
+      {
+        if (!strcmp(optarg, "off"))
+          s->fp_contract = 0;
+        else if (!strcmp(optarg, "on"))
+          s->fp_contract = 1;
+        else if (!strcmp(optarg, "fast"))
+          s->fp_contract = 2;
+        else
+          return tcc_error_noabort("-ffp-contract= takes off, on or fast, not '%s'", optarg);
+        break;
+      }
       /* -fmax-errors=N: stop after the Nth error (0: never), as gcc */
       if (strstart("max-errors=", &optarg))
       {
@@ -4727,11 +5043,45 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         s->module_header_dir = tcc_strdup(optarg);
         break;
       }
+      /* -fmodule-header-private=DIR: where a `module private NAME;` unit's C
+         header goes instead (docs/yasc/modules.md): the build names two
+         directories and never reads the sources for the word. */
+      if (strstart("module-header-private=", &optarg))
+      {
+        tcc_free(s->module_header_private_dir);
+        s->module_header_private_dir = tcc_strdup(optarg);
+        break;
+      }
       /* -fmodule-dir=DIR: yasc module interfaces are written to the first
-         and looked up in each (docs/yasc_modules.md) */
+         and looked up in each (docs/yasc/modules.md) */
       if (strstart("module-dir=", &optarg))
       {
         tcc_split_path(s, &s->module_dirs, &s->nb_module_dirs, optarg);
+        break;
+      }
+      /* -fmodule-src=DIR: where `import a.b` looks for a/b.yc when the
+         interface is missing or older than its source (docs/yasc/modules.md
+         "Building interfaces on demand") */
+      if (strstart("module-src=", &optarg))
+      {
+        tcc_split_path(s, &s->module_src_dirs, &s->nb_module_src_dirs, optarg);
+        break;
+      }
+      /* -fmodule-interface: the module's interface (and -fmodule-header=), no
+         object: the file is read to the end of its export section */
+      if (!strcmp(optarg, "module-interface"))
+      {
+        s->module_interface = 1;
+        break;
+      }
+      if (!strcmp(optarg, "no-module-build"))
+      {
+        s->no_module_build = 1;
+        break;
+      }
+      if (!strcmp(optarg, "module-build"))
+      {
+        s->no_module_build = 0;
         break;
       }
       /* -fsanitize=..., -fsanitize-trap, -ftrapv, -fstack-protector* */
@@ -4914,6 +5264,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
     case TCC_OPTION_march:
       s->march_str = optarg;
       break;
+    case TCC_OPTION_mcpu:
+      s->mcpu_str = optarg;
+      break;
     case TCC_OPTION_mpic_data_is_text_relative:
       printf("Setting text and data separation to: 1\n");
       s->text_and_data_separation = 1;
@@ -5017,7 +5370,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       exit(0);
     case TCC_OPTION_x:
       x = 0;
-      if (*optarg == 'c')
+      if (!strcmp(optarg, "yc") || !strcmp(optarg, "yasc"))
+        x = AFF_TYPE_C | AFF_YASC;
+      else if (*optarg == 'c')
         x = AFF_TYPE_C;
       else if (*optarg == 'a')
         x = AFF_TYPE_ASMPP;
@@ -5027,7 +5382,7 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         x = AFF_TYPE_NONE;
       else
         tcc_warning("unsupported language '%s'", optarg);
-      s->filetype = x | (s->filetype & ~AFF_TYPE_MASK);
+      s->filetype = x | (s->filetype & ~(AFF_TYPE_MASK | AFF_YASC));
       break;
     case TCC_OPTION_O:
       /* -Os / -Oz went through atoi() and came out 0, so they were silently
@@ -5107,6 +5462,9 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
         s->opt_iv_strength_red = 1; /* IV strength reduction for array loops */
         s->opt_loop_unroll = 1;     /* Full-unroll small constant-trip-count loops */
         s->opt_reroll = 1;          /* Re-roll runs of identical macro-unrolled blocks */
+#ifdef TCC_TARGET_X86_64
+        s->opt_unroll_loops = 1;    /* Partial unroll of small runtime-trip loops; off on ARM (docs/optimizations/loop_unroll_partial.md) */
+#endif
         s->opt_inline_functions = 1; /* Inline small static/inline functions (≤100 words) */
         /* Only raise to the -O2 default when the user did not ask for a limit.
          * The old `if (limit < 100) limit = 100` force-raised, so
@@ -5138,6 +5496,12 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
       goto extra_action;
     case TCC_OPTION_impdef:
       x = OPT_IMPDEF;
+      goto extra_action;
+    case TCC_OPTION_yasc_c_header:
+      x = OPT_YASC_C_HEADER;
+      goto extra_action;
+    case TCC_OPTION_format:
+      x = OPT_FORMAT;
       goto extra_action;
     case TCC_OPTION_ar:
       x = OPT_AR;
@@ -5173,12 +5537,37 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv, int optind)
 
 LIBTCCAPI int tcc_set_options(TCCState *s, const char *r)
 {
-  char **argv = NULL;
-  int argc = 0, ret;
+  char **argv = NULL, **orig;
+  int argc = 0, norig, ret;
+  char **saved_argv = s->argv;
+  int saved_argc = s->argc;
   args_parser_make_argv(r, &argc, &argv);
+  orig = argv, norig = argc;
+  /* an @listfile makes tcc_parse_args keep the vector it builds in s->argv (the
+     driver's argv copy): ours must not free that one, nor leave s->argv at it */
+  s->argv = NULL, s->argc = 0;
   ret = tcc_parse_args(s, &argc, &argv, 0);
-  dynarray_reset(&argv, &argc);
+  dynarray_reset(&s->argv, &s->argc);
+  s->argv = saved_argv, s->argc = saved_argc;
+  dynarray_reset(&orig, &norig);
   return ret < 0 ? ret : 0;
+}
+
+ST_FUNC int tcc_set_options_midfile(TCCState *s, const char *r)
+{
+  int ret;
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
+  int fpu = s->fpu_type;
+  int float_abi = s->float_abi;
+#endif
+  options_midfile = 1;
+  ret = tcc_set_options(s, r);
+  options_midfile = 0;
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
+  if (s->fpu_type != fpu || s->float_abi != float_abi)
+    arm_fpu_option_changed(s);
+#endif
+  return ret;
 }
 
 /* Startup-phase stamps: µs timestamps at fixed milestones between main() entry

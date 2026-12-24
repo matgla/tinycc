@@ -5,9 +5,6 @@
 **Goal**: Shrink the optimizer's `.text` footprint (~45-60 KB expected) and remove
 structural duplication — dead driver code, `_ex` adapter thunks, fat DSL codegen,
 the cloned SSA driver — without changing pass order or emitted code.
-**Supersedes**: `ssa_opt_loop_consolidation.md` (2026-07-09), which is stale: it
-predates the `source/opt/` reorg and proposes the legacy retirement that
-`plan_legacy_flat_ir_ssa_retire.md` has since completed.
 
 ---
 
@@ -282,7 +279,5 @@ Non-negotiables:
 
 ## Related documents
 
-- `docs/plan_legacy_flat_ir_ssa_retire.md` — completed retirement (why flat stays)
 - `docs/optimizations/duplication_analysis.md` — per-pair "not removable" verdicts
 - `docs/optimizations/opt_dsl_framework.md` — DSL docs (update in C5)
-- `docs/plans/ssa_opt_loop_consolidation.md` — superseded by this plan

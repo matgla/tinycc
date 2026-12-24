@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -157,10 +167,10 @@ int tcc_ir_opt_lea_rmw_fold(TCCIRState *ir)
         {
           int32_t kk;
           if (irop_has_vreg(s1) && irop_get_vreg(s1) == av && !s1.is_lval &&
-              irop_get_tag(s2) == IROP_TAG_IMM32)
+              irop_get_tag(s2) == IROP_TAG_IMM32 && !s2.is_lval)
             kk = (int32_t)s2.u.imm32;
           else if (irop_has_vreg(s2) && irop_get_vreg(s2) == av && !s2.is_lval &&
-                   irop_get_tag(s1) == IROP_TAG_IMM32)
+                   irop_get_tag(s1) == IROP_TAG_IMM32 && !s1.is_lval)
             kk = (int32_t)s1.u.imm32;
           else
           {
@@ -250,6 +260,7 @@ int tcc_ir_opt_lea_rmw_fold(TCCIRState *ir)
                                             /*is_param_flag*/ (int)lea_src.is_param, old_op.btype);
       new_op.is_unsigned = old_op.is_unsigned;
       new_op.is_complex = old_op.is_complex;
+      irop_copy_ldouble(&new_op, old_op);
       irop_carry_access_marks(&new_op, old_op); /* same access: same volatility */
       if (which == 1)
         tcc_ir_op_set_src1(ir, cq, new_op);

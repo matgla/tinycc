@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* Eliminates STOREs to a stack slot in the temp-deref form
@@ -75,7 +85,7 @@ static int is_recognized_mem_call(TCCIRState *ir, IRQuadCompact *q,
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   if (ir_opt_name_in(name, "memset\0__aeabi_memset\0"))
@@ -466,7 +476,7 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
     if (dest_w <= 0)
       dest_w = irop_is_64bit(dest) ? 8 : 4;
     if (dest.is_complex)
-      dest_w *= 2;
+      dest_w *= irop_complex_mul(dest);
     int store_off = slot_off;
 
     /* Write-after-write: if a later store in the same straight-line run fully
@@ -499,7 +509,7 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
       if (w2 <= 0)
         w2 = irop_is_64bit(d2) ? 8 : 4;
       if (d2.is_complex)
-        w2 *= 2;
+        w2 *= irop_complex_mul(d2);
       if (off2 <= store_off && store_off + dest_w <= off2 + w2)
       {
         /* Full cover: S1 is dead unless its bytes are read before j. */
@@ -529,6 +539,28 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
       continue;
     }
 
+    /* Loop-carried: a read at an earlier-or-equal position can still re-
+     * execute after this store, via a chain of back-edges. Forward steps
+     * only increase the position, so from a position p every forward-reachable
+     * position lies in [p, n). A back-edge (t,b) therefore becomes usable
+     * once b is in a reachable interval, and then extends the reachable
+     * interval down to t. Iterate that closure to its fixpoint `low`: any
+     * read at pos >= low may be reached from i (an over-approximation, so
+     * keeping the store stays sound). A single-edge test misses chains such
+     * as store -> back-edge to L1 -> forward to a back-edge to L0, where no
+     * one edge spans both the read and the store. */
+    int low = i;
+    for (int changed = 1; changed;)
+    {
+      changed = 0;
+      for (int e = 0; e < be_n; e++)
+        if (backedges[e].b >= low && backedges[e].t < low)
+        {
+          low = backedges[e].t;
+          changed = 1;
+        }
+    }
+
     int alive = 0;
     for (int r = 0; r < reads_n; r++)
     {
@@ -537,22 +569,11 @@ int tcc_ir_opt_dead_lea_store_elim(TCCIRState *ir)
       if (!(store_off < reads[r].off + reads[r].width &&
             reads[r].off < store_off + dest_w))
         continue;
-      if (reads[r].pos > i)
+      if (reads[r].pos > i || reads[r].pos >= low)
       {
-        alive = 1; /* straight-line later read */
+        alive = 1; /* later read, or loop-carried read at pos >= low */
         break;
       }
-      /* Loop-carried: a read at an earlier-or-equal position re-executes after
-       * this store if both sit inside the body of the same back-edge loop. */
-      for (int e = 0; e < be_n; e++)
-        if (backedges[e].t <= reads[r].pos && reads[r].pos <= backedges[e].b &&
-            backedges[e].t <= i && i <= backedges[e].b)
-        {
-          alive = 1;
-          break;
-        }
-      if (alive)
-        break;
     }
     if (alive)
       continue;

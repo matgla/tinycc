@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -33,14 +43,14 @@ static void be_mark_entry(uint8_t *entry, const uint8_t *dead, int n, int s)
 /* Whether operand sop is a local's address: a direct non-param StackLoc
  * address, or a TEMP that local_ptr (one bit per TEMP position, the first
  * LOCAL_ONLY_MAX_TEMPS of them) marks as holding one. */
-static int lob_is_local_ptr_op(const uint8_t *local_ptr, IROperand sop)
+static int lob_is_local_ptr_op(const uint8_t *local_ptr, IROperand sop, int allow_lval)
 {
   int r = 0;
   int32_t vr = irop_get_vreg(sop);
   int tag = irop_get_tag(sop);
   if (tag == IROP_TAG_STACKOFF && irop_is_local(sop) && !sop.is_lval && !irop_is_llocal(sop) && !sop.is_param)
     r = 1;
-  if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+  if ((allow_lval || !sop.is_lval) && vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
   {
     int p = TCCIR_DECODE_VREG_POSITION(vr);
     if (p >= 0 && p < LOCAL_ONLY_MAX_TEMPS && (local_ptr[p >> 3] & (uint8_t)(1u << (p & 7))) != 0)
@@ -80,7 +90,7 @@ static int ir_opt_callee_is_body_elidable(TCCIRState *ir, Sym *callee)
   if (!callee)
     return 0;
 
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (name && tcc_ir_is_pure_aeabi(name))
     return 1;
 
@@ -424,7 +434,7 @@ static int ir_opt_backward_jump_has_cond_exit(TCCIRState *ir, int idx)
   IRQuadCompact *q = &ir->compact_instructions[idx];
   int target = (int)tcc_ir_op_dest_imm(ir, q);
 
-  if (target < 0 || target > idx)
+  if (target < 0 || target > idx || ir->may_not_end)
     return 0;
 
   /* Conditional back-edge driven by an in-loop IV update is a finite loop; bare
@@ -760,21 +770,21 @@ int tcc_ir_opt_dead_before_infinite_loop(TCCIRState *ir)
         case TCCIR_OP_JUMP:
         {
           int t = (int)tcc_ir_op_dest_u_imm32(ir, q);
-          if (t >= 0 && t < n && GETBIT(can_reach, t))
+          if (t >= n || (t >= 0 && GETBIT(can_reach, t)))
             reach = 1;
           break;
         }
         case TCCIR_OP_JUMPIF:
         {
           int t = (int)tcc_ir_op_dest_u_imm32(ir, q);
-          if (t >= 0 && t < n && GETBIT(can_reach, t))
+          if (t >= n || (t >= 0 && GETBIT(can_reach, t)))
             reach = 1;
-          if (i + 1 < n && GETBIT(can_reach, i + 1))
+          if (i + 1 >= n || GETBIT(can_reach, i + 1))
             reach = 1;
           break;
         }
         default:
-          if (i + 1 < n && GETBIT(can_reach, i + 1))
+          if (i + 1 >= n || GETBIT(can_reach, i + 1))
             reach = 1;
           break;
         }
@@ -1016,6 +1026,10 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
     if (q->op == TCCIR_OP_NOP)
       continue;
 
+    if (ir->may_not_end && (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) &&
+        (int)tcc_ir_op_dest_imm(ir, q) <= i)
+      return 0;
+
     switch (q->op)
     {
     /* Hard bails: ops that publish state or do non-local control flow. */
@@ -1070,7 +1084,7 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
       if (!callee)
         return 0;
-      const char *name = get_tok_str(callee->v, NULL);
+      const char *name = ir_opt_helper_table_name(callee); /* a function of this unit: opaque */
       if (!name)
         return 0;
       has_observable_op = 1;
@@ -1106,24 +1120,8 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
     for (int k = 0; k <= 2; k++)
     {
       IROperand op;
-      if (k == 0)
-      {
-        if (!irop_config[q->op].has_dest)
-          continue;
-        op = tcc_ir_op_get_dest(ir, q);
-      }
-      else if (k == 1)
-      {
-        if (!irop_config[q->op].has_src1)
-          continue;
-        op = tcc_ir_op_get_src1(ir, q);
-      }
-      else
-      {
-        if (!irop_config[q->op].has_src2)
-          continue;
-        op = tcc_ir_op_get_src2(ir, q);
-      }
+      if (!ir_opt_get_operand(ir, q, k, &op))
+        continue;
       if (ir_opt_operand_access_is_volatile(ir, op))
         return 0;
     }
@@ -1224,7 +1222,7 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
         /* ASSIGN, or a STORE with non-lval TEMP dest (a TEMP def after var-to-tmp
          * promotion): propagate local-pointer status from the source. */
         IROperand s = tcc_ir_op_get_src1(ir, q);
-        if (lob_is_local_ptr_op(local_ptr, s))
+        if (lob_is_local_ptr_op(local_ptr, s, 0))
           set = 1;
         break;
       }
@@ -1237,16 +1235,16 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
         IROperand s1 = tcc_ir_op_get_src1(ir, q);
         IROperand s2 = tcc_ir_op_get_src2(ir, q);
         if (q->op == TCCIR_OP_ADD)
-          set = lob_is_local_ptr_op(local_ptr, s1) || lob_is_local_ptr_op(local_ptr, s2);
+          set = lob_is_local_ptr_op(local_ptr, s1, 0) || lob_is_local_ptr_op(local_ptr, s2, 0);
         else
-          set = lob_is_local_ptr_op(local_ptr, s1) && irop_get_tag(s2) == IROP_TAG_IMM32;
+          set = lob_is_local_ptr_op(local_ptr, s1, 0) && irop_get_tag(s2) == IROP_TAG_IMM32;
         break;
       }
       case TCCIR_OP_MLA:
       {
         /* MLA with a local-pointer accum: result is local-pointer + scaled offset. */
         IROperand accum = tcc_ir_op_get_accum(ir, q);
-        if (lob_is_local_ptr_op(local_ptr, accum))
+        if (lob_is_local_ptr_op(local_ptr, accum, 0))
           set = 1;
         break;
       }
@@ -1264,6 +1262,144 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
       break;
   }
 
+  /* This pass runs post-RA, after register coalescing has erased same-register
+   * copies (e.g. phi copy `T2 <-- T3` where T3 holds a parameter).  A marked
+   * TEMP that shares a physical register or spill slot with a PARAM, VAR, or
+   * non-local TEMP may have received that value through an erased copy, so
+   * drop it and propagate to any TEMP derived from it. */
+  if (ir->ls.next_interval_index > 0 && ir->ls.intervals)
+  {
+    int nli = ir->ls.next_interval_index;
+    for (;;)
+    {
+      uint64_t bad_regs = 0;
+      for (int k = 0; k < nli; k++)
+      {
+        const LSLiveInterval *li = &ir->ls.intervals[k];
+        int32_t vr = (int32_t)li->vreg;
+        if (vr < 0)
+          continue;
+        int ty = TCCIR_DECODE_VREG_TYPE(vr);
+        int is_bad = 0;
+        if (ty == TCCIR_VREG_TYPE_PARAM || ty == TCCIR_VREG_TYPE_VAR)
+          is_bad = 1;
+        else if (ty == TCCIR_VREG_TYPE_TEMP)
+        {
+          int pos = TCCIR_DECODE_VREG_POSITION(vr);
+          if (pos < 0 || pos >= LOCAL_ONLY_MAX_TEMPS || !LP_GET(pos))
+            is_bad = 1;
+        }
+        if (!is_bad)
+          continue;
+        if (li->r0 >= 0 && li->r0 < 64)
+          bad_regs |= 1ULL << li->r0;
+        if (li->r1 >= 0 && li->r1 < 64)
+          bad_regs |= 1ULL << li->r1;
+      }
+
+      int changed = 0;
+      for (int k = 0; k < nli; k++)
+      {
+        const LSLiveInterval *li = &ir->ls.intervals[k];
+        int32_t vr = (int32_t)li->vreg;
+        if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+          continue;
+        int pos = TCCIR_DECODE_VREG_POSITION(vr);
+        if (pos < 0 || pos >= LOCAL_ONLY_MAX_TEMPS || !LP_GET(pos))
+          continue;
+        int hit = 0;
+        if (li->r0 >= 0 && li->r0 < 64 && (bad_regs & (1ULL << li->r0)))
+          hit = 1;
+        else if (li->r1 >= 0 && li->r1 < 64 && (bad_regs & (1ULL << li->r1)))
+          hit = 1;
+        else if (li->r0 < 0 && li->stack_location != 0)
+        {
+          for (int j = 0; j < nli; j++)
+          {
+            const LSLiveInterval *lj = &ir->ls.intervals[j];
+            if (j == k || lj->r0 >= 0 || lj->stack_location != li->stack_location)
+              continue;
+            int32_t vj = (int32_t)lj->vreg;
+            if (vj < 0)
+              continue;
+            int tj = TCCIR_DECODE_VREG_TYPE(vj);
+            if (tj == TCCIR_VREG_TYPE_PARAM || tj == TCCIR_VREG_TYPE_VAR)
+            {
+              hit = 1;
+              break;
+            }
+            if (tj == TCCIR_VREG_TYPE_TEMP)
+            {
+              int pj = TCCIR_DECODE_VREG_POSITION(vj);
+              if (pj < 0 || pj >= LOCAL_ONLY_MAX_TEMPS || !LP_GET(pj))
+              {
+                hit = 1;
+                break;
+              }
+            }
+          }
+        }
+        if (hit)
+        {
+          LP_CLR(pos);
+          changed = 1;
+        }
+      }
+
+      /* Propagate newly cleared TEMPs through copy/add/sub/mla defs. */
+      if (changed)
+      {
+        for (;;)
+        {
+          int pchanged = 0;
+          for (int i = 0; i < n; i++)
+          {
+            IRQuadCompact *q = &ir->compact_instructions[i];
+            if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+              continue;
+            int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
+            if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP ||
+                tcc_ir_op_dest_is_lval(ir, q))
+              continue;
+            int dpos = TCCIR_DECODE_VREG_POSITION(dvr);
+            if (dpos < 0 || dpos >= LOCAL_ONLY_MAX_TEMPS || !LP_GET(dpos))
+              continue;
+            int ok = 1;
+            switch (q->op)
+            {
+            case TCCIR_OP_ASSIGN:
+            case TCCIR_OP_STORE:
+              ok = lob_is_local_ptr_op(local_ptr, tcc_ir_op_get_src1(ir, q), 0);
+              break;
+            case TCCIR_OP_ADD:
+              ok = lob_is_local_ptr_op(local_ptr, tcc_ir_op_get_src1(ir, q), 0) ||
+                   lob_is_local_ptr_op(local_ptr, tcc_ir_op_get_src2(ir, q), 0);
+              break;
+            case TCCIR_OP_SUB:
+              ok = lob_is_local_ptr_op(local_ptr, tcc_ir_op_get_src1(ir, q), 0) &&
+                   irop_get_tag(tcc_ir_op_get_src2(ir, q)) == IROP_TAG_IMM32;
+              break;
+            case TCCIR_OP_MLA:
+              ok = lob_is_local_ptr_op(local_ptr, tcc_ir_op_get_accum(ir, q), 0);
+              break;
+            default:
+              break;
+            }
+            if (!ok)
+            {
+              LP_CLR(dpos);
+              pchanged = 1;
+            }
+          }
+          if (!pchanged)
+            break;
+        }
+      }
+      if (!changed)
+        break;
+    }
+  }
+
   /* Pass 2a: every STORE* must write through a local-pointer address. */
   for (int i = 0; i < n; i++)
   {
@@ -1278,7 +1414,7 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
       /* STORE with non-lval TEMP dest is a TEMP def (no memory write) — local-only. */
       if (q->op == TCCIR_OP_STORE && !dop.is_lval)
         ok = 1;
-      else if (lob_is_local_ptr_op(local_ptr, dop))
+      else if (lob_is_local_ptr_op(local_ptr, dop, 1))
         ok = 1;
     }
     else if (q->op == TCCIR_OP_STORE)
@@ -1322,7 +1458,7 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
       if (TCCIR_DECODE_PARAM_IDX(encoded) != 0)
         continue;
       IROperand val = tcc_ir_op_get_src1(ir, q);
-      if (lob_is_local_ptr_op(local_ptr, val))
+      if (lob_is_local_ptr_op(local_ptr, val, 0))
         verified = 1;
       break;
     }

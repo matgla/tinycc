@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -27,6 +28,10 @@
 uint64_t value64(uint64_t l1, int t)
 {
   uint64_t result;
+  /* A bit-precise constant is its type's value: wrapped at N bits, or
+   * sign-extended from bit N-1 (docs/bugs/bitint-up-to-64.md). */
+  if (IS_BITINT(t))
+    return bitint_value(l1, t);
   /* Complex integer types pack both real and imaginary parts into 64 bits
    * (e.g. _Complex int: real in low 32, imag in high 32).  Preserve the
    * full 64-bit packed representation regardless of the base type. */
@@ -48,6 +53,27 @@ static uint64_t gen_opic_sdiv(uint64_t a, uint64_t b)
 static int gen_opic_lt(uint64_t a, uint64_t b)
 {
   return (a ^ (uint64_t)1 << 63) < (b ^ (uint64_t)1 << 63);
+}
+
+/* One component of a packed complex integer constant: the imaginary part
+ * of a non-complex operand is 0.  Sign-extend a signed component from the
+ * operand's element width, zero-extend an unsigned one. */
+static int64_t gen_opic_cplx_part(uint64_t packed, int shift, int is_imag, int is_complex, int is_unsigned)
+{
+  uint64_t mask = (shift >= 64) ? ~0ULL : ((1ULL << shift) - 1);
+  uint64_t part;
+  if (!is_complex)
+    part = is_imag ? 0 : (packed & mask);
+  else
+    part = is_imag ? ((packed >> shift) & mask) : (packed & mask);
+  if (!is_unsigned && shift < 64)
+    return (int64_t)((int64_t)(part << (64 - shift)) >> (64 - shift));
+  return (int64_t)part;
+}
+
+static int64_t gen_opic_sign_extend(uint64_t x, int bits)
+{
+  return bits >= 64 ? (int64_t)x : (int64_t)((int64_t)(x << (64 - bits)) >> (64 - bits));
 }
 
 /* handle integer constant optimizations and various machine
@@ -121,6 +147,56 @@ void gen_opic(int op)
       v1->r |= v2->r & VT_NONCONST;
       vtop--;
       return;
+    case '/':
+    case TOK_UDIV:
+    {
+      /* (a+bi)/(c+di) = ((ac+bd) + (bc-ad)i) / (c^2+d^2), computed the
+       * way gen_complex_int_arith does it: each product and sum wraps in
+       * the promoted element type (at least int) before the division.
+       * A _Complex long long constant does not fit the packed form, so
+       * it keeps the existing path. */
+      int is_unsigned = ((v1->type.t | v2->type.t) & VT_UNSIGNED) != 0;
+      int64_t a_re, a_im, b_re, b_im;
+      uint64_t denom, num_re, num_im;
+      int prom_bits;
+      uint64_t prom_mask;
+      if (shift >= 64)
+        goto general_case;
+      a_re = gen_opic_cplx_part(l1, shift, 0, (v1->type.t & VT_COMPLEX) != 0, is_unsigned);
+      a_im = gen_opic_cplx_part(l1, shift, 1, (v1->type.t & VT_COMPLEX) != 0, is_unsigned);
+      b_re = gen_opic_cplx_part(l2, shift, 0, (v2->type.t & VT_COMPLEX) != 0, is_unsigned);
+      b_im = gen_opic_cplx_part(l2, shift, 1, (v2->type.t & VT_COMPLEX) != 0, is_unsigned);
+      if (b_re == 0 && b_im == 0)
+      {
+        if (CONST_WANTED && !NOEVAL_WANTED)
+          tcc_error("division by zero in constant");
+        if (NOEVAL_WANTED)
+          goto general_case;
+        /* Division by zero is UB: leave it to the component-wise path,
+         * which divides by a zero denominator at run time, rather than
+         * the scalar path below. */
+        gen_complex_int_arith('/');
+        return;
+      }
+      prom_bits = shift < 32 ? 32 : shift;
+      prom_mask = (1ULL << prom_bits) - 1;
+      denom = ((uint64_t)b_re * (uint64_t)b_re + (uint64_t)b_im * (uint64_t)b_im) & prom_mask;
+      if (denom == 0)
+        goto general_case; /* wrapping overflow made the denominator zero */
+      num_re = ((uint64_t)a_re * (uint64_t)b_re + (uint64_t)a_im * (uint64_t)b_im) & prom_mask;
+      num_im = ((uint64_t)a_im * (uint64_t)b_re - (uint64_t)a_re * (uint64_t)b_im) & prom_mask;
+      if (is_unsigned)
+      {
+        rr = (int64_t)(num_re / denom);
+        ri = (int64_t)(num_im / denom);
+      }
+      else
+      {
+        rr = gen_opic_sign_extend(num_re, prom_bits) / gen_opic_sign_extend(denom, prom_bits);
+        ri = gen_opic_sign_extend(num_im, prom_bits) / gen_opic_sign_extend(denom, prom_bits);
+      }
+      break;
+    }
     default:
       goto general_case;
     }
@@ -344,6 +420,8 @@ void gen_opic(int op)
                   (nocode_wanted && r == (VT_LOCAL | VT_LVAL) && (vtop[-1].type.t & VT_BTYPE) == VT_PTR)))
     {
       /* symbol + constant case */
+      if (PTR_SIZE == 4 && t2 != VT_LLONG && (vtop[-1].type.t & VT_BTYPE) == VT_PTR)
+        l2 = (int32_t)l2;
       if (op == '-')
         l2 = -l2;
       l2 += vtop[-1].c.i;

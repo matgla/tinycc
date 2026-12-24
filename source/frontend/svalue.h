@@ -67,6 +67,21 @@ typedef struct SValue
                              * (packed_member_addr has the details).  Set by
                              * '&' only, cleared by the conversion that checks it
                              * and by any arithmetic. */
+  uint8_t member_align;     /* The declared alignment (_Alignas / aligned attribute)
+                             * of the struct member this lvalue names, in bytes
+                             * (a power of two), 0 when the member has none or the
+                             * value is not a member access.  Set at '.'/'->' by
+                             * unary_member from the field's sym and cleared by
+                             * '&' (the address is a pointer, not the member);
+                             * read by the __alignof__ site, which cannot reach
+                             * the field's sym from the member's type. */
+  uint8_t type_align;       /* The declared alignment (_Alignas / aligned attribute)
+                             * of a type name pushed for sizeof/alignof (type),
+                             * in bytes (a power of two), 0 when the type name
+                             * carries none.  Set by unary_paren_type from the
+                             * parsed AttributeDef and read by the __alignof__
+                             * site, which otherwise sees only the CType, which
+                             * does not carry it. */
 
   /* Value location and flags - union for bitfield or legacy access */
   union
@@ -112,6 +127,7 @@ typedef struct SValue
     }; /* VT_CMP operation */
     struct Sym *sym; /* symbol, if (VT_SYM | VT_CONST), or if */
   }; /* result of unary() for an identifier. */
+  uint8_t not_lvalue; /* set by unary '+' on _Complex rvalues stored as VT_LOCAL|VT_LVAL */
 } SValue;
 
 /* Initialize an SValue to a clean state with pr0/pr1 set to PREG_NONE */

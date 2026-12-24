@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -73,8 +74,24 @@ void indir(void)
     vtop->vr = dest.vr;
     vtop->r = 0;
   }
-  if (tcc_state->sanitize & (SAN_NULL | SAN_ALIGN))
+  if ((tcc_state->sanitize & (SAN_NULL | SAN_ALIGN)) && !indir_keep_lvalue)
     ubsan_deref();
+  /* yasc: `*r` where `r` points at an owned pointer (`inout char *?owned *r`,
+     `out char *?owned *r`): record the dereference as the owned member at
+     offset 0 of `*r` so lifetime.c follows its ownership like `s->p`. */
+  if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && !indir_keep_lvalue &&
+      (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
+  {
+    const CType *pt = pointed_type(&vtop->type);
+    int pq = pt ? type_yasc(pt) : 0;
+    if (pt && !(pq & YASC_UNCHECKED) && (pq & YASC_OWNED) && (pt->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR)
+    {
+      int pkind = LT_MEMBER_OWNED | (type_is_handle(pt) ? LT_MEMBER_HANDLE : 0) |
+                  (!(pq & YASC_MAYBE) ? LT_MEMBER_NOTMAYBE : 0);
+      int palign, pesize = type_size(pt, &palign);
+      tcc_ir_lt_note_member(tcc_state->ir, vtop->vr, 0, '*', 0, pkind, pesize);
+    }
+  }
   vtop->type = *pointed_type(&vtop->type);
   /* After pointer dereference, the result represents the pointed-to object,
    * not the original parameter.  Clear VT_PARAM so that a subsequent
@@ -102,10 +119,14 @@ void indir(void)
   /* Not for the operand of '&', which needs the address this lvalue names:
    * a folded `&arr[2]` in a static initializer became `&arr` (the restore in
    * unary() knows only the symbol).  Not for a word a relocation fills in
-   * (a pointer, a __rodata_relative offset): its bytes are only the addend. */
-  if (nocode_wanted && !indir_keep_lvalue && (vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_CONST | VT_SYM | VT_LVAL) && vtop->sym &&
+   * (a pointer, a __rodata_relative offset): its bytes are only the addend.
+   * Nor a self-relative word (@src()): the distance means nothing alone.
+   * Nor a byte-reversed element of a big-endian scalar_storage_order array:
+   * its bytes are swapped in memory, so the raw copy below would fold the
+   * unswapped word; the ordinary load swaps it. */
+  if (nocode_wanted && !indir_keep_lvalue && !vtop->sso_reversed && (vtop->r & (VT_VALMASK | VT_SYM | VT_LVAL)) == (VT_CONST | VT_SYM | VT_LVAL) && vtop->sym &&
       sym_is_const_object(vtop->sym) && !(vtop->type.t & VT_VOLATILE) &&
-      !vtop->sym->a.possibly_written && !vtop->sym->a.tentative && !(vtop->type.t & (VT_ARRAY | VT_VLA | VT_RODATA_REL)))
+      !vtop->sym->a.possibly_written && !vtop->sym->a.tentative && !(vtop->type.t & (VT_ARRAY | VT_VLA | VT_RODATA_REL | VT_SELF_REL)))
   {
     int btype = vtop->type.t & VT_BTYPE;
     if (btype == VT_BYTE || btype == VT_SHORT || btype == VT_INT || btype == VT_LLONG || btype == VT_BOOL ||
@@ -132,7 +153,7 @@ void indir(void)
             }
           }
         }
-        if (sec && sec->data && sz > 0 && !relocated && off + (unsigned long)sz <= sec->data_offset)
+        if (sec && sec->data && sz > 0 && !relocated && !label_diff_pending(sec, off, sz) && off + (unsigned long)sz <= sec->data_offset)
         {
           const unsigned char *ptr = sec->data + off;
           int64_t val = 0;
@@ -147,9 +168,13 @@ void indir(void)
               val = (int64_t)((uint64_t)val << shift) >> shift;
             }
           }
+          /* Preserve sym so a later & operator can restore the lvalue form. */
+          indir_folded.at = vtop;
+          indir_folded.sym = vtop->sym;
+          indir_folded.offset = vtop->c.i;
+          indir_folded.type = vtop->type;
           vtop->c.i = val;
           vtop->r = VT_CONST;
-          /* Preserve sym so a later & operator can restore the lvalue form. */
         }
       }
     }
@@ -159,20 +184,26 @@ void indir(void)
 }
 
 /* pass a parameter to a function and do type checking and casting */
-void gfunc_param_typed(Sym *func, Sym *arg)
+void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
 {
-  int func_type;
+  int func_type, argn = 0;
   CType type;
 
-  /* -Wnonnull: a null constant for a parameter __attribute__((nonnull)) names */
-  if (arg && arg->a.nonnull && tcc_state->warn_nonnull && is_null_pointer(vtop))
+  /* An old-style call decays a local array argument without gen_assign_cast;
+   * a prototyped one reaches gen_cast, which forgets it there.  Either way
+   * the callee can write through the pointer. */
+  const_init_forget_local_addr(vtop);
+
+  if (arg)
   {
     Sym *p;
-    int n = 1;
+    argn = 1;
     for (p = sym_first(func); p && p != arg; p = p->next)
-      n++;
-    tcc_warning_once(warn_nonnull, "null passed as argument %d, which is declared nonnull", n);
+      argn++;
   }
+  /* -Wnonnull: a null constant for a parameter __attribute__((nonnull)) names */
+  if (arg && arg->a.nonnull && tcc_state->warn_nonnull && is_null_pointer(vtop))
+    tcc_warning_once(warn_nonnull, "null passed as argument %d, which is declared nonnull", argn);
 
   /* If &g is being bound to a non-const pointer param, the callee may write
    * through it — poison g so inline-eval won't fold `*&g` to its initializer. */
@@ -223,8 +254,9 @@ void gfunc_param_typed(Sym *func, Sym *arg)
       type.ref = vtop->type.ref;
       gen_cast(&type);
     }
-    else if (vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1)))
+    else if ((vtop->r & (VT_MUSTCAST | (VT_MUSTCAST << 1))) && (vtop->r & VT_VALMASK) != VT_CONST)
     {
+      /* never a constant's: there bit 0x200 is VT_NONCONST (type/cast.c) */
       force_charshort_cast();
     }
   }
@@ -254,12 +286,20 @@ void gfunc_param_typed(Sym *func, Sym *arg)
      * temporary copy is made here.  (A pointer to a copy for composites over
      * 16 bytes is the AArch64 rule.) */
     yasc_argument = 1;
+    yasc_argument_c = arg->yasc & YASC_PARAM_C;
+    yasc_argument_qconst = arg->yasc & YASC_PARAM_QCONST;
+    fe_arg_index = argn, fe_arg_callee = callee; /* named by conversion warnings */
     gen_assign_cast(&type);
-    yasc_argument = 0;
+    yasc_argument = yasc_argument_c = yasc_argument_qconst = 0;
+    fe_arg_index = 0, fe_arg_callee = NULL;
   }
 }
 
 /* parse an expression and return its type without any side effect. */
+int vla_sizeof_operands;
+
+IndirFolded indir_folded;
+
 void expr_type(CType *type, void (*expr_fn)(void))
 {
   nocode_wanted++;
@@ -273,22 +313,30 @@ void expr_type(CType *type, void (*expr_fn)(void))
 
 /* parse an expression of the form '(type)' or '(expr)' and return its
    type */
-void parse_expr_type(CType *type)
+/* A parenthesized type name or expression, for typeof and _Atomic().  Returns
+   the alignment the type name's specifiers declare (a typedef's aligned(N)),
+   in AttributeDef form: it is no part of CType, so the declaration has to take
+   it from here.  A declarator that adds a pointer or array leaves it behind. */
+int parse_expr_type(CType *type)
 {
-  int n;
+  int n, aligned = 0;
   AttributeDef ad;
 
   skip('(');
   if (parse_btype(type, &ad, 0))
   {
     btype_no_auto(&ad);
+    const CType base = *type;
     type_decl(type, &ad, &n, TYPE_ABSTRACT);
+    if (type->t == base.t && type->ref == base.ref)
+      aligned = ad.a.aligned;
   }
   else
   {
     expr_type(type, gexpr);
   }
   skip(')');
+  return aligned;
 }
 
 void parse_type(CType *type)
@@ -330,6 +378,7 @@ void parse_builtin_params(int nc, const char *args)
     {
     case 'e':
       /* Apply array-to-pointer and function-to-function-pointer decay */
+      const_init_forget_local_addr(vtop);
       convert_parameter_type(&vtop->type);
       continue;
     case 'V':

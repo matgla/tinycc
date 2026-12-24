@@ -293,8 +293,20 @@ def analyse(src, flags):
         local_undefs=local_undefs,
         code=code,
         names=file_scope_names('\n'.join(local_text)),
-        hdr_names=file_scope_names('\n'.join(hdr_text), every=True),
+        hdr_names=header_names('\n'.join(hdr_text)),
     )
+
+
+_HDR_NAMES = {}
+
+
+def header_names(text):
+    """file_scope_names(text, every=True), once per distinct header text: most sources
+    include the same headers, and parsing them is most of the script's time."""
+    key = hash(text)
+    if key not in _HDR_NAMES:
+        _HDR_NAMES[key] = file_scope_names(text, every=True)
+    return _HDR_NAMES[key]
 
 
 def read_manifest():
@@ -468,14 +480,18 @@ def verify(groups, info, lib_flags):
     jobs = [(members, lib_flags[lib] + extra, cfg)
             for lib, members in groups.values()
             for cfg, extra in (('cross', []), ('native', NATIVE_DEFINES))]
-    def run(job):
-        members, flags, cfg = job
-        codes = member_code(unity_text(members, info), flags, members)
+    if not jobs:
+        return set()
+    texts = [unity_text(members, info) for members, _, _ in jobs]
+    with concurrent.futures.ProcessPoolExecutor(os.cpu_count()) as ex:   # Python parsing: processes, not threads
+        all_codes = list(ex.map(member_code, texts, [f for _, f, _ in jobs], [m for m, _, _ in jobs]))
+    bad = set()
+    for (members, _, cfg), codes in zip(jobs, all_codes):
         if codes is None:
-            return set(members[1:])      # does not even preprocess: split it up
-        return {src for src in members if codes[src] != info[src]['code_' + cfg]}
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as ex:
-        return set().union(*ex.map(run, jobs)) if jobs else set()
+            bad |= set(members[1:])      # does not even preprocess: split it up
+        else:
+            bad |= {src for src in members if codes[src] != info[src]['code_' + cfg]}
+    return bad
 
 
 def render(groups, kept_apart, info):
@@ -509,9 +525,11 @@ def main():
     lib_flags, libs = make_info(args.target)
     jobs = [(s, lib_flags[lib]) for lib, ss in libs.items() for s in ss]
     srcs = [s for s, _ in jobs]
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as ex:
-        cross = list(ex.map(lambda j: analyse(*j), jobs))
-        native = list(ex.map(lambda j: analyse(j[0], j[1] + NATIVE_DEFINES), jobs))
+    # Processes, not threads: the parsing below is Python and holds the GIL.
+    with concurrent.futures.ProcessPoolExecutor(os.cpu_count()) as ex:
+        n = max(1, len(jobs) // (4 * (os.cpu_count() or 1)))
+        cross = list(ex.map(analyse, [s for s, _ in jobs], [f for _, f in jobs], chunksize=n))
+        native = list(ex.map(analyse, [s for s, _ in jobs], [f + NATIVE_DEFINES for _, f in jobs], chunksize=n))
     info = {}
     for a, b in zip(cross, native):
         if a['mode'] != b['mode']:

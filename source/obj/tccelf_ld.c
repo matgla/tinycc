@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -438,6 +439,15 @@ redo:
   case CH_EOF:
     c = LD_TOK_EOF;
     break;
+  case '"':
+  {
+    int n = 0;
+    while ((ch = ld_inp(s1)) != '"' && ch != CH_EOF)
+      if (n < name_size - 1)
+        name[n++] = ch;
+    name[n] = '\0';
+    return LD_TOK_NAME;
+  }
   default:
     c = ch;
     break;
@@ -451,8 +461,14 @@ static int ld_add_file(TCCState *s1, const char filename[])
   {
     if (CONFIG_SYSROOT[0] == '\0' && tcc_add_file_internal(s1, filename, AFF_TYPE_BIN) == 0)
       return 0;
-    filename = tcc_basename(filename);
+    if (tcc_add_dll(s1, tcc_basename(filename), 0) == 0)
+      return 0;
+    if (tcc_add_file_internal(s1, filename, AFF_TYPE_BIN) == 0)
+      return 0;
+    return tcc_add_dll(s1, tcc_basename(filename), AFF_PRINT_ERROR);
   }
+  if (tcc_add_file_internal(s1, filename, AFF_TYPE_BIN) == 0)
+    return 0;
   return tcc_add_dll(s1, filename, AFF_PRINT_ERROR);
 }
 
@@ -561,7 +577,19 @@ lib_parse_error:
 
 /* interpret a subset of GNU ldscripts to handle the dummy libc.so
    files */
+static int ld_read_script(TCCState *s1, int fd);
+
+/* A script may name another: the reader's place in this one survives it. */
 ST_FUNC int tcc_load_ldscript(TCCState *s1, int fd)
+{
+  const int outer_fd = s1->fd, outer_cc = s1->cc;
+  const int ret = ld_read_script(s1, fd);
+  s1->fd = outer_fd;
+  s1->cc = outer_cc;
+  return ret;
+}
+
+static int ld_read_script(TCCState *s1, int fd)
 {
   char cmd[64];
   char filename[1024];
@@ -754,6 +782,20 @@ int ld_script_defines_symbol(TCCState *s1, const char *name)
   return 0;
 }
 
+/* The linker itself has just defined `name`, before layout.  When the script
+ * leaves `name` to the standard defaults, that definition is not an input's:
+ * the late ld_apply_symbols gives it the final address. */
+void ld_script_adopt_symbol(TCCState *s1, const char *name)
+{
+  LDScript *ld = s1->ld_script;
+  int i;
+  if (!ld)
+    return;
+  for (i = 0; i < ld->nb_symbols; i++)
+    if (!strcmp(ld->symbols[i].name, name))
+      ld->symbols[i].applied = 1;
+}
+
 /* Update linker script symbol values based on actual section layout */
 void ld_update_symbol_values(TCCState *s1, LDScript *ld)
 {
@@ -836,6 +878,28 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     {
       int pat_idx = -1;
       int ld_idx = ld_find_output_section_idx(s1, s->name, &pat_idx);
+      /* Match sort_sections' writable-orphan placement: writable non-NOBITS
+         orphans share the data output section's LMA group even when a flag
+         change (e.g. .data.ramfunc) splits them into a separate PT_LOAD. */
+      if (ld_idx < 0 &&
+          (s->sh_flags & (SHF_WRITE | SHF_TLS)) == SHF_WRITE && s->sh_type != SHT_NOBITS)
+      {
+        int data_os = -1, k;
+        for (k = 1; k < s1->nb_sections; k++)
+        {
+          int p = -1;
+          Section *ds = s1->sections[k];
+          if ((ds->sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_TLS)) == (SHF_ALLOC | SHF_WRITE) &&
+              ds->sh_type != SHT_NOBITS && ds->sh_size)
+          {
+            int os = ld_find_output_section_idx(s1, ds->name, &p);
+            if (os > data_os && os <= 31)
+              data_os = os;
+          }
+        }
+        if (data_os >= 0)
+          ld_idx = data_os;
+      }
       if (ld_idx >= 0 && ld_idx < ld->nb_output_sections)
       {
         addr_t align = s->sh_addralign ? s->sh_addralign : 1;
@@ -848,6 +912,19 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
           output_section_vma_end[ld_idx] = s->sh_addr + s->sh_size;
       }
     }
+  }
+
+  /* '.' moves count too: the section starts where layout started it and ends at its last '.' */
+  for (j = 0; j < ld->nb_output_sections; j++)
+  {
+    LDOutputSection *os = &ld->output_sections[j];
+    addr_t dot_end;
+    if (!os->placed || !output_section_has_addr[j])
+      continue;
+    output_section_addrs[j] = os->start_vma;
+    dot_end = ld_script_dot_at(s1, ld, j, os->nb_patterns, os->nb_dots_inside);
+    if (dot_end > output_section_vma_end[j])
+      output_section_vma_end[j] = dot_end;
   }
 
   /* Compute output section load addresses (LMA) */
@@ -941,6 +1018,14 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     }
   }
 
+  for (j = 0; j < ld->nb_output_sections; j++)
+  {
+    int mr = ld->output_sections[j].memory_region_idx;
+    if (ld->output_sections[j].placed && !ld->output_sections[j].has_address && mr >= 0 &&
+        mr < ld->nb_memory_regions && output_section_vma_end[j] > mr_end[mr])
+      mr_end[mr] = output_section_vma_end[j];
+  }
+
   /* For regions with no sections, start from their origin */
   for (i = 0; i < ld->nb_memory_regions; i++)
   {
@@ -959,9 +1044,15 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
         mr = 0;
       if (mr >= 0 && mr < ld->nb_memory_regions)
       {
+        LDOutputSection *os = &ld->output_sections[j];
+        addr_t al = os->align;
+        if (al > 1 && (al & (al - 1)) == 0)
+          mr_end[mr] = (mr_end[mr] + al - 1) & ~(al - 1);
         output_section_addrs[j] = mr_end[mr];
         output_section_has_addr[j] = 1;
-        mr_end[mr] += ld->output_sections[j].current_offset;
+        os->start_vma = mr_end[mr];
+        os->placed = 1;
+        mr_end[mr] = ld_script_dot_at(s1, ld, j, os->nb_patterns, os->nb_dots_inside);
       }
     }
   }
@@ -976,45 +1067,11 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
       addr_t section_addr = output_section_addrs[sym->section_idx];
       if (output_section_has_addr[sym->section_idx])
       {
-        /* Symbol value = section base address + offset within section.  The
-         * offset was taken at parse time, when input sections had no size:
-         * a symbol after input statements (`KEEP(*(.romfs)) __romfs_end__ =
-         * .;`) is at least past the inputs those statements placed --
-         * otherwise __romfs_end__ equalled __romfs_start__. */
+        addr_t dot = ld_script_dot_at(s1, ld, sym->section_idx, sym->patterns_before, sym->dots_before);
         addr_t v = section_addr + sym->section_offset;
-        if (sym->patterns_before > 0)
-        {
-          int k;
-          for (k = 1; k < s1->nb_sections; k++)
-          {
-            Section *in = s1->sections[k];
-            int pat = -1;
-            if (!in->sh_addr || !(in->sh_flags & SHF_ALLOC))
-              continue;
-            /* data_offset, not sh_size: layout pads sh_size to the
-             * section alignment, and an end symbol counting the pad made
-             * __init_array_end one (null) entry long. */
-            if (ld_find_output_section_idx(s1, in->name, &pat) == sym->section_idx && pat >= 0 &&
-                pat < sym->patterns_before && in->sh_addr + in->data_offset > v)
-              v = in->sh_addr + in->data_offset;
-          }
-        }
-        sym->value = v;
+        /* an expression gets '.' here, its value in ld_script_eval_deferred */
+        sym->value = sym->expr || dot > v ? dot : v;
       }
-    }
-  }
-
-  /* Resolve LOADADDR() symbols using computed LMA addresses */
-  for (j = 0; j < ld->nb_symbols; j++)
-  {
-    LDSymbol *sym = &ld->symbols[j];
-    if (sym->has_loadaddr && sym->loadaddr_section_idx < 0 && sym->loadaddr_name[0])
-      sym->loadaddr_section_idx = ld_script_find_output_section(ld, sym->loadaddr_name);
-    if (sym->has_loadaddr && sym->loadaddr_section_idx >= 0 && sym->loadaddr_section_idx < ld->nb_output_sections)
-    {
-      addr_t lma = output_section_loadaddrs[sym->loadaddr_section_idx];
-      sym->value = lma + sym->loadaddr_addend;
-      sym->defined = 1;
     }
   }
 
@@ -1027,10 +1084,9 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
   {
     LDSymbol *sym = &ld->symbols[j];
 
-    /* Assigned inside an output section, the first pass placed it from the
-     * real layout; these name-based guesses would undo that (__data_start__
-     * at the first .data input left .time_critical out of the RAM copy). */
-    if (sym->section_idx >= 0)
+    /* Assigned by the linker script (inside a section or at top level):
+     * keep the script's value instead of overriding with a layout guess. */
+    if (sym->section_idx >= 0 || sym->defined)
       continue;
 
     /* Update standard section symbols - these ALWAYS use computed values */
@@ -1080,24 +1136,33 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
       sym->defined = 1;
     }
   }
-}
 
-/* Set or update a global symbol. If the symbol already exists, update its value
-   instead of trying to add it again (which would trigger "defined twice" error). */
-static void set_or_update_global_sym(TCCState *s1, const char *name, addr_t value)
-{
-  int sym_index = find_elf_sym(symtab_section, name);
-  if (sym_index)
+  ld_script_eval_deferred(s1, ld);
+
+  /* Resolve LOADADDR() symbols using computed LMA addresses */
+  for (j = 0; j < ld->nb_symbols; j++)
   {
-    ElfW(Sym) *esym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
-    if (esym->st_shndx != SHN_UNDEF)
+    LDSymbol *sym = &ld->symbols[j];
+    if (sym->has_loadaddr && sym->loadaddr_section_idx < 0 && sym->loadaddr_name[0])
+      sym->loadaddr_section_idx = ld_script_find_output_section(ld, sym->loadaddr_name);
+    if (sym->has_loadaddr && sym->loadaddr_section_idx >= 0 && sym->loadaddr_section_idx < ld->nb_output_sections)
     {
-      /* Symbol already defined - update its value */
-      esym->st_value = value;
-      esym->st_shndx = SHN_ABS;
-      return;
+      addr_t lma = output_section_loadaddrs[sym->loadaddr_section_idx];
+      sym->value = lma + sym->loadaddr_addend;
+      sym->defined = 1;
     }
   }
+  ld_script_check_asserts(s1, ld);
+}
+
+/* Provide a global symbol: only where nobody defined it. A definition of an
+   input object (`.set` included) or of tcc_add_linker_symbols, which relocates
+   with its section, stays. */
+static void provide_global_sym(TCCState *s1, const char *name, addr_t value)
+{
+  int sym_index = find_elf_sym(symtab_section, name);
+  if (sym_index && ((ElfW(Sym) *)symtab_section->data)[sym_index].st_shndx != SHN_UNDEF)
+    return;
   /* not set_global_sym: it makes a section-less value 0 an undefined symbol */
   set_elf_sym(symtab_section, value, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), 0, SHN_ABS, name);
 }
@@ -1110,8 +1175,10 @@ ST_FUNC void ld_export_standard_symbols(TCCState *s1)
   addr_t data_start = 0, data_end = 0;
   addr_t text_start = 0, text_end = 0;
   addr_t end_addr = 0;
+  addr_t preinit_start = 0, preinit_end = 0, init_start = 0, init_end = 0, fini_start = 0, fini_end = 0;
   addr_t sec_end;
   int have_bss = 0, have_data = 0, have_text = 0, have_end = 0;
+  int have_preinit = 0, have_init = 0, have_fini = 0;
   int i;
 
   /* Find section addresses */
@@ -1154,46 +1221,88 @@ ST_FUNC void ld_export_standard_symbols(TCCState *s1)
         text_end = sec_end;
       have_text = 1;
     }
+    /* Match .preinit_array / .init_array / .fini_array and their
+       prioritized .<NNNNN> subsections: __*_start / __*_end span all of
+       them (sort_init_array_runs put them in priority order). */
+    else if (s->sh_type == SHT_PREINIT_ARRAY)
+    {
+      if (!have_preinit || s->sh_addr < preinit_start)
+        preinit_start = s->sh_addr;
+      if (!have_preinit || sec_end > preinit_end)
+        preinit_end = sec_end;
+      have_preinit = 1;
+    }
+    else if (s->sh_type == SHT_INIT_ARRAY)
+    {
+      if (!have_init || s->sh_addr < init_start)
+        init_start = s->sh_addr;
+      if (!have_init || sec_end > init_end)
+        init_end = sec_end;
+      have_init = 1;
+    }
+    else if (s->sh_type == SHT_FINI_ARRAY)
+    {
+      if (!have_fini || s->sh_addr < fini_start)
+        fini_start = s->sh_addr;
+      if (!have_fini || sec_end > fini_end)
+        fini_end = sec_end;
+      have_fini = 1;
+    }
   }
 
   /* Set standard symbols, updating existing ones if already defined
      (e.g. by tcc_add_linker_symbols) */
   if (have_bss)
   {
-    set_or_update_global_sym(s1, "__bss_start__", bss_start);
-    set_or_update_global_sym(s1, "__bss_start", bss_start);
+    provide_global_sym(s1, "__bss_start__", bss_start);
+    provide_global_sym(s1, "__bss_start", bss_start);
   }
   if (have_bss)
   {
-    set_or_update_global_sym(s1, "__bss_end__", bss_end);
-    set_or_update_global_sym(s1, "_bss_end__", bss_end);
+    provide_global_sym(s1, "__bss_end__", bss_end);
+    provide_global_sym(s1, "_bss_end__", bss_end);
   }
   if (have_data)
   {
-    set_or_update_global_sym(s1, "__data_start__", data_start);
+    provide_global_sym(s1, "__data_start__", data_start);
   }
   if (have_data)
   {
-    set_or_update_global_sym(s1, "_edata", data_end);
-    set_or_update_global_sym(s1, "__data_end__", data_end);
+    provide_global_sym(s1, "_edata", data_end);
+    provide_global_sym(s1, "__data_end__", data_end);
   }
   if (have_text)
   {
-    set_or_update_global_sym(s1, "__text_start__", text_start);
-    set_or_update_global_sym(s1, "_stext", text_start);
+    provide_global_sym(s1, "__text_start__", text_start);
+    provide_global_sym(s1, "_stext", text_start);
   }
   if (have_text)
   {
-    set_or_update_global_sym(s1, "_etext", text_end);
-    set_or_update_global_sym(s1, "__text_end__", text_end);
+    provide_global_sym(s1, "_etext", text_end);
+    provide_global_sym(s1, "__text_end__", text_end);
+  }
+  if (have_preinit)
+  {
+    provide_global_sym(s1, "__preinit_array_start", preinit_start);
+    provide_global_sym(s1, "__preinit_array_end", preinit_end);
+  }
+  if (have_init)
+  {
+    provide_global_sym(s1, "__init_array_start", init_start);
+    provide_global_sym(s1, "__init_array_end", init_end);
+  }
+  if (have_fini)
+  {
+    provide_global_sym(s1, "__fini_array_start", fini_start);
+    provide_global_sym(s1, "__fini_array_end", fini_end);
   }
   if (have_end)
   {
-    set_or_update_global_sym(s1, "__end__", end_addr);
-    set_or_update_global_sym(s1, "_end", end_addr);
-    set_or_update_global_sym(s1, "end", end_addr);
+    provide_global_sym(s1, "__end__", end_addr);
+    provide_global_sym(s1, "_end", end_addr);
+    provide_global_sym(s1, "end", end_addr);
     /* Heap typically starts at end */
-    set_or_update_global_sym(s1, "__heap_start__", end_addr);
+    provide_global_sym(s1, "__heap_start__", end_addr);
   }
 }
 

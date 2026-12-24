@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -53,19 +63,17 @@ int tcc_ir_opt_alloca_load_fwd(struct TCCIRState *ir);
 
 /* Unconditional self-call before any return path never returns: collapse body to `b .`. */
 int tcc_ir_opt_infinite_self_recursion(struct TCCIRState *ir, struct Sym *func_sym);
+int tcc_ir_opt_tail_recursion(struct TCCIRState *ir, struct Sym *func_sym);
 
 /* Sets ir->noreturn = 1 when every RETURN is gone after DCE past a noreturn call, so codegen omits the epilogue. */
 int tcc_ir_opt_noreturn_call_epilogue_suppress(struct TCCIRState *ir);
 
 int tcc_ir_opt_dse(struct TCCIRState *ir);
 
-int tcc_ir_opt_dead_addrvar_elim(struct TCCIRState *ir);
-int tcc_ir_opt_dead_var_store_elim(struct TCCIRState *ir);
 
 /* Addr-taken VAR writes following the LAST read, which addrvar misses because the VAR looks live overall. */
 
 /* Kills VAR assigns overwritten before the next read. */
-int tcc_ir_opt_redundant_var_assign(struct TCCIRState *ir);
 
 int tcc_ir_opt_const_prop_tmp(struct TCCIRState *ir);
 /* Ungated core of the above (no pass-disable check / timing); shared with ssa_opt_const_prop_tmp. */
@@ -78,7 +86,6 @@ int tcc_ir_opt_known_bits(struct TCCIRState *ir);
 int tcc_ir_opt_dead_lea_store_elim(struct TCCIRState *ir);
 
 /* Folds read-modify-write chains on non-escaping local aggregates by propagating the slot constant across calls. */
-int tcc_ir_opt_const_aggregate_fold(struct TCCIRState *ir);
 
 /* Constant-folds string builtin calls such as `strcmp` and `strncmp`. */
 int tcc_ir_opt_const_string_calls(struct TCCIRState *ir);
@@ -87,29 +94,21 @@ int tcc_ir_opt_const_string_calls(struct TCCIRState *ir);
 int tcc_ir_opt_memmove_to_indexed_stores(struct TCCIRState *ir);
 
 /* Tracks constants through ADD/SUB. */
-int tcc_ir_opt_value_tracking(struct TCCIRState *ir);
 
 /* Fuses CMP+SETIF+TEST_ZERO+JUMPIF into CMP+JUMPIF. */
 int tcc_ir_opt_setif_branch_fuse(struct TCCIRState *ir);
 
 /* Collapses STORE/JUMP/STORE/TEST_ZERO/JUMPIF through a single-use stack slot into two direct branches. */
-int tcc_ir_opt_stack_bool_diamond(struct TCCIRState *ir);
 
 /* Single-BB VAR -> TMP promotion for a non-address-taken VAR with one def and in-BB lval-ASSIGN reads only. */
 int tcc_ir_opt_var_to_tmp(struct TCCIRState *ir);
 
-/* Drops the redundant per-parameter local an inline expansion creates (Vpar = Vsrc copy). */
-int tcc_ir_opt_inline_param_copy_elim(struct TCCIRState *ir);
-
-int tcc_ir_opt_add_reassoc(struct TCCIRState *ir);
 
 /* Folds `CMP V, Addr[StackLoc[Y]]` (and its JUMPIF/SELECT) when V is provably Addr[StackLoc[X]] + N, X+N == Y. */
 int tcc_ir_opt_cmp_stack_addr_fold(struct TCCIRState *ir);
 
 /* Rewrites derefs through known stack-address temps to direct StackLoc accesses; folds stack-address differences. */
 int tcc_ir_opt_stack_addr_simplify(struct TCCIRState *ir);
-
-int tcc_ir_opt_cmp_expr_fold(struct TCCIRState *ir);
 
 /* ZEXT + SHL #32 + ZEXT + OR -> PACK64. */
 int tcc_ir_opt_pack64(struct TCCIRState *ir);
@@ -138,6 +137,8 @@ int tcc_ir_opt_cmp_hi_only(struct TCCIRState *ir);
 /* `CMP imm, reg` -> `CMP reg, imm` with the condition mirrored on every flag
  * reader, so the constant reaches `cmp`'s immediate slot instead of a `mov`. */
 int tcc_ir_opt_cmp_imm_swap(struct TCCIRState *ir);
+/* `CMP x,#C` with C unencodable but C+1/C-1 encodable: move it and the readers' relation. */
+int tcc_ir_opt_cmp_imm_adjust(struct TCCIRState *ir);
 /* Delete a CMP whose flags a dominating identical CMP already left in place. */
 int tcc_ir_opt_redundant_cmp(struct TCCIRState *ir);
 
@@ -165,16 +166,11 @@ int tcc_ir_opt_reroll(struct TCCIRState *ir);
 
 /* Collapses repeated `T = -T` chains by tracking each TEMP's canonical (base, sign) pair. */
 
-/* `((V<<n) | low) >> n` -> V when low < 2^n and V < 2^(32-n). */
-int tcc_ir_opt_bitfield_insert_extract(struct TCCIRState *ir);
-
 /* (W & ~field) | (V << lsb) -> BFI; must run before barrel_shift_fusion; records lsb/width in ir->bfi_params[orig_index]. */
 int tcc_ir_opt_bitfield_insert_to_bfi(struct TCCIRState *ir);
 
 /* Run of `a.fi != b.fi` bitfield compares to one label -> one masked word XOR compare; must precede shift-into-CMP fusion. */
-int tcc_ir_opt_cmp_field_fuse(struct TCCIRState *ir);
 
-int tcc_ir_opt_sl_forward(struct TCCIRState *ir);
 
 /* Forwards a const ASSIGN to a VAR through its &V LEA into deref uses (the addr-taken shape var_to_tmp skips). */
 
@@ -285,8 +281,6 @@ int tcc_ir_opt_add_deref_fold(struct TCCIRState *ir);
 void tcc_ir_barrel_shift_fusion(struct TCCIRState *ir);
 int tcc_ir_opt_shift_pair_to_ubfx(struct TCCIRState *ir);
 int tcc_ir_opt_stack_addr_cse(struct TCCIRState *ir);
-int tcc_ir_opt_entry_store_prop(struct TCCIRState *ir);
-int tcc_ir_opt_redundant_loop_check(struct TCCIRState *ir);
 int tcc_ir_opt_jump_threading(struct TCCIRState *ir);
 /* Post-regalloc form: may also retarget a JUMPIF backward (see jump_thread.c). */
 int tcc_ir_opt_jump_threading_post_ra(struct TCCIRState *ir);
@@ -313,6 +307,8 @@ typedef struct
  * identical image emitted earlier in this compilation. */
 struct Sym *bci_image_sym(struct Section *sec, const uint8_t *bytes, int size, const BciReloc *rel, int nrel);
 int tcc_ir_opt_const_local_table(struct TCCIRState *ir);
+/* Whether the frame object at frame_off only ever holds the constants it is initialised with. */
+int tcc_ir_is_const_local_table(struct TCCIRState *ir, int frame_off);
 int tcc_ir_opt_const_local_table_ex(struct IROptCtx *ctx);
 
 /* memset(stack, N<=8, 0) -> one or two direct STORE #0, for when block_copy_init did not fire. */
@@ -398,6 +394,13 @@ int tcc_ir_vreg_index_defs(struct TCCIRState *ir, int32_t vreg);
 int tcc_ir_vreg_coalesced(struct TCCIRState *ir, int32_t vreg);
 
 /* Inserts a quad before an index, renumbering jump + switch-table targets. */
+#ifdef TCC_TARGET_X86_64
+/* x86_64 loop passes, implemented by the backend (backend/arch/x86_64/): a reduction loop over an
+ * int/short/char array becomes an SSE2 helper call (x86_64-sum-idiom.c); counted loops get an SSE2
+ * vector loop in front (x86_64-vectorize.c). */
+int tcc_ir_opt_x86_sum_idiom(struct TCCIRState *ir);
+int tcc_ir_opt_x86_vectorize(struct TCCIRState *ir);
+#endif
 int tcc_ir_insert_instructions_before(struct TCCIRState *ir, int before_idx, struct IRQuadCompact *new_q, int count);
 int tcc_ir_insert_instruction_before(struct TCCIRState *ir, int before_idx, struct IRQuadCompact *new_q);
 
@@ -474,4 +477,13 @@ void tcc_pass_timing_end(TCCPassTimer *t, int changes);
     tcc_pass_timing_begin(&_tcc_pt, (name));                                   \
     (res) = (call);                                                            \
     tcc_pass_timing_end(&_tcc_pt, (int)(res));                                 \
+  } while (0)
+
+/* Gate, time, and dump one flat-IR optimization pass. */
+#define OPT_FLAT_PASS(ir_, changed, name, cond, call)                                                                  \
+  do {                                                                                                                 \
+    (changed) = 0;                                                                                                     \
+    if (tcc_state && (cond) && !tcc_ir_opt_pass_disabled(name))                                                        \
+      TCC_PASS_TIMED(changed, name, (call));                                                                           \
+    tcc_ir_dump_after_pass((ir_), (name));                                                                             \
   } while (0)

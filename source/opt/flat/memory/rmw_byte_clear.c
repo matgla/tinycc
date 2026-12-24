@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -92,7 +102,7 @@ static int rmw_byte_clear_resolve_addr(TCCIRState *ir, IROperand addr_op, int be
   add_src2 = tcc_ir_op_get_src2(ir, defq);
   if (!irop_has_vreg(add_src1) || irop_op_is_lval(add_src1) || !irop_is_immediate(add_src2))
     return 1;
-  if (!ir_xform_same_block(ir, def_idx, before_idx))
+  if (!ir_xform_indexed_operands_hold(ir, def_idx, before_idx, irop_get_vreg(add_src1), -1))
     return 1;
 
   out->base_vr = irop_get_vreg(add_src1);
@@ -140,56 +150,13 @@ static int rmw_byte_clear_find_foldable_add(TCCIRState *ir, IROperand addr_op, i
   offset = irop_get_imm32(add_src2);
   if (offset < -255 || offset > 4095)
     return 0;
+  /* the fold reads the base again, at the store */
+  if (!ir_xform_indexed_operands_hold(ir, def_idx, before_idx, irop_get_vreg(add_src1), -1))
+    return 0;
 
   *out_add_idx = def_idx;
   *out_base_op = add_src1;
   return 1;
-}
-
-static int rmw_byte_clear_vreg_used_elsewhere(TCCIRState *ir, int32_t vr, int skip_a, int skip_b,
-                                              int skip_c)
-{
-  int n = ir->next_instruction_index;
-
-  if (vr < 0)
-    return 1;
-
-  for (int k = 0; k < n; k++)
-  {
-    IRQuadCompact *q;
-
-    if (k == skip_a || k == skip_b || k == skip_c)
-      continue;
-
-    q = &ir->compact_instructions[k];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
-
-    if (irop_config[q->op].has_dest)
-    {
-      IROperand d = tcc_ir_op_get_dest(ir, q);
-      if (irop_has_vreg(d) && irop_get_vreg(d) == vr && d.is_lval)
-        return 1;
-    }
-    if (irop_config[q->op].has_src1)
-    {
-      if (tcc_ir_op_src1_has_vreg(ir, q) && tcc_ir_op_src1_vreg(ir, q) == vr)
-        return 1;
-    }
-    if (irop_config[q->op].has_src2)
-    {
-      if (tcc_ir_op_src2_has_vreg(ir, q) && tcc_ir_op_src2_vreg(ir, q) == vr)
-        return 1;
-    }
-    if (q->op == TCCIR_OP_MLA)
-    {
-      IROperand acc = tcc_ir_op_get_accum(ir, q);
-      if (irop_has_vreg(acc) && irop_get_vreg(acc) == vr)
-        return 1;
-    }
-  }
-
-  return 0;
 }
 
 static int rmw_byte_clear_match_pair(TCCIRState *ir, int and_idx, RMWByteClearPair *out)
@@ -299,6 +266,16 @@ static int rmw_byte_clear_runs(TCCIRState *ir)
         break;
       if (!rmw_byte_clear_match_pair(ir, scan, &next))
         break;
+      /* every path to the merged store must run all the pairs it replaces */
+      int entered = 0;
+      for (int k = run[count - 1].store_idx + 1; k <= next.and_idx; k++)
+        entered |= ir->compact_instructions[k].is_jump_target;
+      if (entered)
+        break;
+      /* equal keys name one word only while the base keeps its value */
+      if (!ir_xform_indexed_operands_hold(ir, first.can_fold_add ? first.add_idx : first.and_idx, next.store_idx,
+                                          first.addr.base_vr, -1))
+        break;
       if (!rmw_byte_clear_same_addr(&first.addr, &next.addr))
         break;
 
@@ -310,16 +287,8 @@ static int rmw_byte_clear_runs(TCCIRState *ir)
     if (count < 2 || bits != 0xffu)
       continue;
 
-    for (int k = 0; k < count - 1; k++)
-    {
-      IROperand store_dest = tcc_ir_op_get_dest(ir, &ir->compact_instructions[run[k].store_idx]);
-      int32_t addr_vr = irop_get_vreg(store_dest);
-
-      if (run[k].can_fold_add &&
-          !rmw_byte_clear_vreg_used_elsewhere(ir, addr_vr, run[k].add_idx, run[k].and_idx,
-                                              run[k].store_idx))
-        ir_xform_nop(ir, run[k].add_idx);
-    }
+    /* The address ADDs stay: DCE drops one once nothing (phis and MLA
+     * accumulators included) reads it. */
     for (int k = 0; k < count; k++)
       ir_xform_nop(ir, run[k].and_idx);
     for (int k = 0; k < count - 1; k++)
@@ -329,11 +298,8 @@ static int rmw_byte_clear_runs(TCCIRState *ir)
       IRQuadCompact *last_store = &ir->compact_instructions[run[count - 1].store_idx];
       IROperand store_dest = tcc_ir_op_get_dest(ir, last_store);
       IROperand new_src = irop_make_imm32(-1, 0, IROP_BTYPE_INT8);
-      int32_t addr_vr = irop_get_vreg(store_dest);
 
-      if (run[count - 1].can_fold_add &&
-          !rmw_byte_clear_vreg_used_elsewhere(ir, addr_vr, run[count - 1].add_idx,
-                                              run[count - 1].and_idx, run[count - 1].store_idx))
+      if (run[count - 1].can_fold_add)
       {
         int new_base;
         IROperand base_op = run[count - 1].add_base_op;
@@ -350,7 +316,6 @@ static int rmw_byte_clear_runs(TCCIRState *ir)
 
         last_store->op = TCCIR_OP_STORE_INDEXED;
         last_store->operand_base = new_base;
-        ir_xform_nop(ir, run[count - 1].add_idx);
       }
       else
       {
@@ -436,7 +401,7 @@ int tcc_ir_opt_rmw_byte_clear(TCCIRState *ir)
         continue;
       if (kq->op == TCCIR_OP_ADD) {
         IROperand s1 = tcc_ir_op_get_src1(ir, kq);
-        if (tcc_ir_op_src2_is_imm(ir, kq) && irop_has_vreg(s1)) {
+        if (tcc_ir_op_src2_is_imm(ir, kq) && irop_has_vreg(s1) && !irop_op_is_lval(s1)) {
           int32_t imm = tcc_ir_op_src2_imm32(ir, kq);
           if (imm >= -255 && imm <= 4095) {
             add_idx = k;
@@ -448,38 +413,8 @@ int tcc_ir_opt_rmw_byte_clear(TCCIRState *ir)
       break;
     }
 
-    if (add_idx >= 0) {
-      int extra = 0;
-      for (int k = 0; k < n && !extra; k++) {
-        if (k == i || k == j)
-          continue;
-        IRQuadCompact *kq = &ir->compact_instructions[k];
-        if (kq->op == TCCIR_OP_NOP)
-          continue;
-        int is_store_op = (kq->op == TCCIR_OP_STORE || kq->op == TCCIR_OP_STORE_INDEXED ||
-                           kq->op == TCCIR_OP_STORE_POSTINC);
-        if (irop_config[kq->op].has_dest) {
-          if (tcc_ir_op_dest_has_vreg(ir, kq) && tcc_ir_op_dest_vreg(ir, kq) == addr_vr && is_store_op) {
-            extra = 1;
-            break;
-          }
-        }
-        if (irop_config[kq->op].has_src1) {
-          if (tcc_ir_op_src1_has_vreg(ir, kq) && tcc_ir_op_src1_vreg(ir, kq) == addr_vr) {
-            extra = 1;
-            break;
-          }
-        }
-        if (irop_config[kq->op].has_src2) {
-          if (tcc_ir_op_src2_has_vreg(ir, kq) && tcc_ir_op_src2_vreg(ir, kq) == addr_vr) {
-            extra = 1;
-            break;
-          }
-        }
-      }
-      if (!extra && ir_xform_same_block(ir, add_idx, j))
-        can_fold_add = 1;
-    }
+    if (add_idx >= 0 && ir_xform_indexed_operands_hold(ir, add_idx, j, irop_get_vreg(add_base_op), -1))
+      can_fold_add = 1;
 
     if (can_fold_add) {
       tcc_ir_pool_ensure(ir, 4);
@@ -502,7 +437,6 @@ int tcc_ir_opt_rmw_byte_clear(TCCIRState *ir)
       sq->operand_base = new_base;
 
       ir_xform_nop(ir, i);
-      ir_xform_nop(ir, add_idx);
     } else {
       ir_xform_nop(ir, i);
 

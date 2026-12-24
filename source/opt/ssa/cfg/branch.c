@@ -5,12 +5,23 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
+#include "opt_walk.h"
 #include "opt_alias.h"
 #include "opt_utils.h"
 #include "opt/ssa/branch.h"
@@ -165,7 +176,8 @@ uint8_t *ssa_opt_compute_reachable_blocks(IRSSAOptCtx *ctx)
     } else if (q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID ||
                q->op == TCCIR_OP_TRAP) {
       /* No successors. */
-    } else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE) {
+    } else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE ||
+               (q->op == TCCIR_OP_INLINE_ASM && tcc_ir_asm_goto_target(ir, q, 0) >= 0)) {
       /* Conservative: keep all CFG successors reachable. */
       for (int si = 0; si < bb->num_succs; si++)
         ir_opt_reach_push(&rl, bb->succs[si]);
@@ -534,6 +546,7 @@ typedef struct {
   uint32_t flags;
   int btype;         /* load access width/type — must match to fold */
   int load_pos;      /* instruction holding the (folded) load, for the write scan */
+  int extract_pos;   /* this slot's extract def (UBFX/SHR/SHL), for the base-def scan */
 } SsaCmpBase;
 
 /* Same block and no memory write strictly between p1 and p2. */
@@ -548,17 +561,76 @@ static int ssa_no_write_between(TCCIRState *ir, IRCFG *cfg, int p1, int p2)
   if (b < 0 || b != ssa_block_for_instr(cfg, hi))
     return 0;
   for (int k = lo + 1; k < hi; k++) {
-    switch (ir->compact_instructions[k].op) {
-    case TCCIR_OP_NOP:
+    int op = ir->compact_instructions[k].op;
+    if (op == TCCIR_OP_NOP)
       continue;
-    case TCCIR_OP_STORE:
-    case TCCIR_OP_STORE_INDEXED:
-    case TCCIR_OP_STORE_POSTINC:
-    case TCCIR_OP_FUNCCALLVOID:
-    case TCCIR_OP_FUNCCALLVAL:
+    /* Anything that may write memory stops the fold: not just the STORE/CALL
+     * opcodes, but also inline asm with a "memory" clobber, non-local ops
+     * (setjmp/longjmp), VLA ops and block copies.  A call is IR_HZ_CALL, not
+     * IR_HZ_MEM_WRITE, so the two call opcodes stay listed. */
+    if (ir_op_has(op, IR_HZ_MEM_WRITE | IR_HZ_ASM | IR_HZ_NONLOCAL | IR_HZ_VLA) ||
+        op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL)
       return 0;
-    default:
-      break;
+  }
+  return 1;
+}
+
+/* Does instruction q define vreg `vr` as a value?  The def notion of the
+ * use-def chains (ssa_opt_is_def_op): any op with a dest except the indexed/
+ * post-inc stores and the call-parameter setters, and a plain STORE only when
+ * its dest is a value (`T <-- x [STORE]`, a register-promoted local's
+ * in-place redefinition), not an lval memory store. */
+static int ssa_defines_vreg(TCCIRState *ir, IRQuadCompact *q, int32_t vr)
+{
+  if (vr < 0 || !irop_config[q->op].has_dest)
+    return 0;
+  switch (q->op) {
+  case TCCIR_OP_STORE_INDEXED:
+  case TCCIR_OP_STORE_POSTINC:
+  case TCCIR_OP_FUNCPARAMVAL:
+  case TCCIR_OP_FUNCPARAMVOID:
+    return 0;
+  default:
+    break;
+  }
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  return !d.is_lval && irop_get_vreg(d) == vr;
+}
+
+/* Same block and no instruction between p1 and p2 defines vreg `vr` as a
+ * value.  A base vreg that is not a single-definition SSA TEMP -- a PARAM, a
+ * VAR, or a TEMP redefined in place -- is one vreg holding different values
+ * over time (`P0 <-- P1 SUB P0`): two extracts of it read the same value
+ * only when nothing redefines it between the two extract defs. */
+static int ssa_no_base_def_between(TCCIRState *ir, IRCFG *cfg, int p1, int p2,
+                                   int32_t vr)
+{
+  if (!cfg || vr < 0)
+    return 0;
+  int lo = p1 < p2 ? p1 : p2, hi = p1 < p2 ? p2 : p1;
+  if (lo == hi)
+    return 1;
+  int b = ssa_block_for_instr(cfg, lo);
+  if (b < 0 || b != ssa_block_for_instr(cfg, hi))
+    return 0;
+  int vt = TCCIR_DECODE_VREG_TYPE(vr);
+  if (vt == TCCIR_VREG_TYPE_PARAM || vt == TCCIR_VREG_TYPE_VAR) {
+    const IRLiveInterval *vli = tcc_ir_vreg_live_interval(ir, vr);
+    if ((!vli || vli->addrtaken || vli->is_volatile ||
+         tcc_ir_vreg_flag_addrtaken_get(ir, vr)) &&
+        !ssa_no_write_between(ir, cfg, lo, hi))
+      return 0;
+  }
+  for (int k = lo + 1; k < hi; k++) {
+    IRQuadCompact *q = &ir->compact_instructions[k];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (ssa_defines_vreg(ir, q, vr))
+      return 0;
+    if (q->op == TCCIR_OP_STORE) {
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (irop_is_local(d) && irop_get_vreg(d) == vr)
+        return 0;
     }
   }
   return 1;
@@ -600,17 +672,19 @@ static int ssa_cmp_extract_desc(IRSSAOptCtx *ctx, int cmp_idx, int slot,
   IROperand d1 = tcc_ir_op_get_src1(ir, dq);
   IROperand d2 = tcc_ir_op_get_src2(ir, dq);
 
-  SsaCmpBase base = { -1, NULL, 0, 0, 0, -1 };
+  SsaCmpBase base = { -1, NULL, 0, 0, 0, -1, -1 };
   if (d1.is_lval && d1.tag == IROP_TAG_SYMREF) {
     IRPoolSymref *sr = irop_get_symref_ex(ir, d1);
     if (!sr || !sr->sym || (sr->sym->type.t & VT_VOLATILE))
       return 0;
     base.sym = sr->sym; base.addend = sr->addend; base.flags = sr->flags;
     base.btype = irop_get_btype(d1); base.load_pos = vi->def_instr;
+    base.extract_pos = vi->def_instr;
   } else if (!d1.is_lval && d1.tag == IROP_TAG_VREG) {
     base.vreg = irop_get_vreg(d1);
     if (base.vreg < 0)
       return 0;
+    base.extract_pos = vi->def_instr;
     /* A base vreg that is itself one reload of a symref: record that identity
      * too, so two distinct reloads of the same global can fold. */
     IRSSAVregInfo *bvi = ssa_opt_vinfo(ctx, base.vreg);
@@ -681,8 +755,19 @@ static int ssa_cmp_values_bitfield(IRSSAOptCtx *ctx, int cmp_idx)
       !ssa_cmp_extract_desc(ctx, cmp_idx, 1, &b2, &l2, &w2, &x2) ||
       l1 != l2 || w1 != w2 || x1 != x2)
     return 0;
-  if (b1.vreg >= 0 && b1.vreg == b2.vreg)
-    return 1;  /* identical SSA base value */
+  if (b1.vreg >= 0 && b1.vreg == b2.vreg) {
+    /* The shared base vreg is one value for both extracts only when it is a
+     * single-definition SSA TEMP.  A PARAM/VAR vreg, or a TEMP redefined in
+     * place (`P0 <-- P1 SUB P0`), is one vreg holding different values over
+     * time: an extract before and one after such a redefinition read
+     * different values, and the CMP is not reflexive. */
+    IRSSAVregInfo *bvi = ssa_opt_vinfo(ctx, b1.vreg);
+    if (TCCIR_DECODE_VREG_TYPE(b1.vreg) == TCCIR_VREG_TYPE_TEMP &&
+        bvi && ssa_opt_def_total(bvi) == 1)
+      return 1;  /* single-def SSA base: both extracts read the one value */
+    return ssa_no_base_def_between(ctx->ir, ctx->cfg,
+                                   b1.extract_pos, b2.extract_pos, b1.vreg);
+  }
   /* Two clean reloads of one global. */
   return b1.sym && b1.sym == b2.sym && b1.addend == b2.addend &&
          b1.flags == b2.flags && b1.btype == b2.btype &&
@@ -713,6 +798,8 @@ static int ssa_resolve_stack_addr(IRSSAOptCtx *ctx, IROperand op, int use_idx,
       if (off <= -((int64_t)1 << 29) || off >= ((int64_t)1 << 29))
         return 0;
       int32_t vr = irop_get_vreg(op);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM)
+        return 0;
       if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
         *id_out = TCCIR_DECODE_VREG_POSITION(vr);
       else
@@ -989,7 +1076,7 @@ static void ssa_remove_cmp_uses(IRSSAOptCtx *ctx, int cmp_idx,
   if (vi) ssa_opt_remove_use_instr(vi, cmp_idx);
 }
 
-static int ssa_fold_cmp_jumpif(IRSSAOptCtx *ctx, int cmp_idx)
+static OPT_WALK_NOINLINE int ssa_fold_cmp_jumpif(IRSSAOptCtx *ctx, int cmp_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *cmp_q = &ir->compact_instructions[cmp_idx];
@@ -1098,7 +1185,7 @@ static int ssa_tz_const_src(IRSSAOptCtx *ctx, IROperand src1, int64_t *out)
   return 1;
 }
 
-static int ssa_fold_test_zero(IRSSAOptCtx *ctx, int tz_idx)
+static OPT_WALK_NOINLINE int ssa_fold_test_zero(IRSSAOptCtx *ctx, int tz_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *tz_q = &ir->compact_instructions[tz_idx];
@@ -1152,14 +1239,10 @@ static int ssa_fold_test_zero(IRSSAOptCtx *ctx, int tz_idx)
   int branch_taken = (tok == TOK_EQ) ? (val == 0) : (val != 0);
 
   ssa_opt_nop_instr(ctx, tz_idx);
-  if (branch_taken) {
-    IROperand dest = tcc_ir_op_get_dest(ir, next_q);
-    next_q->op = TCCIR_OP_JUMP;
-    tcc_ir_set_dest(ir, j, dest);
+  ssa_rewrite_jumpif(ctx, j, branch_taken);
+  if (branch_taken)
     return 1;
-  }
 
-  next_q->op = TCCIR_OP_NOP;
   /* A fall-through SETIF reads the now-NOPed flag state, so it must fold too
    * or codegen lowers it against garbage flags. */
   int k = ir_skip_nops_forward(ir, j + 1, n);
@@ -1198,7 +1281,7 @@ static const char *ssa_flag_cmp_funcs[] = {
 static const char *ssa_call_callee_name(TCCIRState *ir, IRQuadCompact *q)
 {
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
-  return callee ? get_tok_str(callee->v, NULL) : NULL;
+  return ir_opt_helper_table_name(callee);
 }
 
 static int ssa_name_in(const char *name, const char **tbl, int cnt)
@@ -1292,7 +1375,14 @@ static int ssa_vreg_is_nonneg(IRSSAOptCtx *ctx, int32_t vreg, int use_idx, int *
   int var_pos = TCCIR_DECODE_VREG_POSITION(vreg);
   for (int k = use_idx - 1; k >= 0; k--) {
     IRQuadCompact *kq = &ir->compact_instructions[k];
+    if (kq->is_jump_target)
+      return 0;
     if (kq->op == TCCIR_OP_NOP) continue;
+    if (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID ||
+        kq->op == TCCIR_OP_INLINE_ASM || kq->op == TCCIR_OP_JUMP ||
+        kq->op == TCCIR_OP_JUMPIF || kq->op == TCCIR_OP_IJUMP ||
+        kq->op == TCCIR_OP_SWITCH_TABLE)
+      return 0;
     if (irop_config[kq->op].has_dest) {
       IROperand kd = tcc_ir_op_get_dest(ir, kq);
       int32_t kdv = irop_get_vreg(kd);
@@ -1385,7 +1475,7 @@ static int ssa_nonneg_cmp_outcome(int nonneg_is_arg0, int tok, int may_be_nan, i
   return ordered;
 }
 
-static int ssa_fold_nonneg_cmp(IRSSAOptCtx *ctx, int call_idx)
+static OPT_WALK_NOINLINE int ssa_fold_nonneg_cmp(IRSSAOptCtx *ctx, int call_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *call_q = &ir->compact_instructions[call_idx];
@@ -1433,20 +1523,29 @@ static int ssa_fold_nonneg_cmp(IRSSAOptCtx *ctx, int call_idx)
  * config alone.  Insisting on it is not just documentation -- a single-precision
  * or non-DCP FCMP would carry tcc_ir_gen_f()'s *mirrored* soft-float tokens
  * instead, which ssa_nonneg_cmp_outcome() reads under the other convention. */
-static int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
+static OPT_WALK_NOINLINE int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *cmp_q = &ir->compact_instructions[cmp_idx];
   int n = ir->next_instruction_index;
 
+  IROperand a = tcc_ir_op_get_src1(ir, cmp_q);
+  IROperand b = tcc_ir_op_get_src2(ir, cmp_q);
+#ifdef TCC_TARGET_X86_64
+  /* ucomis[sd] for float and double: LT/LE (either spelling) are false on
+   * unordered operands and GE/GT true (fcmp_cc), the libcall convention. */
+  const int hw_tokens = 0;
+  if (a.is_lval || b.is_lval || a.btype != b.btype ||
+      (a.btype != IROP_BTYPE_FLOAT64 && a.btype != IROP_BTYPE_FLOAT32))
+    return 0;
+#else
+  const int hw_tokens = 1;
   const FloatingPointConfig *fpu = architecture_config.fpu;
   if (!fpu || !fpu->has_dcmp || fpu->double_impl != FP_DOUBLE_IMPL_DCP)
     return 0;
-
-  IROperand a = tcc_ir_op_get_src1(ir, cmp_q);
-  IROperand b = tcc_ir_op_get_src2(ir, cmp_q);
   if (a.is_lval || b.is_lval || a.btype != IROP_BTYPE_FLOAT64 || b.btype != IROP_BTYPE_FLOAT64)
     return 0;
+#endif
 
   int nonneg_is_arg0, may_be_nan;
   if (!irop_is_immediate(a) && irop_is_immediate(b) && irop_get_imm64_ex(ir, b) == 0 &&
@@ -1465,7 +1564,7 @@ static int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
   if (ir->compact_instructions[j].is_jump_target) return 0;
 
   int fold_result = ssa_nonneg_cmp_outcome(nonneg_is_arg0, ssa_flag_consumer_tok(ctx, j),
-                                           may_be_nan, 1);
+                                           may_be_nan, hw_tokens);
   if (fold_result < 0) return 0;
 
   /* The compare produced nothing but the flags this consumer just stopped
@@ -1493,7 +1592,7 @@ static int ssa_fold_nonneg_fcmp(IRSSAOptCtx *ctx, int cmp_idx)
  * absorbed the constant-return diamonds it handles, so only the shapes
  * SELECT can't cover reach here (pr106433::bar, pr40570::baz, 920812-1::f).
  * -O2 only, mirroring the flat pass. */
-static int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int ret_idx)
+static OPT_WALK_NOINLINE int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int ret_idx)
 {
   TCCIRState *ir = ctx->ir;
   int n = ir->next_instruction_index;
@@ -1503,6 +1602,8 @@ static int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int ret_idx)
     return 0;
   if (!tcc_state || TCC_OPT(tcc_state, optimize) < 2)
     return 0;
+  if (ir->func_has_label_addr || ir->func_has_asm_goto)
+    return 0;
   int64_t cval = irop_get_imm64_ex(ir, rv);
 
   /* (1) No fall-through into ret_idx: the instruction just before must be an
@@ -1510,7 +1611,11 @@ static int ssa_fold_return_const_reuse(IRSSAOptCtx *ctx, int ret_idx)
    * predecessor on which V may not equal C. */
   int p = ret_idx - 1;
   while (p >= 0 && ir->compact_instructions[p].op == TCCIR_OP_NOP)
+  {
+    if (ir->compact_instructions[p].is_jump_target)
+      return 0;
     p--;
+  }
   if (p >= 0)
   {
     TccIrOp pop = ir->compact_instructions[p].op;
@@ -1619,7 +1724,7 @@ static int ssa_match_zero_test(TCCIRState *ir, int idx, IROperand *expr)
     *expr = tcc_ir_op_get_src1(ir, q);
     return 1;
   }
-  if (q->op != TCCIR_OP_CMP)
+  if (q->op != TCCIR_OP_CMP || tcc_ir_barrel_shift_at(ir, q) != 0)
     return 0;
   IROperand s1 = tcc_ir_op_get_src1(ir, q);
   IROperand s2 = tcc_ir_op_get_src2(ir, q);
@@ -1628,14 +1733,39 @@ static int ssa_match_zero_test(TCCIRState *ir, int idx, IROperand *expr)
   return 0;
 }
 
-/* Two folds over a straight-line fallthrough run whose fact dominates the second
- * test (bail on any merge point):
- *   Loop 1 — soft-FP flag-cmp implication: `cmp(a,b); JUMPIF t1; <pure>; cmp(a,b
- *     or swapped); JUMPIF t2`, where negate(t1) implies/refutes effective t2.
- *   Loop 2 — redundant zero-test: two `TEST_ZERO/CMP,#0` of a pure-equal value,
- *     the first branch deciding the second (e.g. `isunordered(x,y)` recomputed).
- * The __aeabi_*cmple helpers are impure calls GVN never CSE-merges, so this stays
- * a dominance-scan. Built once (not per gen) to keep it linear across the corpus. */
+/* Outcomes of a floating-point compare of a with b: bit 0 a<b, bit 1 a==b,
+ * bit 2 a>b, bit 3 unordered.  The set of outcomes a JUMPIF token takes after
+ * it, alike for the __aeabi_c[df]cmple/cmpeq helpers (unordered reads as
+ * "greater", ssa_fp_cmp_relation) and x86_64's ucomis (the backend's
+ * fcmp_cc): LT/LE/EQ are the ordered relations (either spelling), the rest
+ * their negations, which include unordered.  0 = not such a token. */
+#define XF_LT 1u
+#define XF_EQ 2u
+#define XF_GT 4u
+#define XF_UN 8u
+static unsigned fcmp_tok_outcomes(int tok)
+{
+  switch (tok) {
+  case TOK_LT: case TOK_ULT: return XF_LT;
+  case TOK_LE: case TOK_ULE: return XF_LT | XF_EQ;
+  case TOK_EQ: return XF_EQ;
+  case TOK_NE: return XF_LT | XF_GT | XF_UN;
+  case TOK_GE: case TOK_UGE: return XF_EQ | XF_GT | XF_UN;
+  case TOK_GT: case TOK_UGT: return XF_GT | XF_UN;
+  default: return 0;
+  }
+}
+
+static unsigned fcmp_outcomes_mirror(unsigned s)
+{
+  return (s & (XF_EQ | XF_UN)) | ((s & XF_LT) ? XF_GT : 0) | ((s & XF_GT) ? XF_LT : 0);
+}
+
+/* Redundant zero-test over a straight-line fallthrough run whose fact dominates
+ * the second test (bail on any merge point): two `TEST_ZERO/CMP,#0` of a
+ * pure-equal value, the first branch deciding the second (e.g.
+ * `isunordered(x,y)` recomputed).  Built once (not per gen) to keep it linear
+ * across the corpus.  Floating-point compare chains: ssa_fold_fp_cmp_chains. */
 static int ssa_fold_redundant_flag_cmps(IRSSAOptCtx *ctx)
 {
   TCCIRState *ir = ctx->ir;
@@ -1649,87 +1779,7 @@ static int ssa_fold_redundant_flag_cmps(IRSSAOptCtx *ctx)
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
 
-    if (q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL) {
-      if (!ir_opt_is_flag_cmp_helper_name(ssa_call_callee_name(ir, q)))
-        continue;
-
-      IROperand arg0, arg1;
-      if (!ir_opt_get_call_param_operand(ir, i, 0, &arg0) ||
-          !ir_opt_get_call_param_operand(ir, i, 1, &arg1))
-        continue;
-
-      int jump1_idx = ir_opt_next_non_nop(ir, i + 1);
-      if (jump1_idx < 0 || ir->compact_instructions[jump1_idx].op != TCCIR_OP_JUMPIF)
-        continue;
-
-      /* Scan index-by-index (not via next_non_nop): a merge point left as a NOP
-       * by post-SSA DCE would otherwise be skipped, folding across a join. */
-      int cmp2_idx = -1, jump2_idx = -1;
-      for (int scan = jump1_idx + 1; scan < n; scan++) {
-        if (is_merge[scan / 8] & (1 << (scan % 8)))
-          break;
-        IRQuadCompact *sq = &ir->compact_instructions[scan];
-        if (sq->op == TCCIR_OP_NOP)
-          continue;
-        int is_call = sq->op == TCCIR_OP_FUNCCALLVOID || sq->op == TCCIR_OP_FUNCCALLVAL;
-        if (!is_call || !ir_opt_is_flag_cmp_helper_name(ssa_call_callee_name(ir, sq))) {
-          if (!ir_opt_is_pure_fallthrough_instruction(ir, scan))
-            break;
-          continue;
-        }
-        cmp2_idx = scan;
-        jump2_idx = ir_opt_next_non_nop(ir, cmp2_idx + 1);
-        break;
-      }
-      if (cmp2_idx < 0 || jump2_idx < 0 ||
-          ir->compact_instructions[jump2_idx].op != TCCIR_OP_JUMPIF)
-        continue;
-
-      IROperand carg0, carg1;
-      if (!ir_opt_get_call_param_operand(ir, cmp2_idx, 0, &carg0) ||
-          !ir_opt_get_call_param_operand(ir, cmp2_idx, 1, &carg1))
-        continue;
-
-      IRQuadCompact *jump1 = &ir->compact_instructions[jump1_idx];
-      IRQuadCompact *jump2 = &ir->compact_instructions[jump2_idx];
-      int tok1 = (int)tcc_ir_op_src1_imm(ir, jump1);
-      int tok2 = (int)tcc_ir_op_src1_imm(ir, jump2);
-      int known_fact = vrp_negate_cmp_tok(tok1);
-      if (known_fact < 0)
-        continue;
-
-      int effective_tok2 = -1, is_swapped = 0;
-      if (ir_opt_pure_expr_equal(ir, arg0, i, carg0, cmp2_idx, 0) &&
-          ir_opt_pure_expr_equal(ir, arg1, i, carg1, cmp2_idx, 0))
-        effective_tok2 = tok2;
-      else if (ir_opt_pure_expr_equal(ir, arg0, i, carg1, cmp2_idx, 0) &&
-               ir_opt_pure_expr_equal(ir, arg1, i, carg0, cmp2_idx, 0)) {
-        is_swapped = 1;
-        effective_tok2 = vrp_swap_cmp_tok(tok2);
-      }
-      if (effective_tok2 < 0)
-        continue;
-
-      /* Swapped operands only order-compare soundly under UB (C11 6.5.8p5);
-       * require matching targets or an ordering known_fact. */
-      if (is_swapped &&
-          tcc_ir_op_dest_u_imm32(ir, jump1) != tcc_ir_op_dest_u_imm32(ir, jump2)) {
-        switch (known_fact) {
-        case TOK_LT: case TOK_GT: case TOK_ULT: case TOK_UGT: break;
-        default: continue;
-        }
-      }
-
-      if (fcmp_cmp_implies(known_fact, effective_tok2)) {
-        ssa_opt_nop_instr(ctx, cmp2_idx);
-        ssa_rewrite_jumpif(ctx, jump2_idx, 1);
-        changes++;
-      } else if (fcmp_cmp_implies(known_fact, vrp_negate_cmp_tok(effective_tok2))) {
-        ssa_opt_nop_instr(ctx, cmp2_idx);
-        ssa_rewrite_jumpif(ctx, jump2_idx, 0);
-        changes++;
-      }
-    } else if (q->op == TCCIR_OP_TEST_ZERO || q->op == TCCIR_OP_CMP) {
+    if (q->op == TCCIR_OP_TEST_ZERO || q->op == TCCIR_OP_CMP) {
       IROperand expr1;
       if (!ssa_match_zero_test(ir, i, &expr1))
         continue;
@@ -1776,6 +1826,141 @@ static int ssa_fold_redundant_flag_cmps(IRSSAOptCtx *ctx)
     }
   }
 
+  tcc_free(is_merge);
+  return changes;
+}
+
+/* Is instruction k a floating-point compare whose flags the next JUMPIF reads:
+ * an __aeabi_c[df]cmple call (any target, operands from its params) or, on
+ * x86_64, an FCMP (ucomis).  ARM's inline VFP/DCP compares carry other token
+ * conventions and are left out. */
+static int fp_cmp_at(TCCIRState *ir, int k, IROperand *a, IROperand *b, int *is_call)
+{
+  IRQuadCompact *q = &ir->compact_instructions[k];
+#ifdef TCC_TARGET_X86_64
+  if (q->op == TCCIR_OP_FCMP) {
+    *a = tcc_ir_op_get_src1(ir, q);
+    *b = tcc_ir_op_get_src2(ir, q);
+    *is_call = 0;
+    return a->btype == b->btype && (a->btype == IROP_BTYPE_FLOAT32 || a->btype == IROP_BTYPE_FLOAT64);
+  }
+#endif
+  if ((q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL) &&
+      ir_opt_is_flag_cmp_helper_name(ssa_call_callee_name(ir, q))) {
+    *is_call = 1;
+    return ir_opt_get_call_param_operand(ir, k, 0, a) && ir_opt_get_call_param_operand(ir, k, 1, b);
+  }
+  return 0;
+}
+
+static int fp_cmp_pair(TCCIRState *ir, int at, IROperand a, IROperand b, int k, IROperand a2, IROperand b2,
+                       int *swapped)
+{
+  if (ir_opt_pure_expr_equal(ir, a, at, a2, k, 0) && ir_opt_pure_expr_equal(ir, b, at, b2, k, 0))
+    return *swapped = 0, 1;
+  if (ir_opt_pure_expr_equal(ir, a, at, b2, k, 0) && ir_opt_pure_expr_equal(ir, b, at, a2, k, 0))
+    return *swapped = 1, 1;
+  return 0;
+}
+
+/* Following the fall-through of a branch on a compare of a with b (or on
+ * `__aeabi_[fd]cmpun(a,b)`, isunordered), the outcomes left narrow at each
+ * later branch on a compare of the same pair, in either order, until one is
+ * decided (gcc.c-torture ieee/compare-fp-3: `x==y && x!=y`, `x<y && x>y`,
+ * `isunordered(x,y) || x>=y || x<y`).  Only a straight run: stops at a merge
+ * point or an impure op.  The compare helpers are impure calls GVN never
+ * merges, so this stays a dominance scan. */
+static int ssa_fold_fp_cmp_chains(IRSSAOptCtx *ctx)
+{
+  TCCIRState *ir = ctx->ir;
+  int n = ir->next_instruction_index;
+  if (n < 4)
+    return 0;
+  uint8_t *is_merge = ir_opt_build_merge_bitmap(ir, n);
+  int changes = 0;
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    IROperand a, b;
+    unsigned known;
+    int jump1_idx, is_call;
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (fp_cmp_at(ir, i, &a, &b, &is_call)) {
+      jump1_idx = ir_opt_next_non_nop(ir, i + 1);
+      if (jump1_idx < 0 || ir->compact_instructions[jump1_idx].op != TCCIR_OP_JUMPIF)
+        continue;
+      unsigned s1 = fcmp_tok_outcomes((int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[jump1_idx]));
+      if (!s1)
+        continue;
+      known = ~s1 & (XF_LT | XF_EQ | XF_GT | XF_UN);
+    } else if (q->op == TCCIR_OP_FUNCCALLVAL) {
+      const char *name = ssa_call_callee_name(ir, q);
+      if (!name || (strcmp(name, "__aeabi_fcmpun") && strcmp(name, "__aeabi_dcmpun")))
+        continue;
+      if (!ir_opt_get_call_param_operand(ir, i, 0, &a) || !ir_opt_get_call_param_operand(ir, i, 1, &b))
+        continue;
+      IROperand r = tcc_ir_op_get_dest(ir, q), t;
+      int tz = ir_opt_next_non_nop(ir, i + 1);
+      if (tz < 0 || r.tag != IROP_TAG_VREG || r.is_lval || !ssa_match_zero_test(ir, tz, &t) ||
+          t.tag != IROP_TAG_VREG || t.is_lval || irop_get_vreg(t) != irop_get_vreg(r))
+        continue;
+      jump1_idx = ir_opt_next_non_nop(ir, tz + 1);
+      if (jump1_idx < 0 || ir->compact_instructions[jump1_idx].op != TCCIR_OP_JUMPIF)
+        continue;
+      int tok = (int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[jump1_idx]);
+      if (tok == TOK_NE)
+        known = XF_LT | XF_EQ | XF_GT; /* not taken: the result is 0, ordered */
+      else if (tok == TOK_EQ)
+        known = XF_UN;
+      else
+        continue;
+    } else
+      continue;
+
+    for (int scan = jump1_idx + 1; scan < n; scan++) {
+      if (is_merge[scan / 8] & (1 << (scan % 8)))
+        break;
+      IRQuadCompact *sq = &ir->compact_instructions[scan];
+      if (sq->op == TCCIR_OP_NOP)
+        continue;
+      IROperand a2, b2;
+      int call2;
+      if (!fp_cmp_at(ir, scan, &a2, &b2, &call2)) {
+        if (!ir_opt_is_pure_fallthrough_instruction(ir, scan))
+          break;
+        continue;
+      }
+      int jump2_idx = ir_opt_next_non_nop(ir, scan + 1);
+      if (jump2_idx < 0 || ir->compact_instructions[jump2_idx].op != TCCIR_OP_JUMPIF)
+        break;
+      int swapped;
+      if (a2.btype != a.btype || b2.btype != a.btype || !fp_cmp_pair(ir, i, a, b, scan, a2, b2, &swapped))
+        break;
+      unsigned s2 = fcmp_tok_outcomes((int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[jump2_idx]));
+      if (!s2)
+        break;
+      /* Swapped operands mirror < and > but keep unordered where it was:
+       * `!(x<y)` does not make `y<=x` true when x is a NaN. */
+      if (swapped)
+        s2 = fcmp_outcomes_mirror(s2);
+      int taken = (known & ~s2) == 0 ? 1 : (known & s2) == 0 ? 0 : -1;
+      if (taken < 0) {
+        known &= ~s2; /* the fall-through: this branch not taken */
+        scan = jump2_idx;
+        continue;
+      }
+      /* The compare goes too unless another flag reader follows. */
+      int k = ir_opt_next_non_nop(ir, jump2_idx + 1);
+      int more = k >= 0 && (ir->compact_instructions[k].op == TCCIR_OP_SETIF ||
+                            ir->compact_instructions[k].op == TCCIR_OP_JUMPIF ||
+                            ir->compact_instructions[k].op == TCCIR_OP_SELECT);
+      ssa_rewrite_jumpif(ctx, jump2_idx, taken);
+      if (!more)
+        ssa_opt_nop_instr(ctx, scan);
+      changes++;
+      break; /* the CFG changed under the scan */
+    }
+  }
   tcc_free(is_merge);
   return changes;
 }
@@ -1828,7 +2013,7 @@ static int32_t ssa_phi_operand_from(const IRPhiNode *phi, int pred)
  * This is what is left of a select once both arms fold to the same value
  * (zig.h's full-width signed truncate after vrp + phi_simplify); the compare
  * then becomes an orphan and its operand dead. */
-static int ssa_fold_converging_jumpif(IRSSAOptCtx *ctx, int j)
+static OPT_WALK_NOINLINE int ssa_fold_converging_jumpif(IRSSAOptCtx *ctx, int j)
 {
   TCCIRState *ir = ctx->ir;
   IRCFG *cfg = ctx->cfg;
@@ -1856,20 +2041,23 @@ static int ssa_fold_converging_jumpif(IRSSAOptCtx *ctx, int j)
 
 /* ---- pass driver ---- */
 
-static const IRSSAOptGen branch_gens[] = {
-  { TCCIR_OP_CMP,          ssa_fold_cmp_jumpif, "branch_cmp" },
-  { TCCIR_OP_TEST_ZERO,    ssa_fold_test_zero,  "branch_tz" },
-  { TCCIR_OP_FUNCCALLVOID, ssa_fold_nonneg_cmp, "branch_nonneg" },
-  { TCCIR_OP_FCMP,         ssa_fold_nonneg_fcmp, "branch_nonneg_fcmp" },
-  { TCCIR_OP_RETURNVALUE,  ssa_fold_return_const_reuse, "branch_retreuse" },
-  { TCCIR_OP_JUMPIF,       ssa_fold_converging_jumpif, "branch_converge" },
-};
+static int ssa_branch_walk(IRSSAOptCtx *ctx)
+{
+  OPT_IR_SWITCH_WALK(ctx->ir, i, op,
+    case TCCIR_OP_CMP:          _comb_changes += ssa_fold_cmp_jumpif(ctx, i); break;
+    case TCCIR_OP_TEST_ZERO:    _comb_changes += ssa_fold_test_zero(ctx, i); break;
+    case TCCIR_OP_FUNCCALLVOID: _comb_changes += ssa_fold_nonneg_cmp(ctx, i); break;
+    case TCCIR_OP_FCMP:         _comb_changes += ssa_fold_nonneg_fcmp(ctx, i); break;
+    case TCCIR_OP_RETURNVALUE:  _comb_changes += ssa_fold_return_const_reuse(ctx, i); break;
+    case TCCIR_OP_JUMPIF:       _comb_changes += ssa_fold_converging_jumpif(ctx, i); break;
+  );
+}
 
 int ssa_opt_branch(IRSSAOptCtx *ctx)
 {
-  int changes = ssa_opt_run_gens(ctx, branch_gens,
-                                 sizeof(branch_gens) / sizeof(branch_gens[0]));
+  int changes = ssa_branch_walk(ctx);
   changes += ssa_fold_redundant_flag_cmps(ctx);
+  changes += ssa_fold_fp_cmp_chains(ctx);
   /* Only folding can strand blocks, so only prune when something folded. */
   if (changes > 0)
     changes += ssa_opt_prune_unreachable_phis(ctx);

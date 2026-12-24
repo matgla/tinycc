@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -27,6 +37,8 @@ static int memref_resolve_ptr(TCCIRState *ir, int32_t vr, int at_idx, struct Sym
   for (int guard = 0; guard < 32; guard++)
   {
     if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+      return 0;
+    if (!tcc_ir_vreg_has_single_def(ir, vr))
       return 0;
     int d = tcc_ir_find_defining_instruction(ir, vr, before);
     if (d < 0)
@@ -202,7 +214,7 @@ int mem_may_alias(MemLoc a, MemLoc b)
     return 0; /* a global and a frame slot are disjoint address spaces */
   if (a.kind == MEMLOC_GLOBAL)
   {
-    if (a.sym != b.sym)
+    if (!sym_may_same_object(a.sym, b.sym))
       return 0;
     return ranges_overlap(a.off, a.size, b.off, b.size);
   }

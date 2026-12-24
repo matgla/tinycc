@@ -1,0 +1,8 @@
+memset_unknown=AAAA
+memset_checked=BBBBB
+memcpy=012345
+strncpy=xyz
+strcpy=hello
+snprintf=7 8
+sprintf=9 10
+plain=ZZZ

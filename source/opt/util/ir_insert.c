@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -25,6 +35,10 @@ int gsym_cse_insert_before(TCCIRState *ir, int before_idx, IRQuadCompact *new_q)
   for (int i = ir->next_instruction_index; i > before_idx; i--)
     ir->compact_instructions[i] = ir->compact_instructions[i - 1];
   ir->compact_instructions[before_idx] = *new_q;
+  /* The callers build the quad zeroed: orig_index 0 is the first
+   * instruction's key in every orig_index-keyed side table (zero_half64,
+   * bfi_params, ...), whose verdicts would then apply to both. */
+  ir->compact_instructions[before_idx].orig_index = tcc_ir_fresh_orig_index(ir);
   ir->next_instruction_index++;
   /* Patch jump targets */
   for (int i = 0; i < ir->next_instruction_index; i++)

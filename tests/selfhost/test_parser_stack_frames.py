@@ -34,7 +34,8 @@ CYCLES = {
     "operand": (["expr_infix_l", "unary", "unary_paren", "gexpr", "expr_eq", "expr_cond", "expr_unary_infix"], 288),
     "cast": (["unary", "unary_paren"], 128),
     "subscript": (["unary", "unary_subscript", "gexpr", "expr_eq", "expr_cond", "expr_unary_infix"], 288),
-    # 2260 bytes at c35ae0af90, 1196 at ff9b93d136, 1204 since (recover_call: its kind)
+    # 2260 bytes at c35ae0af90, 1196 at ff9b93d136, 1204 (recover_call: its kind), 1268, 1212 since
+    # (unary_funcall_body's callee-name buffer moved into its heap FuncallScratch)
     "inline": (
         [
             "unary_funcall_body",
@@ -52,7 +53,8 @@ CYCLES = {
         ],
         1280,
     ),
-    # 3600 at c35ae0af90 (about 2420 at 471ab721f5), 2408 at ff9b93d136, 2416 since
+    # 3600 at c35ae0af90 (about 2420 at 471ab721f5), 2408 at ff9b93d136, 2416, 2600 at 0264b44edc,
+    # 2392 since (and decl_initializer_alloc's template probe out of line)
     "inline_decl": (
         [
             "unary_funcall_body",

@@ -129,6 +129,7 @@ void tcc_ls_add_live_interval(LSLiveIntervalState *ls, int vreg, int start, int 
   interval->lvalue = lvalue;
   interval->co_member = 0;
   interval->caller_save = 0;
+  interval->align = 0;
   ls->next_interval_index++;
   ls->live_sweep_valid = 0;
 }
@@ -144,8 +145,10 @@ static int tcc_ls_reg_type_stack_size(int reg_type)
     return 8;
   case LS_REG_TYPE_COMPLEX_DOUBLE:
     return 16;
+  case LS_REG_TYPE_COMPLEX_LDOUBLE:
+    return 32;
   default:
-    return 4;
+    return RA_GPR_SLOT;
   }
 }
 
@@ -159,6 +162,7 @@ typedef struct
   int old_offset;
   int size;
   int new_offset;
+  int align; /* strictest home-slot alignment among the intervals sharing this slot */
   uint32_t weight;
 } SlotMapEntry;
 
@@ -177,6 +181,12 @@ static int slot_cold_first(const void *a, const void *b)
 }
 
 void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights)
+{
+  tcc_ls_compact_stack_locations_weighted_ex(ls, spill_base, weights, NULL);
+}
+
+void tcc_ls_compact_stack_locations_weighted_ex(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights,
+                                                const int *min_sizes)
 {
   if (!ls)
     return;
@@ -212,7 +222,9 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
     if (it->stack_location == 0)
       continue;
 
-    const int size = tcc_ls_reg_type_stack_size(it->reg_type);
+    int size = tcc_ls_reg_type_stack_size(it->reg_type);
+    if (min_sizes && min_sizes[i] > size)
+      size = min_sizes[i];
     unsigned h = SLOT_HASH(it->stack_location);
     while (ht[h] >= 0 && map[ht[h]].old_offset != (int)it->stack_location)
       h = (h + 1) & (ht_size - 1);
@@ -221,6 +233,7 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
       map[map_count].old_offset = it->stack_location;
       map[map_count].size = size;
       map[map_count].new_offset = 0;
+      map[map_count].align = 0;
       map[map_count].weight = 0;
       ht[h] = map_count;
       map_count++;
@@ -228,6 +241,8 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
     SlotMapEntry *e = &map[ht[h]];
     if (size > e->size)
       e->size = size;
+    if (it->align > e->align)
+      e->align = it->align;
     if (weights)
       e->weight += weights[i];
   }
@@ -250,9 +265,14 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
   {
     SlotMapEntry *e = &map[order[k]];
     const int size = e->size;
-    loc = (loc - size) & -size;
+    /* An explicitly aligned local keeps its alignment after compaction:
+     * the slot's offset from the frame base must be a multiple of it, or
+     * `&var` (and a nested function through the static chain) misaligns. */
+    const int size_align = (size & (size - 1)) == 0 ? size : (size >= 8 ? 8 : RA_GPR_SLOT);
+    const int eff_align = e->align > size_align ? e->align : size_align;
+    loc = (loc - size) & -eff_align;
     if (loc == 0)
-      loc = -size;
+      loc = -eff_align;
     e->new_offset = loc;
   }
   tcc_free(order);

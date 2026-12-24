@@ -1,0 +1,11 @@
+[BAD_TAG]
+bug_typedef_redef_checks_tags_and_names.c:22: error: incompatible redefinition of 'T'
+
+[BAD_NAME]
+bug_typedef_redef_checks_tags_and_names.c:31: error: incompatible redefinition of 'T'
+
+[BAD_KIND]
+bug_typedef_redef_checks_tags_and_names.c:40: error: incompatible redefinition of 'T'
+
+[OK]
+1

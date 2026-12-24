@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -13,6 +23,7 @@
 #include "ir.h"
 #include "opt.h"
 #include "opt_engine.h"
+#include "opt_alias.h"
 
 /* A compound literal or initializer zero-fills its local, then stores each
  * field:
@@ -38,21 +49,8 @@ typedef struct ScsfWord
 
 static int scsf_width(int btype)
 {
-  switch (btype)
-  {
-  case IROP_BTYPE_INT8:
-    return 1;
-  case IROP_BTYPE_INT16:
-    return 2;
-  case IROP_BTYPE_INT32:
-  case IROP_BTYPE_FLOAT32:
-    return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64:
-    return 8;
-  default:
-    return -1; /* struct and the like: unknown extent */
-  }
+  int w = ir_opt_store_btype_size_bytes(btype);
+  return w ? w : -1; /* struct and the like: unknown extent */
 }
 
 /* A concrete slot of this function's own frame. */
@@ -92,11 +90,30 @@ static int scsf_find(ScsfWord *w, int nw, int32_t off)
   return -1;
 }
 
+/* Some local slot has its address taken in this function, so a vreg may hold a pointer to it. */
+static int scsf_addr_taken(TCCIRState *ir, int n)
+{
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const int nops = scsf_nops(q->op);
+    for (int k = 0; k < nops; k++)
+    {
+      int32_t off;
+      IROperand op = ir->iroperand_pool[q->operand_base + k];
+      if (!op.is_lval && scsf_slot(op, &off))
+        return 1;
+    }
+  }
+  return 0;
+}
+
 int tcc_ir_opt_slot_const_store_fold(TCCIRState *ir)
 {
   if (!ir)
     return 0;
   const int n = ir->next_instruction_index;
+  const int addr_taken = scsf_addr_taken(ir, n);
   ScsfWord w[SCSF_MAX];
   int nw = 0, changes = 0;
 
@@ -184,9 +201,31 @@ int tcc_ir_opt_slot_const_store_fold(TCCIRState *ir)
       }
     }
 
-    /* Any other reference to a tracked word -- a read, its address, a
-     * non-constant or wider store -- ends what is known about it. */
     const int nops = scsf_nops(q->op);
+
+    /* A read through a vreg pointer may reach any tracked word once a local's
+     * address is taken.  `T <-- V [LOAD]` with a non-lvalue V (a parameter or
+     * vreg read by value) is a move and reads no memory. */
+    if (addr_taken && nw &&
+        ((q->op == TCCIR_OP_LOAD && tcc_ir_op_get_src1(ir, q).is_lval) || q->op == TCCIR_OP_LOAD_INDEXED ||
+         q->op == TCCIR_OP_LOAD_POSTINC))
+    {
+      int direct = 0;
+      for (int k = 0; k < nops; k++)
+      {
+        int32_t off;
+        if (scsf_slot(ir->iroperand_pool[q->operand_base + k], &off)) {
+          direct = 1;
+          break;
+        }
+      }
+      if (!direct) {
+        nw = 0;
+        continue;
+      }
+    }
+
+    /* Any other reference to a tracked word ends what is known about it. */
     for (int k = 0; k < nops && nw; k++)
     {
       IROperand op = ir->iroperand_pool[q->operand_base + k];

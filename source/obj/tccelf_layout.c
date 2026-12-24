@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -353,6 +354,7 @@ int ld_section_matches_output(TCCState *s1, const char *name, int os_idx)
  * -fdata-sections inputs). */
 static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *sec_cls, int nb_sections)
 {
+  int *os_idx = tcc_malloc(nb_sections * sizeof(int));
   int *pat = tcc_malloc(nb_sections * sizeof(int));
   unsigned char *by_name = tcc_mallocz(nb_sections);
   int i = 1;
@@ -367,7 +369,8 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
       {
         int sec = sec_order[a], p = -1;
         int os = ld_find_output_section_idx(s1, s1->sections[sec]->name, &p);
-        pat[sec] = p;
+        os_idx[sec] = os >= 0 ? os : 1 << 30;
+        pat[sec] = os >= 0 ? p : 1 << 30; /* an orphan placed here goes last */
         by_name[sec] = os >= 0 && p >= 0 && p < s1->ld_script->output_sections[os].nb_patterns &&
                        s1->ld_script->output_sections[os].patterns[p].sort;
       }
@@ -377,7 +380,9 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
         for (b = a; b > i; b--)
         {
           int u = sec_order[b - 1], before;
-          if (pat[v] != pat[u])
+          if (os_idx[v] != os_idx[u])
+            before = os_idx[v] < os_idx[u];
+          else if (pat[v] != pat[u])
             before = pat[v] < pat[u];
           else if (by_name[v] && strcmp(s1->sections[v]->name, s1->sections[u]->name) != 0)
             before = strcmp(s1->sections[v]->name, s1->sections[u]->name) < 0;
@@ -392,8 +397,112 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
     }
     i = j;
   }
+  tcc_free(os_idx);
   tcc_free(pat);
   tcc_free(by_name);
+}
+
+static const char *const array_names[3] = {".preinit_array", ".init_array", ".fini_array"};
+
+/* 0, 1 or 2 (array_names) for a constructor or destructor array, else -1: by
+   type, or for a PROGBITS section by name (`.init_array`, or a priority one,
+   `.init_array.00200`, which C makes PROGBITS). */
+static int array_kind(const Section *s)
+{
+  int k;
+
+  if (s->sh_type == SHT_PREINIT_ARRAY)
+    return 0;
+  if (s->sh_type == SHT_INIT_ARRAY)
+    return 1;
+  if (s->sh_type == SHT_FINI_ARRAY)
+    return 2;
+  if (s->sh_type != SHT_PROGBITS)
+    return -1;
+  for (k = 0; k < 3; k++)
+  {
+    size_t len = strlen(array_names[k]);
+    if (!strncmp(s->name, array_names[k], len) && (s->name[len] == '.' || !s->name[len]))
+      return k;
+  }
+  return -1;
+}
+
+/* The order within one array: prioritized sections first, by name, then the
+   plain ones in their input order. */
+static int array_before(const Section *a, const Section *b)
+{
+  int kind = array_kind(a);
+  size_t len = strlen(array_names[kind]);
+  int a_prio = strlen(a->name) > len && a->name[len] == '.';
+  int b_prio = strlen(b->name) > len && b->name[len] == '.';
+
+  if (a_prio != b_prio)
+    return a_prio;
+  if (a_prio && strcmp(a->name, b->name) != 0)
+    return strcmp(a->name, b->name) < 0;
+  return a->sh_num < b->sh_num;
+}
+
+/* The first and last section of the array NAME (".init_array", ...) as the
+   layout puts them; 0 when the output has none. */
+ST_FUNC int tcc_array_bounds(TCCState *s1, const char *name, Section **first, Section **last)
+{
+  int i;
+
+  *first = *last = NULL;
+  for (i = 1; i < s1->nb_sections; i++)
+  {
+    Section *s = s1->sections[i];
+    int kind = array_kind(s);
+
+    if (kind < 0 || strcmp(array_names[kind], name) || !(s->sh_flags & SHF_ALLOC) || !s->data_offset)
+      continue;
+    if (!*first || array_before(s, *first))
+      *first = s;
+    if (!*last || array_before(*last, s))
+      *last = s;
+  }
+  return *first != NULL;
+}
+
+/* Without a linker script, SHT_PREINIT_ARRAY / INIT_ARRAY / FINI_ARRAY
+   sections all share one sort class and would stay in creation order.
+   Order each run by name with the prioritized (.init_array.%05d) sections
+   first and the plain .init_array last, as SORT(.init_array.*) in a
+   script does; plain sections keep their input order. */
+static void sort_init_array_runs(TCCState *s1, int *sec_order, int *sec_cls, int nb_sections)
+{
+  int i = 1;
+  while (i < nb_sections)
+  {
+    int k = sec_cls[i], j = i, a, b;
+    if (k != 0x141 && k != 0x142 && k != 0x143)
+    {
+      i = j + 1;
+      while (i < nb_sections && sec_cls[i] == k)
+        i++;
+      continue;
+    }
+    while (j < nb_sections && sec_cls[j] == k)
+      j++;
+    if (j - i > 1)
+    {
+      for (a = i + 1; a < j; a++) /* stable insertion sort */
+      {
+        int v = sec_order[a];
+        for (b = a; b > i; b--)
+        {
+          int u = sec_order[b - 1];
+          if (!array_before(s1->sections[v], s1->sections[u]))
+            break;
+          sec_order[b] = u;
+        }
+        sec_order[b] = v;
+      }
+    }
+    i = j;
+  }
 }
 
 static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
@@ -403,6 +512,25 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
   int nb_sections = s1->nb_sections;
   int *sec_cls = sec_order + nb_sections;
   int *cls = tcc_malloc(nb_sections * sizeof *cls), *count, max_k = 0;
+  int data_os = -1;
+
+  /* GNU ld's orphan placement for writable data: after the last output
+   * section holding writable file contents, so an orphan .got of a -static
+   * link lands next to .data instead of after .bss, where its file offset
+   * was .bss's and a loader copied its bytes over .bss. */
+  if (s1->ld_script && s1->ld_script->nb_output_sections > 0)
+    for (i = 1; i < nb_sections; i++)
+    {
+      int p = -1;
+      s = s1->sections[i];
+      if ((s->sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_TLS)) == (SHF_ALLOC | SHF_WRITE) &&
+          s->sh_type != SHT_NOBITS && s->sh_size)
+      {
+        int os = ld_find_output_section_idx(s1, s->name, &p);
+        if (os > data_os && os <= 31)
+          data_os = os;
+      }
+    }
 
   for (i = 1; i < nb_sections; i++)
   {
@@ -455,17 +583,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
       }
       /* RELRO sections --> */
     }
-    else if (s->sh_type == SHT_PREINIT_ARRAY)
+    else if (array_kind(s) >= 0)
     {
-      k = 0x41;
-    }
-    else if (s->sh_type == SHT_INIT_ARRAY)
-    {
-      k = 0x42;
-    }
-    else if (s->sh_type == SHT_FINI_ARRAY)
-    {
-      k = 0x43;
+      k = 0x41 + array_kind(s);
     }
     else if (s->sh_type == SHT_DYNAMIC)
     {
@@ -474,6 +594,11 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     else if (s == s1->got)
     {
       k = 0x70; /* .got as RELRO needs BIND_NOW in DT_FLAGS */
+#ifdef TCC_TARGET_X86_64
+      /* before .bss (0x70) in the RW segment: a file-backed section after a
+         NOBITS one in the same PT_LOAD would be mapped at the wrong address */
+      k = 0x6f;
+#endif
     }
     else if (s->reloc && (s->reloc->sh_flags & SHF_ALLOC) && j == 0x100)
     {
@@ -559,6 +684,22 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
           ld_idx = 31;
         k = 0x100 + ld_idx;
       }
+      else if (data_os >= 0 && (s->sh_flags & (SHF_WRITE | SHF_TLS)) == SHF_WRITE && s->sh_type != SHT_NOBITS)
+      {
+        /* writable data orphan: at the end of that output section's group
+           (ld_order_within_output_sections puts pattern -1 last) */
+        k = 0x100 + data_os;
+      }
+      else if (s->sh_flags & SHF_EXECINSTR)
+      {
+        /* Executable orphan (e.g. .init_x, mycode): keep it in the region
+           holding .text so direct calls stay within branch range. */
+        int text_os = ld_find_output_section_idx(s1, ".text", &pat_idx);
+        if (text_os >= 0)
+          k = 0x100 + (text_os > 31 ? 31 : text_os);
+        else
+          k = 0x600 + ((k & 0x7f) >> 4);
+      }
       else
       {
         /* Section not in linker script: place after all linker script sections
@@ -595,6 +736,8 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
   sec_order[0] = 0;
   if (s1->ld_script && s1->ld_script->nb_output_sections > 0)
     ld_order_within_output_sections(s1, sec_order, sec_cls, nb_sections);
+  else
+    sort_init_array_runs(s1, sec_order, sec_cls, nb_sections);
   d->shnum = 1;
 
   /* count PT_LOAD headers needed */
@@ -644,6 +787,52 @@ static ElfW(Phdr) * fill_phdr(ElfW(Phdr) * ph, int type, Section *s)
   return ph;
 }
 
+/* Where the next input of output section os_idx, placed by pattern pat, goes: past the '.' moves before it. */
+static addr_t ld_layout_dot_before(TCCState *s1, int os_idx, int pat, addr_t addr, addr_t align_mask)
+{
+  LDOutputSection *os = &s1->ld_script->output_sections[os_idx];
+  addr_t dot;
+  int k = 0;
+  if (!os->placed)
+  {
+    if (os->align > align_mask + 1 && (os->align & (os->align - 1)) == 0)
+      align_mask = os->align - 1;
+    addr = (addr + align_mask) & ~align_mask;
+    os->start_vma = addr;
+    os->placed = 1;
+  }
+  while (k < os->nb_dots_inside && os->dots[k].patterns_before <= pat)
+    k++;
+  if (!k)
+    return addr;
+  dot = ld_script_dot_at(s1, s1->ld_script, os_idx, os->dots[k - 1].patterns_before, k);
+  return dot > addr ? dot : addr;
+}
+
+/* The last input of output section os_idx (-1: none) is placed: keep the room its trailing '.' moves ask for. */
+static void ld_layout_close_section(TCCState *s1, int os_idx, addr_t *addr, int *file_offset, addr_t *file_end,
+                                    ElfW(Phdr) *ph)
+{
+  LDOutputSection *os;
+  addr_t dot;
+  if (os_idx < 0)
+    return;
+  os = &s1->ld_script->output_sections[os_idx];
+  if (!os->nb_dots_inside)
+    return;
+  dot = ld_script_dot_at(s1, s1->ld_script, os_idx, os->nb_patterns, os->nb_dots_inside);
+  if (dot <= *addr)
+    return;
+  if (file_end)
+  {
+    *file_offset += (int)(dot - *addr);
+    *file_end = *file_offset;
+    ph->p_filesz = *file_end - ph->p_offset;
+  }
+  *addr = dot;
+  ph->p_memsz = dot - ph->p_vaddr;
+}
+
 /* Assign sections to segments and decide how are sections laid out when loaded
    in memory. This function also fills corresponding program headers. */
 int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
@@ -668,9 +857,40 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     ++phnum;
   if (d->roinf)
     ++phnum;
-  /* Add extra segments for memory regions (each region may need new PT_LOAD) */
+#ifdef TCC_TARGET_X86_64
+  /* PT_GNU_STACK RWX when some unit's code runs from the stack (nested-function
+     trampolines: its .note.GNU-stack is executable); else none, as before */
+  Section *gnu_stack = have_section(s1, ".note.GNU-stack");
+  const int exec_stack = gnu_stack && (gnu_stack->sh_flags & SHF_EXECINSTR) && !s1->ld_script;
+  if (exec_stack)
+    ++phnum;
+#endif
+  /* Add extra segments for memory regions (each region switch may need new PT_LOAD).
+     Output sections can alternate between regions (e.g. FLASH, RAM, FLASH, RAM),
+     so budget one extra header per allocatable section beyond the initial count. */
   if (s1->ld_script && s1->ld_script->nb_memory_regions > 1)
-    phnum += s1->ld_script->nb_memory_regions - 1;
+  {
+    int mr_switches = 0, prev_mr = 0;
+    for (i = 1; i < s1->nb_sections; i++)
+    {
+      Section *sc = s1->sections[sec_order[i]];
+      int fl = sec_order[i + s1->nb_sections];
+      if (!fl || !s1->ld_script->nb_output_sections)
+        continue;
+      int pat_idx = -1;
+      int ld_idx = ld_find_output_section_idx(s1, sc->name, &pat_idx);
+      if (ld_idx >= 0)
+      {
+        int new_mr = s1->ld_script->output_sections[ld_idx].memory_region_idx;
+        if (new_mr != prev_mr)
+        {
+          mr_switches++;
+          prev_mr = new_mr;
+        }
+      }
+    }
+    phnum += mr_switches;
+  }
   /* An output section at an explicit address (`.x 0x1c000000 :`) gets a
      PT_LOAD of its own, and the section after it another one. */
   if (s1->ld_script)
@@ -735,6 +955,7 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
      its p_filesz ends there, not after the padding before a NOBITS section
      (a page-aligned .bss made 8 bytes of .data 0x1000 bytes of file) */
   addr_t ph_file_end = 0;
+  int cur_os = -1, os_idx, os_pat, after_nobits = 0;
   int explicit_started[LD_MAX_OUTPUT_SECTIONS] = {0};
   if (s1->ld_script && s1->ld_script->nb_memory_regions > 0)
   {
@@ -763,6 +984,18 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
      first instruction. */
   base = addr;
 
+  /* A Linux executable or shared object (upstream TinyCC's layout): the
+     first PT_LOAD maps the file from offset 0, ELF and program headers
+     included -- ld.so reads them through AT_PHDR -- so every section's
+     address is congruent to its file offset modulo the page size. */
+#ifdef TCC_TARGET_X86_64
+  const int linux_layout = s1->output_format == TCC_OUTPUT_FORMAT_ELF && !s1->ld_script;
+#else
+  const int linux_layout = 0;
+#endif
+  if (linux_layout)
+    addr += file_offset & (s_align - 1);
+
   n = 0;
   for (i = 1; i < s1->nb_sections; i++)
   {
@@ -779,6 +1012,15 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
       if (s->sh_type != SHT_NOBITS)
         file_offset += s->sh_size;
       continue;
+    }
+
+    os_idx = os_pat = -1;
+    if (s1->ld_script && s1->ld_script->nb_output_sections > 0)
+      os_idx = ld_find_output_section_idx(s1, s->name, &os_pat);
+    if (os_idx != cur_os)
+    {
+      ld_layout_close_section(s1, cur_os, &addr, &file_offset, after_nobits ? NULL : &ph_file_end, ph);
+      cur_os = os_idx;
     }
 
     /* Check if this section should be placed in a different memory region */
@@ -829,6 +1071,15 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
            memory so that one copy is RX and the other is RW */
         if ((addr & (s_align - 1)) != 0)
           addr += s_align;
+        /* mmap needs p_vaddr == p_offset modulo the page: a NOBITS section
+           before this segment moved addr but not file_offset */
+        if (linux_layout)
+        {
+          addr_t want = (addr & ~(s_align - 1)) + ((addr_t)file_offset & (s_align - 1));
+          if (want < addr)
+            want += s_align;
+          addr = want;
+        }
       }
       else
       {
@@ -837,11 +1088,17 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     }
 
     tmp = addr;
+    if (os_idx >= 0)
+      addr = ld_layout_dot_before(s1, os_idx, os_pat, addr, align);
     addr = (addr + align) & ~align;
     file_offset += (int)(addr - tmp);
     s->sh_offset = file_offset;
     s->sh_addr = addr;
-    s->sh_size = (s->sh_size + align) & ~align;
+    after_nobits = s->sh_type == SHT_NOBITS;
+    /* padding in an array of constructors is a NULL one more of them */
+    if (s->sh_type != SHT_INIT_ARRAY && s->sh_type != SHT_FINI_ARRAY && s->sh_type != SHT_PREINIT_ARRAY &&
+        strncmp(s->name, ".init_array.", 12) && strncmp(s->name, ".fini_array.", 12))
+      s->sh_size = (s->sh_size + align) & ~align;
 
     if (f & 1 << 8)
     {
@@ -877,6 +1134,8 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
            between and took its LMA with it. */
         // ph->p_offset = 0;
         ph->p_vaddr = base;
+        if (linux_layout)
+          ph->p_offset = 0;
       }
       ph_file_end = ph->p_offset;
       ph->p_paddr = ph->p_vaddr;
@@ -912,6 +1171,8 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     }
   }
 
+  ld_layout_close_section(s1, cur_os, &addr, &file_offset, after_nobits ? NULL : &ph_file_end, ph);
+
   /* Fill other headers.  They take the slots after the PT_LOADs -- counted
    * by n, not found through `ph`, which is still NULL when nothing
    * allocatable has any size (a -static link of an object without code). */
@@ -930,6 +1191,15 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     ElfW(Phdr) *rph = fill_phdr(ph++, PT_GNU_RELRO, d->roinf);
     rph->p_flags |= PF_W;
   }
+#ifdef TCC_TARGET_X86_64
+  if (exec_stack)
+  {
+    ph->p_type = PT_GNU_STACK;
+    ph->p_flags = PF_R | PF_W | PF_X;
+    ph->p_align = 16;
+    ph++;
+  }
+#endif
   if (d->interp)
   {
     ElfW(Phdr) *iph = &d->phdr[1];
@@ -957,6 +1227,17 @@ void put_dt(Section *dynamic, int dt, addr_t val)
   dyn = section_ptr_add(dynamic, sizeof(ElfW(Dyn)));
   dyn->d_tag = dt;
   dyn->d_un.d_val = val;
+}
+
+/* The dynamic tags of one array, over all its priority sections. */
+static void put_dt_array(TCCState *s1, Section *dynamic, const char *name, int tag, int size_tag)
+{
+  Section *first, *last;
+
+  if (!tcc_array_bounds(s1, name, &first, &last))
+    return;
+  put_dt(dynamic, tag, first->sh_addr);
+  put_dt(dynamic, size_tag, last->sh_addr + last->data_offset - first->sh_addr);
 }
 
 /* Fill the dynamic section with tags describing the address and size of
@@ -1005,24 +1286,9 @@ void fill_dynamic(TCCState *s1, struct dyn_inf *dyninf)
     put_dt(dynamic, DT_VERNEED, verneed_section->sh_addr);
     put_dt(dynamic, DT_VERNEEDNUM, dt_verneednum);
   }
-  s = have_section(s1, ".preinit_array");
-  if (s && s->data_offset)
-  {
-    put_dt(dynamic, DT_PREINIT_ARRAY, s->sh_addr);
-    put_dt(dynamic, DT_PREINIT_ARRAYSZ, s->data_offset);
-  }
-  s = have_section(s1, ".init_array");
-  if (s && s->data_offset)
-  {
-    put_dt(dynamic, DT_INIT_ARRAY, s->sh_addr);
-    put_dt(dynamic, DT_INIT_ARRAYSZ, s->data_offset);
-  }
-  s = have_section(s1, ".fini_array");
-  if (s && s->data_offset)
-  {
-    put_dt(dynamic, DT_FINI_ARRAY, s->sh_addr);
-    put_dt(dynamic, DT_FINI_ARRAYSZ, s->data_offset);
-  }
+  put_dt_array(s1, dynamic, ".preinit_array", DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ);
+  put_dt_array(s1, dynamic, ".init_array", DT_INIT_ARRAY, DT_INIT_ARRAYSZ);
+  put_dt_array(s1, dynamic, ".fini_array", DT_FINI_ARRAY, DT_FINI_ARRAYSZ);
   s = have_section(s1, ".init");
   if (s && s->data_offset)
   {

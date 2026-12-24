@@ -1,0 +1,8 @@
+[BAD1]
+bug_asm_adr_operands.c:14: error: adr cannot write sp or pc
+
+[BAD2]
+bug_asm_adr_operands.c:19: error: adr needs a label
+
+[OK]
+ok

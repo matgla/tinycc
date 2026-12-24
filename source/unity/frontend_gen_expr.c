@@ -4,7 +4,6 @@
 #include "../frontend/gen/expr/attr_checks.c"
 #undef ATTR_OPT
 #undef DEP_PENDING_MAX
-#undef FMT_ARMS_MAX
 #undef FMT_CALL_DEPTH
 #undef FMT_COND_DEPTH
 #include "../frontend/gen/expr/cond.c"
@@ -13,12 +12,15 @@
 #undef precedence
 #include "../frontend/gen/expr/primary.c"
 #include "../frontend/gen/expr/unary.c"
+#undef LT_SUB_DEPTH
 #undef YASC_W1C_SLOTS
 #include "../frontend/gen/expr/yasc_errors.c"
 #undef DISCARD
 #undef ERRNAME_ERRNO
 #undef ERRNAME_EXPLICIT
 #undef ERRNAME_HASHED
+#undef EU_ERR_SHIFT
+#undef EU_PAYLOAD_MASK
 #undef MISUSE
 #include "../frontend/gen/expr/yasc_slices.c"
 #undef SV_IS_CONST

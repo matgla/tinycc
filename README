@@ -1,9 +1,12 @@
-TinyCC for ARMv8-M — Tiny C Compiler fork for ARMv8-M (Cortex-M33, Cortex-M23)
-=================================================================================
+YasCC — Yet Another Safe C Compiler
+===================================
 
-This is a fork of the Tiny C Compiler (TCC) by Fabrice Bellard, modified for
-**ARMv8-M architecture** with a custom IR, register allocator, and Thumb-2
-code generator.
+*No longer "tiny", still MCU-friendly and built for low-resource systems —
+with a focus on making C safer and harder to break.*
+
+Originally forked from the Tiny C Compiler (TCC) by Fabrice Bellard, reworked
+for **ARMv8-M** microcontrollers (Cortex-M33, Cortex-M23) with a custom IR,
+SSA optimizer, register allocator, and Thumb-2 code generator.
 
 Differences from Original TinyCC
 --------------------------------
@@ -269,8 +272,7 @@ same script without those flags) stays held to full IEEE-754.
   corrupt an interrupted user-space DCP sequence. The OS context switch half
   is handled on YasOS.
 
-Details: `docs/plan_vfp_hard_float.md` (VFP / hard-float ABI),
-`docs/plan_rp2350_dcp.md` (DCP), `lib/fp/README.md` (runtime libraries).
+Details: `lib/fp/README.md` (runtime libraries).
 
 Container
 ---------
@@ -379,7 +381,7 @@ overrides the flags the sub-makes compute, so the affected TUs silently lose
 License
 -------
 
-TCC is distributed under the GNU Lesser General Public License (LGPL).
-See the COPYING file for details.
+YasCC (like the original TinyCC it is based on) is distributed under the GNU
+Lesser General Public License (LGPL v2.1). See the COPYING file for details.
 
 This fork is maintained for ARMv8-M embedded development.

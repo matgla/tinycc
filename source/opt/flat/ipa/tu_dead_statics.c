@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -29,12 +39,38 @@ static uint8_t *tu_named_in_data(int *count)
   for (int sh = 1; sh < tcc_state->nb_sections; sh++)
   {
     Section *sec = tcc_state->sections[sh];
-    if (!sec || !(sec->sh_flags & SHF_ALLOC) || (sec->sh_flags & SHF_EXECINSTR) || !sec->reloc)
+    if (!sec || !(sec->sh_flags & SHF_ALLOC) || !sec->reloc)
       continue;
+    int is_exec = (sec->sh_flags & SHF_EXECINSTR) != 0;
     ElfW_Rel *rel = (ElfW_Rel *)sec->reloc->data, *rel_end = (ElfW_Rel *)(sec->reloc->data + sec->reloc->data_offset);
     for (; rel < rel_end; rel++)
+    {
+      if (is_exec)
+      {
+        /* Only scan relocations belonging to STT_OBJECT data placed in an
+           SHF_EXECINSTR section (e.g. __attribute__((section(".text")))). */
+        int in_obj = 0;
+        if (symtab_section)
+        {
+          ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + 1;
+          ElfW(Sym) *sym_end = (ElfW(Sym) *)(symtab_section->data + symtab_section->data_offset);
+          for (; sym < sym_end; sym++)
+          {
+            if (sym->st_shndx == sec->sh_num && ELFW(ST_TYPE)(sym->st_info) == STT_OBJECT &&
+                sym->st_size > 0 && rel->r_offset >= sym->st_value &&
+                rel->r_offset < sym->st_value + sym->st_size)
+            {
+              in_obj = 1;
+              break;
+            }
+          }
+        }
+        if (!in_obj)
+          continue;
+      }
       if (ELFW(R_SYM)(rel->r_info) < (unsigned)*count)
         in_data[ELFW(R_SYM)(rel->r_info)] = 1;
+    }
   }
   return in_data;
 }

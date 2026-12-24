@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -51,6 +52,38 @@ TCC_DBG_ENV_FLAG(dbg_clinl, "DBG_CLINL")
 static inline const char *clinl_name(Sym *fs)
 {
   return fs ? get_tok_str(fs->v & ~SYM_FIELD, NULL) : "?";
+}
+
+/* Build the cleanup argument SValue for the variable vs, already vset on vtop
+ * (r = vs->r, c = vs->c, sym/vreg back-filled): &vs, the address of the
+ * object.  A VLA is the exception: its object lives behind its frame slot,
+ * which holds the base pointer, so its address is the pointer loaded from
+ * that slot (the value a[i] uses), not the slot's address
+ * (docs/bugs/cleanup-of-vla-gets-slot-address.md). */
+static void clinl_push_vs_arg(Sym *vs)
+{
+  vset(&vs->type, vs->r, vs->c);
+  vtop->sym = vs;
+  vtop->vr = vs->vreg; /* Set vreg so gaddrof() can compute correct address */
+  if ((vs->r & VT_VALMASK) == VT_LLOCAL)
+    overaligned_local_lvalue(vs);
+  if (vs->type.t & VT_VLA)
+  {
+    /* Load the base pointer out of the VLA's slot. */
+    SValue dest;
+    svalue_init(&dest);
+    dest.type = vs->type.ref ? vs->type.ref->type : vs->type; /* element type */
+    mk_pointer(&dest.type);                                    /* -> element pointer */
+    dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+    dest.r = 0;
+    tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &dest);
+    *vtop = dest;
+  }
+  else
+  {
+    mk_pointer(&vtop->type);
+    gaddrof();
+  }
 }
 
 static int try_inline_cleanup_call(Sym *fs, Sym *vs)
@@ -108,7 +141,7 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
     return 0;
   }
 
-  if (inline_body_has_apply_args(inline_fn->func_str)) {
+  if (inline_body_has_apply_args(inline_fn->func_str) || body_uses_frame_builtins(inline_fn->func_str)) {
     TCC_DBG_TRACE(dbg_clinl, (stderr, "[CLINL] %s: apply_args\n", clinl_name(fs)));
     return 0;
   }
@@ -131,11 +164,7 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   TCC_DBG_TRACE(dbg_clinl, (stderr, "[CLINL] %s: INLINING\n", clinl_name(fs)));
 
   /* Build the argument SValue: &vs (address of the cleanup variable). */
-  vset(&vs->type, vs->r, vs->c);
-  vtop->sym = vs;
-  vtop->vr = vs->vreg;
-  mk_pointer(&vtop->type);
-  gaddrof();
+  clinl_push_vs_arg(vs);
   SValue arg_val = *vtop;
   --vtop;
 
@@ -157,11 +186,15 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   int pv = param_sym->v & ~SYM_FIELD;
   if (pv == 0)
     pv = anon_sym++;
-  Sym *psym = sym_push(pv, &param_sym->type, VT_LOCAL | VT_LVAL, loc);
+  /* The prototype's type drops `volatile`; the body's parameter keeps it. */
+  CType bind_type = param_sym->type;
+  if (param_sym->a.param_volatile)
+    bind_type.t |= VT_VOLATILE;
+  Sym *psym = sym_push(pv, &bind_type, VT_LOCAL | VT_LVAL, loc);
 
   SValue store_dst;
   svalue_init(&store_dst);
-  store_dst.type = param_sym->type;
+  store_dst.type = bind_type;
   store_dst.r = VT_LOCAL | VT_LVAL;
   store_dst.vr = psym->vreg;
   store_dst.c.i = loc;
@@ -200,6 +233,12 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   tcc_state->inline_return_vr = -1;
   tcc_state->inline_return_redirected = 0;
   tcc_state->inline_return_copied = 0;
+  if (tcc_state->inline_expansion_depth < INLINE_NEST_MAX)
+  {
+    /* @src() in the cleanup's body names it (builtin/misc.c src_names_here) */
+    tcc_state->inline_src_funcs[tcc_state->inline_expansion_depth] = fs->v & ~SYM_FIELD;
+    tcc_state->inline_src_files[tcc_state->inline_expansion_depth] = inline_fn->filename;
+  }
   tcc_state->inline_expansion_depth++;
   root_scope = cur_scope;
 
@@ -217,6 +256,8 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   inline_ts->len = inline_fn->func_str->len;
   int saved_pack[PACK_STACK_SIZE + 1];
   pp_pack_enter(tcc_state, inline_fn->pack, saved_pack);
+  OptSnap saved_snap;
+  opt_snap_enter(tcc_state, &inline_fn->opts, &saved_snap);
   const char *saved_diag_replay_file = tcc_state->diag_replay_file;
   if (inline_fn->filename)
     tcc_state->diag_replay_file = inline_fn->filename;
@@ -227,6 +268,7 @@ static int try_inline_cleanup_call(Sym *fs, Sym *vs)
   end_macro();
   tcc_diag_parse_leave(tcc_state, saved_diag_parse);
   tcc_state->diag_replay_file = saved_diag_replay_file;
+  opt_snap_leave(tcc_state, &saved_snap);
   pp_pack_leave(tcc_state, saved_pack);
   inline_restore_label_bindings(inline_label_tokens, saved_inline_labels, nb_inline_label_tokens);
 
@@ -300,22 +342,65 @@ void try_call_scope_cleanup(Sym *stop)
       continue;
 
     vpushsym(&fs->type, fs);
-    vset(&vs->type, vs->r, vs->c);
-    vtop->sym = vs;
-    vtop->vr = vs->vreg; /* Set vreg so gaddrof() can compute correct address */
-    mk_pointer(&vtop->type);
-    gaddrof();
-    // gfunc_call(1);
-    SValue src1;
     const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
+    /* gcc and clang allow a cleanup function to return any type and discard
+     * the value.  A return made through a hidden result pointer (a struct
+     * returned in memory) needs that buffer passed as the call's first
+     * argument: without it &vs lands in r0, where the callee expects the
+     * result pointer, and the callee writes the struct over the variable and
+     * what follows (docs/bugs/cleanup-struct-return-gets-no-result-buffer.md).
+     * Register returns (including the r0/r1 aggregate of gfunc_regpair_ret)
+     * and the hard-float s-register shape (gfunc_sret_vfp_words) get no
+     * hidden argument, so they keep the one-argument call. */
+    int sret_arg = 0;
+    if (fs->type.ref)
+    {
+      CType *rt = &fs->type.ref->type;
+      if ((rt->t & VT_BTYPE) == VT_STRUCT || (rt->t & VT_COMPLEX))
+      {
+        const int variadic = fs->type.ref->f.func_type == FUNC_ELLIPSIS;
+        CType ret;
+        int ret_align, regsize, ret_nregs;
+        ret_nregs = gfunc_sret_fn(fs, rt, variadic, &ret, &ret_align, &regsize);
+        if (ret_nregs <= 0 && !gfunc_sret_vfp_words(rt, variadic))
+        {
+          /* Same buffer shape as gfunc_call's sret argument: at least
+           * word-aligned, with the bcheck padding byte when enabled. */
+          int size, align;
+          size = type_size(rt, &align);
+          loc = tcc_ir_frame_alloc_ret_temp(loc, size, -(align < 4 ? 4 : align));
+          tcc_ir_frame_note_type(loc, rt);
+#ifdef CONFIG_TCC_BCHECK
+          if (tcc_state->do_bounds_check)
+            --loc;
+#endif
+          vseti(VT_LOCAL, loc);
+          SValue sret_num;
+          svalue_init(&sret_num);
+          sret_num.vr = -1;
+          sret_num.r = VT_CONST;
+          sret_num.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+          tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, vtop, &sret_num, NULL);
+          vtop--;
+          if (tcc_state->ir && tcc_state->ir->lt_on)
+            tcc_ir_lt_note_implicit(tcc_state->ir, call_id);
+          tcc_ir_frame_note_sret_call(call_id, size);
+          sret_arg = 1;
+        }
+      }
+    }
+    clinl_push_vs_arg(vs);
+    SValue src1;
     svalue_init(&src1);
     src1.vr = -1;
     src1.r = VT_CONST;
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+    src1.c.i = TCCIR_ENCODE_PARAM(call_id, sret_arg);
     LOG_CODEGEN("FUNCPARAMVAL push: site=scope_cleanup call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
                 TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop->r, vtop->vr);
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, vtop, &src1, NULL);
-    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 1);
+    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, sret_arg + 1);
+    /* A nested handler needs its static chain, as at any other call. */
+    nested_emit_set_chain(nested_call_begin(fs, NULL));
     tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[-1], &call_id_sv, NULL);
     vtop -= 2;
   }

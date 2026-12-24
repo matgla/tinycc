@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* A frame object written only by one run of constant stores that covers every
@@ -380,7 +390,9 @@ static int clt_fold_reads(TCCIRState *ir, int n, const CltObj *objs, int nobj, i
   return done;
 }
 
-int tcc_ir_opt_const_local_table(TCCIRState *ir)
+/* With `ask` pointing at a frame offset nothing changes: the result is whether
+ * the object there is a constant table that is read through its address. */
+static int clt_run(TCCIRState *ir, const int *ask)
 {
   const int n = ir->next_instruction_index;
   if (n == 0 || ir->frame_relaid || !ir->frame_obj_count || ir->inline_asm_count || tcc_ir_calls_returns_twice(ir) ||
@@ -462,7 +474,7 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
     if (q->op != TCCIR_OP_FUNCCALLVOID)
       continue;
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
-    const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+    const char *name = ir_opt_helper_table_name(callee);
     int size_idx, fill_idx;
     if (!ir_opt_memset_params(name, &size_idx, &fill_idx))
       continue;
@@ -608,8 +620,10 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
       if (k == 0)
       {
         /* A def of the TEMP (by one of the derivations above) is fine; a
-         * store through it writes the object. */
-        if (op.is_lval)
+         * store through it writes the object.  STORE_INDEXED and
+         * STORE_POSTINC keep the address they write through in the dest as a
+         * plain non-lval TEMP. */
+        if (op.is_lval || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
           objs[ob].bad = 1;
         continue;
       }
@@ -648,7 +662,7 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
   for (int ob = 0; ob < nobj; ob++)
   {
     CltObj *o = &objs[ob];
-    if (o->bad || o->first < 0)
+    if (o->bad || o->first < 0 || (ask && (!o->has_addr || *ask < o->lo || *ask >= o->hi)))
       continue;
     /* Can every load of the object's own bytes take the value of the store
      * that writes exactly those bytes?  If so the run is dead. */
@@ -733,6 +747,11 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
       ok = written[b];
     if (!ok)
       continue;
+    if (ask)
+    {
+      changes = 1;
+      break;
+    }
 
     /* A block holding a link-time constant needs a relocation, so it cannot
      * go in a .rodata shared between the outputs: place it in writable data
@@ -787,6 +806,16 @@ int tcc_ir_opt_const_local_table(TCCIRState *ir)
   tcc_free(temps.obj);
   tcc_free(objs);
   return changes;
+}
+
+int tcc_ir_opt_const_local_table(TCCIRState *ir)
+{
+  return clt_run(ir, NULL);
+}
+
+int tcc_ir_is_const_local_table(TCCIRState *ir, int frame_off)
+{
+  return clt_run(ir, &frame_off);
 }
 
 TCC_DBG_ENV_FLAG(clt_disabled, "TCC_NO_CONST_LOCAL_TABLE")

@@ -24,7 +24,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -187,14 +197,17 @@ static int seq_vreg_escapes(TCCIRState *ir, int32_t iv)
   return 0;
 }
 
-/* Sole step def of `iv` inside [rs,re]: `iv <- iv +/- #imm`, optionally through
- * the post-increment copy `T <- iv; iv <- T +/- #imm` that TCC emits.  Any
- * other def of the IV in the region invalidates the closed form.  0 on
- * failure. */
-static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_step)
+/* Sole step def of `iv` inside [rs,re]: `iv <- iv +/- #imm` (optionally through
+ * the post-increment copy `T <- iv; iv <- T +/- #imm`), or a constant `iv <- #c`
+ * when constant folding collapsed a 1-trip step.  Any other def of the IV in
+ * the region invalidates the closed form.  0 on failure. */
+static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_step,
+                           int *out_is_const, int64_t *out_const_val)
 {
   int step_idx = -1;
   int64_t step = 0;
+  int is_const = 0;
+  int64_t const_val = 0;
   for (int i = rs; i <= re; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -208,6 +221,14 @@ static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_
       return 0; /* written through a pointer alias */
     if (step_idx >= 0)
       return 0; /* more than one def */
+    if (op == TCCIR_OP_ASSIGN && !irop_is_64bit(d) && !tcc_ir_barrel_shift_at(ir, q) &&
+        tcc_ir_op_src1_is_imm(ir, q))
+    {
+      is_const = 1;
+      const_val = tcc_ir_op_src1_imm(ir, q);
+      step_idx = i;
+      continue;
+    }
     if (op != TCCIR_OP_ADD && op != TCCIR_OP_SUB)
       return 0;
     if (tcc_ir_barrel_shift_at(ir, q))
@@ -248,7 +269,30 @@ static int seq_region_step(TCCIRState *ir, int rs, int re, int32_t iv, int *out_
   }
   if (step_idx < 0)
     return 0;
+  /* The step must run exactly once per trip.  The region is closed (checked
+   * before this runs), so its internal branches are the only control flow
+   * left: a forward branch from before the step to after it skips the step on
+   * some trips, and a backward branch spanning the step is an inner cycle
+   * around it — the loop's own back edge is the one backward branch allowed
+   * to span the step; a second one means the step sits inside an inner loop
+   * and runs several times per trip. */
+  int spanning = 0;
+  for (int i = rs; i <= re; i++)
+  {
+    int t = seq_branch_target(ir, i);
+    if (t < rs || t > re)
+      continue; /* the loop's exit branch, already bounded by seq_region_closed */
+    if (t > i)
+    {
+      if (i < step_idx && step_idx < t)
+        return 0; /* jumps over the step */
+    }
+    else if (t <= step_idx && step_idx <= i && ++spanning > 1)
+      return 0; /* an inner cycle around the step */
+  }
   *out_step = (int)step;
+  *out_is_const = is_const;
+  *out_const_val = const_val;
   return 1;
 }
 
@@ -278,7 +322,7 @@ static int seq_region_closed(TCCIRState *ir, int rs, int re, int exit_br_idx)
     if (t >= rs && t <= re)
       return 0;
   }
-  return 1;
+  return !tcc_ir_hidden_entry(ir, rs, re);
 }
 
 /* The straight-line stretch [from..to] that the walker has just carried a value
@@ -303,7 +347,7 @@ static int seq_stretch_private(TCCIRState *ir, int from, int to, int prev_lo, in
       continue;
     return 0;
   }
-  return 1;
+  return !tcc_ir_hidden_entry(ir, from, to);
 }
 
 /* Drop a jump-target mark no branch reaches any more: a stale one is a phantom
@@ -316,7 +360,8 @@ static void seq_refresh_jump_target(TCCIRState *ir, int target)
   for (int i = 0; i < n; i++)
     if (seq_branch_target(ir, i) == target)
       return;
-  ir->compact_instructions[target].is_jump_target = 0;
+  if (!tcc_ir_hidden_entry(ir, target, target))
+    ir->compact_instructions[target].is_jump_target = 0;
 }
 
 /* Recognize the loop introduced by `CMP iv,#lim` at `ci` with its JUMPIF at
@@ -410,10 +455,11 @@ static int seq_match_loop(TCCIRState *ir, int ci, int ji, SeqLoop *out)
 static int seq_loop_exit_value(TCCIRState *ir, const SeqLoop *lp, int64_t entry,
                                int64_t *out_exit)
 {
-  int step;
+  int step, is_const = 0;
+  int64_t const_val = 0;
   if (entry < 0 || entry > 0x7fffffff || lp->limit < 0)
     return 0; /* signed/unsigned equivalence below needs non-negative values */
-  if (!seq_region_step(ir, lp->region_lo, lp->region_hi, lp->iv, &step))
+  if (!seq_region_step(ir, lp->region_lo, lp->region_hi, lp->iv, &step, &is_const, &const_val))
     return 0;
 
   if (lp->kind == SEQ_ROTATED)
@@ -428,25 +474,41 @@ static int seq_loop_exit_value(TCCIRState *ir, const SeqLoop *lp, int64_t entry,
       return 0;
   }
 
-  /* The trip count is evaluated against the loop's own test.  Signed vs
-   * unsigned is carried by the CMP operands, so let the folder normalize the
-   * condition first and only then hand it to the (signed-range) counter. */
+  /* The trip count is evaluated against the loop's own test, whose
+   * condition token carries the signedness. */
   int cmp_idx = (lp->kind == SEQ_TOP_TESTED) ? lp->region_lo : seq_prev_live(ir, lp->region_hi - 1);
   IRQuadCompact *tq = &ir->compact_instructions[cmp_idx];
   IROperand t1 = tcc_ir_op_get_src1(ir, tq);
   IROperand t2 = tcc_ir_op_get_src2(ir, tq);
-  if (evaluate_compare_condition_cmp_annotated(ir, tq, entry, lp->limit, lp->exit_cond, t1, t2) < 0)
+  int ev_entry = evaluate_compare_condition_cmp_annotated(ir, tq, entry, lp->limit, lp->exit_cond, t1, t2);
+  if (ev_entry < 0)
     return 0;
 
-  int trip = compute_trip_count((int)entry, lp->limit, step, lp->exit_cond);
-  if (trip < 0)
-    return 0;
-  if (lp->kind == SEQ_ROTATED && trip < 1)
-    return 0; /* contradicts the guard proof — never rewrite on a paradox */
+  int64_t exit_val;
+  if (is_const)
+  {
+    if (const_val < 0 || const_val > 0x7fffffff)
+      return 0;
+    if (lp->kind == SEQ_TOP_TESTED && ev_entry == 1)
+      exit_val = entry;
+    else if (ev_entry == 0 &&
+             evaluate_compare_condition_cmp_annotated(ir, tq, const_val, lp->limit, lp->exit_cond, t1, t2) == 1)
+      exit_val = const_val;
+    else
+      return 0;
+  }
+  else
+  {
+    int trip = compute_trip_count((int)entry, lp->limit, step, lp->exit_cond);
+    if (trip < 0)
+      return 0;
+    if (lp->kind == SEQ_ROTATED && trip < 1)
+      return 0; /* contradicts the guard proof — never rewrite on a paradox */
 
-  int64_t exit_val = entry + (int64_t)trip * step;
-  if (exit_val < 0 || exit_val > 0x7fffffff)
-    return 0;
+    exit_val = entry + (int64_t)trip * step;
+    if (exit_val < 0 || exit_val > 0x7fffffff)
+      return 0;
+  }
   *out_exit = exit_val;
   return 1;
 }
@@ -490,6 +552,8 @@ static int seq_walk(TCCIRState *ir, int query_idx, int32_t query_vreg, int64_t *
           continue;
         return 0;
       }
+      if (tcc_ir_hidden_entry(ir, stretch_from, query_idx))
+        return 0;
       return seq_get(&st, query_vreg, out_val);
     }
 

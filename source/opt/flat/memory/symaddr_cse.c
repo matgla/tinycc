@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -459,18 +469,19 @@ OPT_GEN_FLAT(symaddr_cmp_src, TCCIR_OP_CMP)
   REWRITE(set_src2(irop_make_vreg(entry->hoist_vreg, IROP_BTYPE_INT32)));
 }
 
-const IROptGen symaddr_cse_gens[] = {
-    OPT_GEN_ENTRY_FLAT(symaddr_add, TCCIR_OP_ADD),
-    OPT_GEN_ENTRY_FLAT(symaddr_store, TCCIR_OP_STORE),
-    OPT_GEN_ENTRY_FLAT(symaddr_load, TCCIR_OP_LOAD),
-    OPT_GEN_ENTRY_FLAT(symaddr_ldx_base, TCCIR_OP_LOAD_INDEXED),
-    OPT_GEN_ENTRY_FLAT(symaddr_stx_base, TCCIR_OP_STORE_INDEXED),
-    OPT_GEN_ENTRY_FLAT(symaddr_assign_src, TCCIR_OP_ASSIGN),
-    OPT_GEN_ENTRY_FLAT(symaddr_param_src, TCCIR_OP_FUNCPARAMVAL),
-    OPT_GEN_ENTRY_FLAT(symaddr_cmp_src, TCCIR_OP_CMP),
-};
-
-const int symaddr_cse_gens_count = OPT_DSL_TABLE_COUNT(symaddr_cse_gens);
+static int symaddr_cse_walk(IROptCtx *ctx)
+{
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_ADD:           _comb_changes += opt_dsl_dispatch_symaddr_add_flat(ctx, i); break;
+    case TCCIR_OP_STORE:         _comb_changes += opt_dsl_dispatch_symaddr_store_flat(ctx, i); break;
+    case TCCIR_OP_LOAD:          _comb_changes += opt_dsl_dispatch_symaddr_load_flat(ctx, i); break;
+    case TCCIR_OP_LOAD_INDEXED:  _comb_changes += opt_dsl_dispatch_symaddr_ldx_base_flat(ctx, i); break;
+    case TCCIR_OP_STORE_INDEXED: _comb_changes += opt_dsl_dispatch_symaddr_stx_base_flat(ctx, i); break;
+    case TCCIR_OP_ASSIGN:        _comb_changes += opt_dsl_dispatch_symaddr_assign_src_flat(ctx, i); break;
+    case TCCIR_OP_FUNCPARAMVAL:  _comb_changes += opt_dsl_dispatch_symaddr_param_src_flat(ctx, i); break;
+    case TCCIR_OP_CMP:           _comb_changes += opt_dsl_dispatch_symaddr_cmp_src_flat(ctx, i); break;
+  );
+}
 
 static int tcc_ir_opt_symaddr_cse_mode(IROptCtx *ctx, int late);
 
@@ -499,8 +510,7 @@ static int tcc_ir_opt_symaddr_cse_mode(IROptCtx *ctx, int late)
   };
   void *old_state = ctx->pass_state;
   ctx->pass_state = &state;
-  int changes = tcc_ir_opt_run_gens(ctx, symaddr_cse_gens,
-                                    symaddr_cse_gens_count);
+  int changes = symaddr_cse_walk(ctx);
   ctx->pass_state = old_state;
   return changes;
 }

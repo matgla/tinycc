@@ -37,5 +37,3 @@
 #undef USING_GLOBALS
 #include "../opt/flat/memory/store_inplace_arith.c"
 #undef USING_GLOBALS
-#include "../opt/flat/memory/var_store_elim.c"
-#undef USING_GLOBALS

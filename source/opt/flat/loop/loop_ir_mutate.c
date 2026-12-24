@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -137,6 +147,9 @@ void tcc_ir_copy_orig_annotations(TCCIRState *ir, int from, int to)
 {
   if (from < 0 || to < 0 || from == to)
     return;
+  const IRQuadCompact fq = {.orig_index = from};
+  if (tcc_ir_fp_contract_at(ir, &fq))
+    tcc_ir_set_fp_contract(ir, to);
   if (ir->barrel_shifts && from < ir->barrel_shifts_len && ir->barrel_shifts[from])
   {
     ir->barrel_shifts = orig_table_grow(ir->barrel_shifts, &ir->barrel_shifts_len, to, 1);
@@ -157,20 +170,4 @@ void tcc_ir_copy_orig_annotations(TCCIRState *ir, int from, int to)
     ir->bfi_params = orig_table_grow(ir->bfi_params, &ir->bfi_params_len, to, sizeof(uint16_t));
     ir->bfi_params[to] = ir->bfi_params[from];
   }
-}
-
-/* Write a SELECT into a NOP slot; 4 pool entries: dest, then, else, cond at base+3. */
-void write_select_at_nop(TCCIRState *ir, int pos, IROperand dest, IROperand then_val,
-                                IROperand else_val, int cond_tok)
-{
-  IRQuadCompact *q = &ir->compact_instructions[pos];
-  q->op = TCCIR_OP_SELECT;
-  q->orig_index = tcc_ir_fresh_orig_index(ir);
-  q->is_jump_target = 0;
-  IROperand cond_op = irop_make_imm32(-1, cond_tok, IROP_BTYPE_INT32);
-  int base = tcc_ir_pool_add(ir, dest);
-  tcc_ir_pool_add(ir, then_val);
-  tcc_ir_pool_add(ir, else_val);
-  tcc_ir_pool_add(ir, cond_op);
-  q->operand_base = base;
 }

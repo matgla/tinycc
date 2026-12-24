@@ -10,7 +10,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -295,6 +305,16 @@ OPT_GEN_FLAT(fold_call_result_store, TCCIR_OP_FUNCCALLVAL)
     return 0;
   if (!store_dst.is_lval)
     return 0;
+  /* Rewriting the call's dest changes the btype the backend reads for its
+   * return ABI (e.g. r0 for uint32_t vs s0/d0 for float/double under hard
+   * float), so never fold across an int/FP boundary or differing FP widths
+   * (atomic helpers return uintN_t bits stored into a float/double slot). */
+  int call_bt = irop_get_btype(call_dest);
+  int store_bt = irop_get_btype(store_dst);
+  int call_is_fp = (call_bt == IROP_BTYPE_FLOAT32 || call_bt == IROP_BTYPE_FLOAT64);
+  int store_is_fp = (store_bt == IROP_BTYPE_FLOAT32 || store_bt == IROP_BTYPE_FLOAT64);
+  if (call_is_fp != store_is_fp || (call_is_fp && call_bt != store_bt))
+    return 0;
 
   int avail_at_call = 0;
   if (TCCIR_DECODE_VREG_TYPE(store_dst_vr) == TCCIR_VREG_TYPE_PARAM) {
@@ -335,11 +355,21 @@ OPT_GEN_FLAT(fold_call_result_store, TCCIR_OP_FUNCCALLVAL)
   return 1;
 }
 
-const IROptGen call_result_gens[] = {
-    {TCCIR_OP_FUNCCALLVAL, opt_dsl_dispatch_dead_sret_call_flat, "dead_sret_callval", 1},
-    {TCCIR_OP_FUNCCALLVAL, opt_dsl_dispatch_dead_call_result_flat, "dead_call_result", 1},
-    {TCCIR_OP_FUNCCALLVAL, opt_dsl_dispatch_fold_call_result_store_flat, "fold_call_result_store", 0},
-    {TCCIR_OP_FUNCCALLVOID, opt_dsl_dispatch_dead_sret_call_flat, "dead_sret_callvoid", 1},
-};
-
-const int call_result_gens_count = sizeof(call_result_gens) / sizeof(call_result_gens[0]);
+int tcc_ir_opt_call_result_ex(IROptCtx *ctx)
+{
+  tcc_ir_opt_ctx_require_du(ctx);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_FUNCCALLVAL: {
+      int d = opt_dsl_dispatch_dead_sret_call_flat(ctx, i);
+      if (!d)
+        d = opt_dsl_dispatch_dead_call_result_flat(ctx, i);
+      if (!d)
+        d = opt_dsl_dispatch_fold_call_result_store_flat(ctx, i);
+      _comb_changes += d;
+      break;
+    }
+    case TCCIR_OP_FUNCCALLVOID:
+      _comb_changes += opt_dsl_dispatch_dead_sret_call_flat(ctx, i);
+      break;
+  );
+}

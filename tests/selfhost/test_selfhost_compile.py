@@ -13,6 +13,7 @@ source/opt/ssa/scalar/fold.c escaped this gate.
 """
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -37,6 +38,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/obj/tccelf_sym.c",
     "source/ir/tccir_operand.c",
     "source/obj/tccld.c",
+    "source/machine/tccabi.c",
     "source/machine/tccls.c",
     "source/machine/tccmachine.c",
     "source/frontend/tccpp.c",
@@ -51,6 +53,8 @@ SELFHOST_COMPILE_SOURCES = [
     "source/ir/cross_jump.c",
     "source/ir/self_store.c",
     "source/ir/dead_def.c",
+    "source/ir/irexec.c",
+    "source/ir/irverify.c",
     "source/ir/known_ext.c",
     "source/ir/machine_op.c",
     "source/ir/op_props.c",
@@ -63,6 +67,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/ir/ssa.c",
     "source/ir/lifetime.c",
     "source/ir/bounds.c",
+    "source/ir/capi_check.c",
     "source/ir/taint.c",
     "source/ir/regaccess.c",
     "source/ir/stack.c",
@@ -82,6 +87,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/ir/gen/state.c",
     "source/ir/gen/util.c",
     "source/ir/gen/vla.c",
+    "source/ir/tir.c",
     # source/backend/arch/arm/
     "source/backend/arch/arm/arm-link.c",
     "source/backend/arch/arm/arm.c",
@@ -158,8 +164,11 @@ SELFHOST_COMPILE_SOURCES = [
     # source/frontend/gen/decl/
     "source/frontend/gen/decl/attribute.c",
     "source/frontend/gen/decl/btype.c",
+    "source/frontend/gen/decl/c_api.c",
     "source/frontend/gen/decl/decl.c",
+    "source/frontend/gen/decl/decl_dump.c",
     "source/frontend/gen/decl/declarator.c",
+    "source/frontend/gen/decl/default_arg.c",
     "source/frontend/gen/decl/method.c",
     "source/frontend/gen/decl/module.c",
     "source/frontend/gen/decl/plain_param.c",
@@ -194,6 +203,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/frontend/gen/op/op.c",
     "source/frontend/gen/op/ubsan.c",
     "source/frontend/gen/op/vector.c",
+    "source/frontend/gen/op/wide_bitint.c",
     # source/frontend/gen/stmt/
     "source/frontend/gen/stmt/block.c",
     "source/frontend/gen/stmt/cleanup.c",
@@ -212,6 +222,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/frontend/gen/type/cast.c",
     "source/frontend/gen/type/compare.c",
     "source/frontend/gen/type/size.c",
+    "source/frontend/gen/type/yasc_cast.c",
     # source/frontend/gen/value/
     "source/frontend/gen/value/load.c",
     "source/frontend/gen/value/longlong.c",
@@ -254,7 +265,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/dce/compact_nops.c",
     "source/opt/flat/dce/const_return_uninit_elide.c",
     "source/opt/flat/dce/dce.c",
-    "source/opt/flat/dce/dead_addrvar_elim.c",
     "source/opt/flat/dce/dead_vla.c",
     "source/opt/flat/dce/infinite_self_recursion.c",
     "source/opt/flat/dce/noreturn_call_epilogue.c",
@@ -299,7 +309,6 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/loop/backedge_phi_hoist.c",
     "source/opt/flat/loop/bounds_iv.c",
     "source/opt/flat/loop/const_sim.c",
-    "source/opt/flat/loop/decrement_to_zero.c",
     "source/opt/flat/loop/decrement_carry.c",
     "source/opt/flat/loop/func_purity.c",
     "source/opt/flat/loop/iv_analysis.c",
@@ -328,7 +337,7 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/memory/dead_temp_local.c",
     "source/opt/flat/memory/deref_operand_cse.c",
     "source/opt/flat/memory/dse.c",
-    "source/opt/flat/memory/entry_store_prop.c",
+    "source/opt/flat/memory/param_home_fwd.c",
     "source/opt/flat/memory/sret_nrvo.c",
     "source/opt/flat/memory/global_base_share.c",
     "source/opt/flat/memory/escape_copy_call.c",
@@ -343,24 +352,20 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/memory/slot_const_store_fold.c",
     "source/opt/flat/memory/sra.c",
     "source/opt/flat/memory/rmw_byte_clear.c",
-    "source/opt/flat/memory/sl_forward.c",
+    "source/opt/flat/memory/yf_promote.c",
+    "source/opt/flat/memory/global_sl_fwd.c",
     "source/opt/flat/memory/small_global_memset_to_store.c",
     "source/opt/flat/memory/small_memset_to_store.c",
     "source/opt/flat/memory/stack_addr_cse.c",
     "source/opt/flat/memory/store_inplace_arith.c",
     "source/opt/flat/memory/struct_copy_roundtrip_elim.c",
     "source/opt/flat/memory/symaddr_cse.c",
-    "source/opt/flat/memory/var_store_elim.c",
     # source/opt/flat/scalar/
-    "source/opt/flat/scalar/add_reassoc.c",
     "source/opt/flat/scalar/addrof_const_fold.c",
     "source/opt/flat/scalar/bitfield.c",
     "source/opt/flat/scalar/bool.c",
     "source/opt/flat/scalar/branch.c",
     "source/opt/flat/scalar/call_result.c",
-    "source/opt/flat/scalar/cmp_expr_fold.c",
-    "source/opt/flat/scalar/cmp_field_fuse.c",
-    "source/opt/flat/scalar/const_aggregate.c",
     "source/opt/flat/scalar/const_call_fold.c",
     "source/opt/flat/scalar/const_prop_tmp.c",
     "source/opt/flat/scalar/const_string_calls.c",
@@ -368,17 +373,13 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/flat/scalar/global_init_prop.c",
     "source/opt/flat/scalar/known_bits.c",
     "source/opt/flat/scalar/narrow_store.c",
-    "source/opt/flat/scalar/redundant_loop_check.c",
     "source/opt/flat/scalar/sdiv_pow2.c",
     "source/opt/flat/scalar/self_arith.c",
     "source/opt/flat/scalar/self_copy.c",
     "source/opt/flat/scalar/stack_addr_fold.c",
-    "source/opt/flat/scalar/stack_bool_diamond.c",
     "source/opt/flat/scalar/switch_collapse.c",
     "source/opt/flat/scalar/symref_const_prop.c",
-    "source/opt/flat/scalar/value_tracking.c",
     "source/opt/flat/scalar/var_tmp_fwd.c",
-    "source/opt/flat/scalar/inline_param_copy.c",
     "source/opt/flat/scalar/var_to_tmp.c",
     # source/opt/ra/
     "source/opt/ra/branch_thread.c",
@@ -388,31 +389,27 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ra/load_sink.c",
     "source/opt/ra/phi_const_chain.c",
     "source/opt/ra/return_sink.c",
+    "source/opt/ra/smulxy_fusion.c",
     "source/opt/ra/umaal_fusion.c",
+    "source/opt/ra/fma_fusion.c",
     # source/opt/ssa/cfg/
     "source/opt/ssa/cfg/branch.c",
     "source/opt/ssa/cfg/switch_fold.c",
     "source/opt/ssa/cfg/cmp_eq.c",
     "source/opt/ssa/cfg/dup_diamond.c",
     "source/opt/ssa/cfg/guard_collapse.c",
-    "source/opt/ssa/cfg/or_bool_diamond.c",
     "source/opt/ssa/cfg/phi.c",
     "source/opt/ssa/cfg/vrp.c",
     # source/opt/ssa/dce/
     "source/opt/ssa/dce/dce.c",
-    "source/opt/ssa/dce/dce_common.c",
     "source/opt/ssa/dce/dead_global_stores.c",
     "source/opt/ssa/dce/dead_overwrite_stores.c",
     "source/opt/ssa/dce/dead_phi_cycles.c",
-    "source/opt/ssa/dce/dead_var_stores.c",
-    "source/opt/ssa/dce/orphan_params.c",
-    "source/opt/ssa/dce/ret_path_frame_store.c",
     "source/opt/ssa/dce/stackloc_stores.c",
-    "source/opt/ssa/dce/temp_worklist.c",
-    "source/opt/ssa/dce/unreachable.c",
     "source/opt/ssa/dce/var_liveness.c",
     # source/opt/ssa/engine/
     "source/opt/ssa/engine/driver.c",
+    "source/opt/ssa/engine/block_layout.c",
     "source/opt/ssa/engine/rewrite.c",
     "source/opt/ssa/engine/stack_resolve.c",
     "source/opt/ssa/engine/use_def.c",
@@ -423,17 +420,22 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ssa/loop/first_iter_exit.c",
     "source/opt/ssa/loop/iv_strength_reduction.c",
     "source/opt/ssa/loop/loop_cand.c",
+    "source/opt/ssa/loop/early_unroll.c",
     "source/opt/ssa/loop/loop_const_sim.c",
     "source/opt/ssa/loop/loop_rotate.c",
     "source/opt/ssa/loop/loop_bottom_test.c",
     "source/opt/ssa/loop/loop_unroll.c",
+    "source/opt/ssa/loop/loop_unroll_partial.c",
     "source/opt/ssa/loop/ptr_iv_exit_subst.c",
     # source/opt/ssa/memory/
+    "source/opt/ssa/memory/addr_reassoc.c",
+    "source/opt/ssa/memory/deref_indexed.c",
     "source/opt/ssa/memory/diamond_store_fwd.c",
     "source/opt/ssa/memory/global_addr_hoist.c",
     "source/opt/ssa/memory/global_store_dse.c",
     "source/opt/ssa/memory/load_combine.c",
     "source/opt/ssa/memory/load_cse.c",
+    "source/opt/ssa/memory/slot_const.c",
     "source/opt/ssa/memory/ptr_store_dse.c",
     "source/opt/ssa/memory/copy_fwd.c",
     # source/opt/ssa/scalar/
@@ -451,18 +453,11 @@ SELFHOST_COMPILE_SOURCES = [
     "source/opt/ssa/scalar/tmp_block_const.c",
     # source/opt/ssa/string/
     "source/opt/ssa/string/const_string_fold.c",
-    "source/opt/ssa/string/str_fortify.c",
-    "source/opt/ssa/string/str_memchr.c",
-    "source/opt/ssa/string/str_strchr.c",
-    "source/opt/ssa/string/str_strcmp.c",
-    "source/opt/ssa/string/str_strcpy.c",
-    "source/opt/ssa/string/str_strlen.c",
-    "source/opt/ssa/string/str_strspn.c",
-    "source/opt/ssa/string/str_strstr.c",
     # source/opt/util/
     "source/opt/util/block_scan.c",
     "source/opt/util/call_params.c",
     "source/opt/util/cond_util.c",
+    "source/opt/util/helper_eval.c",
     "source/opt/util/const_eval.c",
     "source/opt/util/const_string_eval.c",
     "source/opt/util/expr_equal.c",
@@ -550,10 +545,49 @@ def _selfhost_defines(config="dump-ir"):
     ] + NATIVE_CONFIGS[config]
 
 
+def _generate_target_headers(tinycc_root, include_dirs, defines, out_dir):
+    """Generate tcckw_index_.h and tccdefs_table_.h for the native defines.
+
+    The copies in the tinycc root belong to whichever compiler was built last
+    (armv8m cross, x86_64-tcc, ...), so tccpp.c's stale-table assert or wrong
+    predefines would follow the last build rather than this test.  The
+    Makefile builds both generators on the host with the target's -D flags;
+    do the same into a private directory that goes first on the -I list.
+    """
+    hostcc = shutil.which("cc") or shutil.which("gcc")
+    if hostcc is None:
+        pytest.skip("no host C compiler to build the table generators")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    flags = [f"-I{d}" for d in include_dirs] + [f"-D{d}" for d in defines]
+    for gen, header in (
+        ("gen_kw_index", "tcckw_index_.h"),
+        ("gen_predef_table", "tccdefs_table_.h"),
+    ):
+        exe = out_dir / gen
+        for cmd in (
+            [hostcc, "-o", str(exe), str(tinycc_root / f"{gen}.c"), *flags],
+            [str(exe), str(out_dir / header)],
+        ):
+            r = subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace",
+            )
+            assert r.returncode == 0, f"{' '.join(cmd)}\n{r.stdout}"
+    return out_dir
+
+
 def _probe_compiler(compiler, include_dirs, defines, tmp_path):
     """Check whether the cross compiler can parse tinycc's core header."""
     probe_src = tmp_path / "probe.c"
-    probe_src.write_text('#include "tcc.h"\nint main(void){return 0;}\n')
+    # libtcc.c needs YasOS-only names (MAP_SLOW, ...): a cross configured
+    # without the YasOS sysroot parses tcc.h against glibc and fails later.
+    probe_src.write_text(
+        "#ifndef __YasOS__\n"
+        '#error "the compiler does not define __YasOS__: configure it as '
+        'build_rootfs.sh does (-DTARGETOS_YasOS=1 and the rootfs sysinclude)"\n'
+        "#endif\n"
+        '#include "tcc.h"\nint main(void){return 0;}\n'
+    )
     probe_out = tmp_path / "probe.o"
     cmd = [str(compiler), "-ccompat", "-c", "-Werror"]
     for inc in include_dirs:
@@ -672,14 +706,17 @@ def test_selfhost_compile_smoke(selfhost_compiler, tmp_path, config):
 
     include_dirs = _selfhost_include_dirs(tinycc_root)
     defines = _selfhost_defines(config)
+    include_dirs = [
+        _generate_target_headers(tinycc_root, include_dirs, defines, tmp_path / "gen")
+    ] + list(include_dirs)
 
     ok, probe_output = _probe_compiler(
         selfhost_compiler, include_dirs, defines, tmp_path
     )
     if not ok:
         pytest.skip(
-            "Cross compiler cannot parse tcc.h with the available system headers "
-            "(needs an ARM sysroot such as the YasOS rootfs). "
+            "Cross compiler does not target YasOS or cannot parse tcc.h with the "
+            "available system headers (needs the YasOS rootfs sysroot). "
             f"Probe output:\n{probe_output}"
         )
 

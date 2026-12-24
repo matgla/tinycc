@@ -5,12 +5,23 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
+#include "opt_walk.h"
 #include "opt_dsl.h"
 #include "opt_dsl_ssa.h"
 #include "opt/ssa/cprop.h"
@@ -67,6 +78,23 @@ OPT_GEN_SSA(cprop_assign, TCCIR_OP_ASSIGN) {
 
   int replaced = ssa_opt_replace_all_uses(ctx, dest_vr, src_vr);
   return replaced > 0 ? 1 : 0;
+}
+
+/* The immediate IMM as operand USE of UQ.  An IMM32 is read sign-extended, so
+ * an unsigned 32-bit operand of a 64-bit operation (the low half `lbuild` ORs
+ * under the shifted high one) with its top bit set becomes a 64-bit constant. */
+static IROperand ssa_cprop_imm_for_wide_use(TCCIRState *ir, const IRQuadCompact *uq, IROperand imm, IROperand use)
+{
+  IROperand out = ssa_cprop_imm_for_use(imm, use);
+  if (uq->op != TCCIR_OP_OR && uq->op != TCCIR_OP_XOR && uq->op != TCCIR_OP_AND && uq->op != TCCIR_OP_ADD &&
+      uq->op != TCCIR_OP_SUB)
+    return out;
+  if (!use.is_unsigned || use.btype != IROP_BTYPE_INT32 || irop_get_tag(out) != IROP_TAG_IMM32 ||
+      irop_is_sym(out) || out.u.imm32 >= 0 || !irop_is_64bit(tcc_ir_op_get_dest(ir, uq)))
+    return out;
+  IROperand wide = irop_make_i64(-1, tcc_ir_pool_add_i64(ir, (int64_t)(uint32_t)out.u.imm32), IROP_BTYPE_INT64);
+  wide.is_unsigned = 1;
+  return wide;
 }
 
 /* ASSIGN dest=#imm32 (TEMP dest): materialize the immediate into every use of
@@ -166,14 +194,14 @@ static int ssa_gen_cprop_imm(IRSSAOptCtx *ctx, int idx)
     if (irop_config[uq->op].has_src1) {
       IROperand s = tcc_ir_op_get_src1(ir, uq);
       if (irop_get_vreg(s) == dest_vr && !s.is_lval) {
-        tcc_ir_op_set_src1(ir, uq, ssa_cprop_imm_for_use(src, s));
+        tcc_ir_op_set_src1(ir, uq, ssa_cprop_imm_for_wide_use(ir, uq, src, s));
         rewrote = 1;
       }
     }
     if (irop_config[uq->op].has_src2) {
       IROperand s = tcc_ir_op_get_src2(ir, uq);
       if (irop_get_vreg(s) == dest_vr && !s.is_lval) {
-        tcc_ir_op_set_src2(ir, uq, ssa_cprop_imm_for_use(src, s));
+        tcc_ir_op_set_src2(ir, uq, ssa_cprop_imm_for_wide_use(ir, uq, src, s));
         rewrote = 1;
       }
     }
@@ -250,6 +278,19 @@ OPT_GEN_SSA(cprop_load_redundant, TCCIR_OP_LOAD) {
     return 0;
   IRBasicBlock *bb = &cfg->blocks[blk];
 
+  /* A plain (non-deref) read of a VAR/PARAM home can still be clobbered by a
+   * store through a pointer to that home when its address was taken: the
+   * home and `*q` (q == &home) are the same storage.  Unknown interval:
+   * assume address-taken. */
+  int src_addrtaken = 0;
+  {
+    int32_t src_type = TCCIR_DECODE_VREG_TYPE(src_vr);
+    if (src_type == TCCIR_VREG_TYPE_VAR || src_type == TCCIR_VREG_TYPE_PARAM) {
+      IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, src_vr);
+      src_addrtaken = !li || li->addrtaken;
+    }
+  }
+
   /* Backward scan for a prior LOAD of src_vr; bail on any intervening def,
    * store, call, or VLA. */
   int prior_dest_vr = -1;
@@ -259,12 +300,37 @@ OPT_GEN_SSA(cprop_load_redundant, TCCIR_OP_LOAD) {
       continue;
 
     /* Barriers may clobber the source's storage; for deref LOADs (is_lval) any
-     * STORE may alias the read memory (no alias analysis). */
+     * STORE may alias the read memory (no alias analysis).  So may a store
+     * through a pointer for an address-taken VAR/PARAM source. */
     if (ssa_op_is_call_barrier(pq->op))
       return 0;
-    if ((pq->op == TCCIR_OP_STORE || pq->op == TCCIR_OP_STORE_INDEXED ||
-         pq->op == TCCIR_OP_STORE_POSTINC) && src.is_lval)
+    if (pq->op == TCCIR_OP_BLOCK_COPY && src.is_lval)
       return 0;
+    if (pq->op == TCCIR_OP_STORE || pq->op == TCCIR_OP_STORE_INDEXED ||
+        pq->op == TCCIR_OP_STORE_POSTINC) {
+      if (src.is_lval)
+        return 0;
+      if (src_addrtaken) {
+        IROperand pd = tcc_ir_op_get_dest(ir, pq);
+        if (pq->op == TCCIR_OP_STORE_INDEXED || pq->op == TCCIR_OP_STORE_POSTINC)
+          return 0;
+        if (!pd.is_lval)
+          continue;
+        /* A store through a pointer proven to name a different VAR/PARAM
+         * home cannot alias src; a store through &src, or through a pointer
+         * that cannot be resolved, may. */
+        if (pd.tag == IROP_TAG_VREG) {
+          int32_t pd_vr = irop_get_vreg(pd);
+          if (pd_vr >= 0 && TCCIR_DECODE_VREG_TYPE(pd_vr) == TCCIR_VREG_TYPE_TEMP) {
+            int32_t base_vr = -1;
+            if (ssa_opt_resolve_lea_stackloc_ex(ctx, pd_vr, &base_vr) != INT_MIN &&
+                base_vr >= 0 && base_vr != src_vr)
+              continue;
+          }
+        }
+        return 0;
+      }
+    }
 
     /* Bail if anything writes src_vr, directly or via its stack slot. */
     if (irop_config[pq->op].has_dest &&
@@ -428,6 +494,14 @@ static int cprop_copy_uses_after_in_block(IRSSAOptCtx *ctx, IRSSAVregInfo *dvi,
   return 1;
 }
 
+/* STORE KQ to KD goes through the pointer KD holds.  One into KD's own slot
+ * (is_lval as well, but local) is a definition of KD. */
+static int cprop_store_through(const IRQuadCompact *kq, IROperand kd)
+{
+  return kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC ||
+         (kq->op == TCCIR_OP_STORE && kd.is_lval && (!irop_is_local(kd) || irop_is_llocal(kd)));
+}
+
 /* Scan (idx, max_use_idx] for anything that invalidates forwarding src_vr: a
  * call/asm barrier, an aliasing store to an address-taken src, or a redef of
  * src_vr before its last use.  Returns 1 if the range is clear, 0 to bail. */
@@ -438,8 +512,13 @@ static int cprop_copy_redef_scan(TCCIRState *ir, int idx, int max_use_idx,
     IRQuadCompact *kq = &ir->compact_instructions[k];
     if (kq->op == TCCIR_OP_NOP)
       continue;
-    if (ssa_op_is_call_barrier(kq->op) || ssa_op_is_asm_operand(kq->op))
+    if (ssa_op_is_asm_operand(kq->op))
       return 0;
+    if (ssa_op_is_call_barrier(kq->op)) {
+      int plain_call = (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID);
+      if (!plain_call || src_addrtaken)
+        return 0;
+    }
     /* A deref/indexed store may alias an address-taken src (no alias analysis);
      * a plain slot store (is_lval=0) cannot clobber a different src. */
     if (src_addrtaken &&
@@ -453,10 +532,7 @@ static int cprop_copy_redef_scan(TCCIRState *ir, int idx, int max_use_idx,
     if (irop_config[kq->op].has_dest &&
         kq->op != TCCIR_OP_FUNCPARAMVAL && kq->op != TCCIR_OP_FUNCPARAMVOID) {
       IROperand kd = tcc_ir_op_get_dest(ir, kq);
-      int dest_defines =
-          !(kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC ||
-            (kq->op == TCCIR_OP_STORE && kd.is_lval));
-      if (dest_defines && irop_get_vreg(kd) == src_vr && k < max_use_idx)
+      if (!cprop_store_through(kq, kd) && irop_get_vreg(kd) == src_vr && k < max_use_idx)
         return 0;
     }
   }
@@ -486,8 +562,7 @@ static void cprop_params_scan(TCCIRState *ir)
     if (!irop_config[kq->op].has_dest || kq->op == TCCIR_OP_FUNCPARAMVAL || kq->op == TCCIR_OP_FUNCPARAMVOID)
       continue;
     IROperand kd = tcc_ir_op_get_dest(ir, kq);
-    if (kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC ||
-        (kq->op == TCCIR_OP_STORE && kd.is_lval))
+    if (cprop_store_through(kq, kd))
       continue; /* a store through the value, not a def of it */
     int32_t vr = irop_get_vreg(kd);
     if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_PARAM) {
@@ -542,15 +617,16 @@ static int ssa_gen_cprop_copy_param(IRSSAOptCtx *ctx, int idx)
   if (dest_vr < 0 || TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP)
     return 0;
 
-  /* Differing btype/signedness means the LOAD narrows/widens; forwarding src
-   * would skip that conversion. */
-  if (irop_get_btype(src) != irop_get_btype(dest) ||
-      src.is_unsigned != dest.is_unsigned)
+  /* Differing btype means the LOAD narrows/widens; forwarding src would skip
+   * that conversion.  So does differing signedness of a sub-word value; a
+   * whole register has none (each use keeps its own). */
+  int src_btype = irop_get_btype(src);
+  if (src_btype != irop_get_btype(dest) ||
+      (src.is_unsigned != dest.is_unsigned && (src_btype == IROP_BTYPE_INT8 || src_btype == IROP_BTYPE_INT16)))
     return 0;
 
   /* A sub-word PARAM/VAR LOAD is where AAPCS-promoted upper bits get masked;
    * forwarding src leaves that garbage. Only ASSIGN (pure copy) is safe. */
-  int src_btype = irop_get_btype(src);
   if (q->op == TCCIR_OP_LOAD &&
       (src_btype == IROP_BTYPE_INT8 || src_btype == IROP_BTYPE_INT16))
     return 0;
@@ -633,6 +709,11 @@ static int ssa_gen_cprop_copy_var_stackoff(IRSSAOptCtx *ctx, int idx)
     if (sb != db && !both_word)
       return 0;
     if (src.is_unsigned != dest.is_unsigned)
+      return 0;
+    /* A sub-word slot read is an extending load of the slot; forwarding V
+     * would make uses read V's home as a whole word, losing the extension
+     * when a narrower store through &V has rewritten only the low bytes. */
+    if (sb == IROP_BTYPE_INT8 || sb == IROP_BTYPE_INT16)
       return 0;
   }
 
@@ -719,7 +800,7 @@ static int ssa_gen_cprop_copy_var_stackoff(IRSSAOptCtx *ctx, int idx)
 
 /* Chain dispatcher: ssa_opt_run_gens breaks after the first table entry per op,
  * so one wrapper per op picks the right leaf by src tag. */
-static int ssa_gen_cprop_assign_any(IRSSAOptCtx *ctx, int idx)
+static OPT_WALK_NOINLINE int ssa_gen_cprop_assign_any(IRSSAOptCtx *ctx, int idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[idx];
@@ -741,7 +822,7 @@ static int ssa_gen_cprop_assign_any(IRSSAOptCtx *ctx, int idx)
 }
 
 /* LOAD dispatcher: param-copy forwarding first, then BB-local redundant-load. */
-static int ssa_gen_cprop_load_any(IRSSAOptCtx *ctx, int idx)
+static OPT_WALK_NOINLINE int ssa_gen_cprop_load_any(IRSSAOptCtx *ctx, int idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[idx];
@@ -766,7 +847,7 @@ static int ssa_gen_cprop_load_any(IRSSAOptCtx *ctx, int idx)
  * is how an inlined helper's result reaches its caller.  With one def of dest
  * it is a copy like the ASSIGN above; forward src into dest's uses, else the
  * copy reaches the allocator and becomes a register move. */
-static int ssa_gen_cprop_store_copy(IRSSAOptCtx *ctx, int idx)
+static OPT_WALK_NOINLINE int ssa_gen_cprop_store_copy(IRSSAOptCtx *ctx, int idx)
 {
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[idx];
@@ -791,11 +872,14 @@ static int ssa_gen_cprop_store_copy(IRSSAOptCtx *ctx, int idx)
   return ssa_opt_replace_all_uses(ctx, dest_vr, src_vr) > 0 ? 1 : 0;
 }
 
-static const IRSSAOptGen cprop_gens[] = {
-  { TCCIR_OP_ASSIGN, ssa_gen_cprop_assign_any, "cprop_assign_any" },
-  { TCCIR_OP_STORE,  ssa_gen_cprop_store_copy, "cprop_store_copy" },
-  { TCCIR_OP_LOAD,   ssa_gen_cprop_load_any,   "cprop_load_any"   },
-};
+static int ssa_cprop_walk(IRSSAOptCtx *ctx)
+{
+  OPT_IR_SWITCH_WALK(ctx->ir, i, op,
+    case TCCIR_OP_ASSIGN: _comb_changes += ssa_gen_cprop_assign_any(ctx, i); break;
+    case TCCIR_OP_STORE:  _comb_changes += ssa_gen_cprop_store_copy(ctx, i); break;
+    case TCCIR_OP_LOAD:   _comb_changes += ssa_gen_cprop_load_any(ctx, i); break;
+  );
+}
 
 /* Symref deref-operand CSE: rewrite `*&sym` to `*Tn` when a prior same-block
  * ASSIGN `Tn = &sym` (no intervening write to Tn) already holds the address,
@@ -836,12 +920,15 @@ static int ssa_opt_symref_operand_cse_rewrite_one(TCCIRState *ir, IRSSAOptCtx *c
       continue;
 
     /* Rewrite the operand: change tag to VREG, point at pd_vr, keep
-     * is_lval=1 (so codegen still emits the deref). Other flags clear. */
-    uint8_t saved_btype = opnd_io->btype;
+     * is_lval=1 (so codegen still emits the deref) and preserve access flags. */
+    IROperand orig = *opnd_io;
     *opnd_io = (IROperand){0};
     opnd_io->tag = IROP_TAG_VREG;
     opnd_io->is_lval = 1;
-    opnd_io->btype = saved_btype;
+    opnd_io->btype = orig.btype;
+    opnd_io->is_unsigned = orig.is_unsigned;
+    opnd_io->is_complex = orig.is_complex;
+    irop_carry_access_marks(opnd_io, orig);
     irop_set_vreg(opnd_io, pd_vr);
 
     /* Record the new use of pd_vr by this instruction. */
@@ -893,8 +980,7 @@ int ssa_opt_symref_operand_cse(IRSSAOptCtx *ctx)
 int ssa_opt_cprop(IRSSAOptCtx *ctx)
 {
   cprop_params_scan(ctx->ir);
-  int changes = ssa_opt_run_gens(ctx, cprop_gens,
-                                  sizeof(cprop_gens) / sizeof(cprop_gens[0]));
+  int changes = ssa_cprop_walk(ctx);
   tcc_free(cprop_param_written);
   cprop_param_written = NULL;
   changes += ssa_opt_symref_operand_cse(ctx);
@@ -990,6 +1076,13 @@ static void var_collect_facts(TCCIRState *ir, VarFacts *f)
       /* &V (address-of): is_local && !is_lval. */
       if (irop_is_local(s) && !s.is_lval)
         VARF_SET(f->addrtaken, pos);
+      /* A use that IS a volatile access -- an inline asm "m" marker reads its
+       * operand's object (tccasm.c marks it volatile_access) -- must not be
+       * answered from a tracked store: forwarding the stored value would
+       * replace the object with an immediate and leave the asm reading a slot
+       * nobody wrote. */
+      else if (tcc_ir_access_is_volatile(ir, s))
+        VARF_SET(f->bad_use, pos);
       /* Only a VREG/is_lval/!is_local deref use is unsafe to forward (would
        * duplicate the deref); slot-reads and value reads are fine. */
       else if (s.is_lval && s.tag == IROP_TAG_VREG && !irop_is_local(s))
@@ -1039,6 +1132,10 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
   /* A VAR-typed value would create cross-VAR dependence chains. */
   if (stored_vr >= 0 && TCCIR_DECODE_VREG_TYPE(stored_vr) == TCCIR_VREG_TYPE_VAR)
     return 0;
+  /* An address-taken PARAM may be overwritten through its address. */
+  if (stored_vr >= 0 && TCCIR_DECODE_VREG_TYPE(stored_vr) == TCCIR_VREG_TYPE_PARAM &&
+      tcc_ir_vreg_flag_addrtaken_get(ir, stored_vr))
+    return 0;
   /* A TEMP holding a stack address fanned out lets SCCP fold a stale
    * stack-init value through the new chain (test 20000605-2). */
   if (stored_vr >= 0 &&
@@ -1051,17 +1148,23 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
 
   /* Collect use sites; each must be dominated by the def and free of a
    * barrel-shift fusion (an immediate can't carry the pinned shift, seed 16558). */
-  int max_use_idx = def_idx;
+  /* Everywhere, not only behind the def: a block may stand ahead of the one
+   * that dominates it, and a loop may carry V up to a read in front of the def. */
+  int min_use_idx = def_idx, max_use_idx = def_idx;
   int found_any = 0;
-  for (int j = def_idx + 1; j < n; j++) {
+  for (int j = 0; j < n; j++) {
     IRQuadCompact *uq = &ir->compact_instructions[j];
-    if (uq->op == TCCIR_OP_NOP || !ssa_op_reads_vreg(ir, uq, target_vr))
+    if (j == def_idx || uq->op == TCCIR_OP_NOP || !ssa_op_reads_vreg(ir, uq, target_vr))
       continue;
-    if (tcc_ir_barrel_shift_at(ir, uq) ||
-        !v2v_dominates(cfg, def_blk, cfg->instr_to_block[j]))
+    const int use_blk = cfg->instr_to_block[j];
+    if (tcc_ir_barrel_shift_at(ir, uq) || (use_blk == def_blk && j < def_idx) ||
+        !v2v_dominates(cfg, def_blk, use_blk))
       return 0;
     found_any = 1;
-    max_use_idx = j;
+    if (j < min_use_idx)
+      min_use_idx = j;
+    if (j > max_use_idx)
+      max_use_idx = j;
   }
   if (!found_any)
     return 0;
@@ -1069,7 +1172,7 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
   /* A barrier between def and last use invalidates a TEMP stored_val
    * (symref/immediate values rematerialize and stay call-safe). */
   if (stored_val.tag == IROP_TAG_VREG) {
-    for (int k = def_idx + 1; k <= max_use_idx; k++) {
+    for (int k = min_use_idx; k <= max_use_idx; k++) {
       int op = ir->compact_instructions[k].op;
       if (ssa_op_is_call_barrier(op) || ssa_op_is_asm_operand(op))
         return 0;
@@ -1079,9 +1182,9 @@ static int v2pf_forward_one(IRSSAOptCtx *ctx, int pos, int def_idx, int n)
   /* Forward V into all uses; a LOAD use must become ASSIGN so the non-slot
    * operand isn't reinterpreted as a deref. */
   int local_changes = 0;
-  for (int j = def_idx + 1; j <= max_use_idx; j++) {
+  for (int j = min_use_idx; j <= max_use_idx; j++) {
     IRQuadCompact *uq = &ir->compact_instructions[j];
-    if (uq->op == TCCIR_OP_NOP)
+    if (j == def_idx || uq->op == TCCIR_OP_NOP)
       continue;
 
     int touched = 0;
@@ -1271,6 +1374,14 @@ int ssa_opt_var_forward(IRSSAOptCtx *ctx)
     IRQuadCompact *def_q = &ir->compact_instructions[def_idx];
     if (def_q->op != TCCIR_OP_STORE && def_q->op != TCCIR_OP_ASSIGN)
       continue;
+    /* Do not forward a PARAM whose address is taken (or written by a store). */
+    {
+      IROperand sv = tcc_ir_op_get_src1(ir, def_q);
+      int32_t svr = irop_get_vreg(sv);
+      if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_PARAM &&
+          tcc_ir_vreg_flag_addrtaken_get(ir, svr))
+        continue;
+    }
 
     IROperand stored_val = tcc_ir_op_get_src1(ir, def_q);
     if (stored_val.is_lval)

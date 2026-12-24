@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* A memset(stack, 0, N) followed by a run of constant stores into the same
@@ -159,13 +169,13 @@ int tcc_ir_opt_block_copy_init(TCCIRState *ir)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op != TCCIR_OP_FUNCCALLVOID)
+    if (q->op != TCCIR_OP_FUNCCALLVOID || q->is_jump_target)
       continue;
 
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int size_idx, fill_idx;
@@ -213,6 +223,9 @@ int tcc_ir_opt_block_copy_init(TCCIRState *ir)
     for (int j = i + 1; j < n; j++)
     {
       IRQuadCompact *sq = &ir->compact_instructions[j];
+      /* A jump target may enter without running the memset/earlier stores. */
+      if (sq->is_jump_target)
+        break;
       if (sq->op == TCCIR_OP_NOP)
         continue;
       if (sq->op != TCCIR_OP_STORE)

@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -109,28 +110,31 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
     }
     else
     {
-      /* Direct register-to-register (treat as MOV — should be ASSIGN, not LOAD) */
-      if (dest_reg != src.u.reg.r0)
-        ot_check_mov_reg((uint32_t)dest_reg, (uint32_t)src.u.reg.r0, flags_safe(), THUMB_SHIFT_DEFAULT,
-                         ENFORCE_ENCODING_NONE, false);
       /* Narrow sub-word parameter values: when a parameter is declared as
        * char/short but arrives in a full 32-bit register (AAPCS default
        * argument promotion), the upper bits may contain garbage.  Emit
-       * UXTB/SXTB/UXTH/SXTH to truncate to the declared type width.  */
+       * UXTB/SXTB/UXTH/SXTH to truncate to the declared type width -- from
+       * the source register straight into the destination, which needs no
+       * `mov` first.  Otherwise a plain register copy (treat as MOV -- should
+       * be ASSIGN, not LOAD). */
+      const uint32_t xs = (uint32_t)src.u.reg.r0;
       if (btype == IROP_BTYPE_INT8)
       {
         if (is_unsigned)
-          ot_check(th_uxtb((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_uxtb((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
         else
-          ot_check(th_sxtb((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_sxtb((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
       }
       else if (btype == IROP_BTYPE_INT16)
       {
         if (is_unsigned)
-          ot_check(th_uxth((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_uxth((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
         else
-          ot_check(th_sxth((uint32_t)dest_reg, (uint32_t)dest_reg, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+          ot_check(th_sxth((uint32_t)dest_reg, xs, THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
       }
+      else if (dest_reg != src.u.reg.r0)
+        ot_check_mov_reg((uint32_t)dest_reg, (uint32_t)src.u.reg.r0, flags_safe(), THUMB_SHIFT_DEFAULT,
+                         ENFORCE_ENCODING_NONE, false);
       /* 64-bit pair: also copy the hi-half register */
       if (dest_r1 != PREG_REG_NONE && src.u.reg.r1 >= 0 && dest_r1 != src.u.reg.r1)
         ot_check_mov_reg((uint32_t)dest_r1, (uint32_t)src.u.reg.r1, flags_safe(), THUMB_SHIFT_DEFAULT,
@@ -169,6 +173,11 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
 
   case MACH_OP_PARAM_STACK:
   {
+    if (src.is_addr)
+    {
+      tcc_machine_addr_of_stack_slot(dest_reg, src.u.param.offset, 1);
+      break;
+    }
     const int adj = param_frame_offset(src.u.param.offset);
     const int sign = (adj < 0), abs_off = sign ? -adj : adj;
     const uint32_t base = (uint32_t)(tcc_state->need_frame_pointer ? R_FP : R_SP);
@@ -194,8 +203,8 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
      * at `addend` is 4-byte aligned.  Otherwise fall back to the pair of
      * 32-bit loads via load_from_base. */
     const int sym_sign = (addend < 0), sym_abs = sym_sign ? (int)(-addend) : (int)addend;
-    if (dest.is_64bit && dest_r1 != PREG_REG_NONE && sym_is_4_byte_aligned_for_64bit(sym, addend) &&
-        try_ldrd_pair(dest_reg, dest_r1, addr_r, sym_abs, sym_sign))
+    if (dest.is_64bit && dest_r1 != PREG_REG_NONE && src.align4 && !src.underalign_hint &&
+        sym_is_4_byte_aligned_for_64bit(sym, addend) && try_ldrd_pair(dest_reg, dest_r1, addr_r, sym_abs, sym_sign))
     {
       break;
     }
@@ -239,6 +248,11 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
 
   case MACH_OP_CHAIN_REL:
   {
+    if (src.is_addr)
+    {
+      mach_chain_addr(dest_reg, &src);
+      break;
+    }
     /* Captured variable: load from parent frame via static chain. */
     ScratchRegAlloc chain_scratch = {0};
     int chain_used = 0;
@@ -351,6 +365,31 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
       th_store32_imm_or_reg_ex(r2, base, a2 < 0 ? -a2 : a2, a2 < 0 ? 1 : 0, excl | (1u << base));
       int a3 = adj + 12;
       th_store32_imm_or_reg_ex(r3, base, a3 < 0 ? -a3 : a3, a3 < 0 ? 1 : 0, excl | (1u << base));
+    }
+    else if (dest.kind == MACH_OP_SYMBOL || dest.kind == MACH_OP_FRAME_ADDR)
+    {
+      /* a global, or the address of a frame object: its address in a scratch,
+       * then the four words at the offsets from it */
+      int32_t off = 0;
+      int addr_r;
+      if (dest.kind == MACH_OP_SYMBOL)
+      {
+        Sym *sym = dest.u.sym.sym ? validate_sym_for_reloc(dest.u.sym.sym) : NULL;
+        addr_r = mach_alloc_scratch_for_sym(&ctx, excl, sym, 0);
+        tcc_machine_load_constant(addr_r, PREG_REG_NONE, 0, 0, sym);
+        off = dest.u.sym.addend;
+      }
+      else
+      {
+        addr_r = mach_alloc_scratch(&ctx, excl);
+        tcc_machine_addr_of_stack_slot(addr_r, dest.u.frame.offset, 0 /* not param */);
+      }
+      const int regs[4] = {r0, r1, r2, r3};
+      for (int w = 0; w < 4; w++)
+      {
+        const int32_t o = off + 4 * w;
+        th_store32_imm_or_reg_ex(regs[w], (uint32_t)addr_r, o < 0 ? -o : o, o < 0 ? 1 : 0, excl | (1u << addr_r));
+      }
     }
     else
     {
@@ -497,7 +536,8 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
       const int32_t addend = dest.u.sym.addend;
       const int32_t addend_hi = addend + 4;
       const int sign = (addend < 0), abs_off = sign ? (int)(-addend) : (int)addend;
-      if (sym_is_4_byte_aligned_for_64bit(sym, addend) && try_strd_pair(lo_reg, hi_reg, addr_r, abs_off, sign))
+      if (dest.align4 && !dest.underalign_hint && sym_is_4_byte_aligned_for_64bit(sym, addend) &&
+          try_strd_pair(lo_reg, hi_reg, addr_r, abs_off, sign))
       {
         break;
       }
@@ -565,6 +605,13 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
   if (dest.kind == MACH_OP_REG && !dest.needs_deref && dest.u.reg.r0 != (int)PREG_REG_NONE)
   {
     tcc_gen_mach_load_to_reg(dest.u.reg.r0, &src);
+    mach_release_all(&ctx);
+    return;
+  }
+  if (dest.kind == MACH_OP_VFP_REG && !dest.needs_deref)
+  {
+    const int src_reg = mach_ensure_in_reg(&ctx, &src, 0);
+    ot_check(th_vmov_gp_sp((uint16_t)src_reg, (uint16_t)dest.u.reg.r0, 0));
     mach_release_all(&ctx);
     return;
   }
@@ -739,6 +786,21 @@ ST_FUNC void tcc_gen_machine_store_mop(MachineOperand dest, MachineOperand src, 
                                (1u << (uint32_t)src_reg) | (1u << (uint32_t)base));
     if (chain_used)
       restore_scratch_reg(&chain_scratch);
+    break;
+  }
+
+  case MACH_OP_VFP_REG:
+  {
+    /* needs_deref: pointer is held in VFP register dest.u.reg.r0 */
+    int addr_r = mach_alloc_scratch(&ctx, (uint32_t)1u << (uint32_t)src_reg);
+    ot_check(th_vmov_gp_sp((uint16_t)addr_r, (uint16_t)dest.u.reg.r0, 1));
+    if (btype == IROP_BTYPE_INT8)
+      th_store8_imm_or_reg(src_reg, (uint32_t)addr_r, 0, 0);
+    else if (btype == IROP_BTYPE_INT16)
+      th_store16_imm_or_reg(src_reg, (uint32_t)addr_r, 0, 0);
+    else
+      th_store32_imm_or_reg_ex(src_reg, (uint32_t)addr_r, 0, 0,
+                               (uint32_t)1u << (uint32_t)src_reg | (1u << (uint32_t)addr_r));
     break;
   }
 

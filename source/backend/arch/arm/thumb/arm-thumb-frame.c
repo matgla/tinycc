@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -317,6 +318,9 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
   /* MOV-coalescing cache is per-function: register live ranges don't
    * cross function boundaries. */
   mov_equiv_reset_all();
+  /* a function that ends in a tail call leaves these filled */
+  imm_cache_reset_all();
+  tcc_gen_machine_strldr_cache_reset();
   pool_flush_it_pending = 0;
   TCCIRState *ir = tcc_state->ir;
 
@@ -431,6 +435,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
   }
 
   pushed_registers = registers_to_push;
+
+  /* The incoming static chain, IP -> R10: the push above holds the caller's
+   * R10, and nothing before this point uses IP. */
+  if (ir && ir->has_static_chain)
+    ot_check(th_mov_reg(architecture_config.static_chain_reg, R_IP, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                        THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false));
 
   // allocate stack space for local variables
   /* Variadic save area is reserved in the IR stack layout (loc bias). */
@@ -575,10 +585,18 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
   {
     int adj = fp_adjust_local_offset(tcc_state->apply_args_offset, 0);
 
-    /* Store stack args pointer (FP + offset_to_args = start of stack args area) */
+    /* Store stack args pointer (FP + offset_to_args = start of stack args area).
+     * A frame deeper than the 4095 add-immediate limit builds the offset in IP
+     * first (movw/movt or literal), like prologue_load_stack_param does. */
     {
       const int fp_or_sp = tcc_state->need_frame_pointer ? R_FP : R_SP;
-      ot_check(th_add_imm(R_IP, fp_or_sp, offset_to_args, flags_safe(), ENFORCE_ENCODING_NONE));
+      if (offset_to_args <= 4095) {
+        ot_check(th_add_imm(R_IP, fp_or_sp, offset_to_args, flags_safe(), ENFORCE_ENCODING_NONE));
+      } else {
+        if (!ot(th_generic_mov_imm(R_IP, offset_to_args)))
+          load_full_const(R_IP, PREG_NONE, LFC_SPLIT(offset_to_args));
+        ot_check(th_add_reg(R_IP, fp_or_sp, R_IP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+      }
     }
     tcc_gen_machine_store_to_stack_ex(R_IP, adj, prologue_incoming_mask);
 
@@ -587,6 +605,27 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
     tcc_gen_machine_store_to_stack_ex(R1, adj + 8, prologue_incoming_mask);
     tcc_gen_machine_store_to_stack_ex(R2, adj + 12, prologue_incoming_mask);
     tcc_gen_machine_store_to_stack_ex(R3, adj + 16, prologue_incoming_mask);
+
+    if (tcc_state->float_abi == ARM_HARD_FLOAT)
+    {
+      const int fp_or_sp = tcc_state->need_frame_pointer ? R_FP : R_SP;
+      const int vfp_off = adj + 20;
+      const int sign = vfp_off < 0;
+      const int mag = sign ? -vfp_off : vfp_off;
+      if (mag <= 4095)
+      {
+        ot_check(sign ? th_sub_imm(R_IP, fp_or_sp, mag, flags_safe(), ENFORCE_ENCODING_NONE)
+                      : th_add_imm(R_IP, fp_or_sp, mag, flags_safe(), ENFORCE_ENCODING_NONE));
+      }
+      else
+      {
+        if (!ot(th_generic_mov_imm(R_IP, mag)))
+          load_full_const(R_IP, PREG_NONE, LFC_SPLIT(mag));
+        ot_check(sign ? th_sub_reg(R_IP, fp_or_sp, R_IP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE)
+                      : th_add_reg(R_IP, fp_or_sp, R_IP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+      }
+      ot_check(th_vldmstm(0 /* store */, 0 /* IA */, R_IP, 0, 0xFFFFu, 0));
+    }
   }
 
   /* Move parameters from incoming registers to their allocated locations.
@@ -641,6 +680,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
     } DoubleUnpack;
     DoubleUnpack dbl_unpack[8];
     int dbl_unpack_count = 0;
+    /* float parameters moving to another S register: after every d<n> is read */
+    struct
+    {
+      int dst, src;
+    } vfp_moves[16];
+    int vfp_move_count = 0;
 
     /* Build a bitmask of ALL incoming argument registers (R0-R3) that need
      * to be saved.  When storing a spilled parameter to the stack at a large
@@ -693,13 +738,14 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
         if (interval->nested_home && interval->allocation.offset != 0)
         {
           const int dst = fp_adjust_local_offset(interval->allocation.offset, 0);
+          int copy_size = tcc_ir_nested_home_size(ir, encoded_vreg);
+          if (copy_size <= 0)
+            copy_size = is_64bit ? 8 : 4;
           ScratchRegAlloc sc = get_scratch_reg_with_save(incoming_arg_regs_mask);
-          prologue_load_stack_param(sc.reg, -1, interval->original_offset);
-          tcc_gen_machine_store_to_stack_ex(sc.reg, dst, incoming_arg_regs_mask);
-          if (is_64bit)
+          for (int off = 0; off < copy_size; off += 4)
           {
-            prologue_load_stack_param(sc.reg, -1, interval->original_offset + 4);
-            tcc_gen_machine_store_to_stack_ex(sc.reg, dst + 4, incoming_arg_regs_mask);
+            prologue_load_stack_param(sc.reg, -1, interval->original_offset + off);
+            tcc_gen_machine_store_to_stack_ex(sc.reg, dst + off, incoming_arg_regs_mask);
           }
           restore_scratch_reg(&sc);
           continue;
@@ -800,7 +846,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
         if (is_vfp_reg(incoming_r0))
         {
           if (incoming_r0 != alloc_r0)
-            ot_check(th_vmov_register((uint16_t)vfp_num(alloc_r0), (uint16_t)vfp_num(incoming_r0), 0));
+          {
+            if (vfp_move_count >= (int)(sizeof(vfp_moves) / sizeof(vfp_moves[0])))
+              tcc_ice("too many prolog VFP parameter moves");
+            vfp_moves[vfp_move_count].dst = vfp_num(alloc_r0);
+            vfp_moves[vfp_move_count++].src = vfp_num(incoming_r0);
+          }
         }
         else
         {
@@ -935,6 +986,48 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
     for (int i = 0; i < dbl_unpack_count; ++i)
       ot_check(th_vmov_2gp_dp((uint16_t)dbl_unpack[i].lo, (uint16_t)dbl_unpack[i].hi,
                               (uint16_t)dbl_unpack[i].dreg, 1));
+
+    /* A parallel move: first the ones whose destination no other move reads.
+     * A cycle is broken through r0, saved around it (source -1). */
+    int r0_saved = 0;
+    while (vfp_move_count)
+    {
+      int pick = -1;
+      for (int i = 0; i < vfp_move_count && pick < 0; ++i)
+      {
+        int read = 0;
+        for (int k = 0; k < vfp_move_count; ++k)
+          read |= k != i && vfp_moves[k].src == vfp_moves[i].dst;
+        if (!read)
+          pick = i;
+      }
+      if (pick < 0)
+      {
+        const int blocked = vfp_moves[0].dst;
+        if (r0_saved)
+          tcc_ice("prolog VFP parameter moves: two cycles at once");
+        ot_check(th_push(1 << R0));
+        ot_check(th_vmov_gp_sp(R0, (uint16_t)blocked, 1));
+        r0_saved = 1;
+        for (int k = 0; k < vfp_move_count; ++k)
+          if (vfp_moves[k].src == blocked)
+            vfp_moves[k].src = -1;
+        continue;
+      }
+      if (vfp_moves[pick].src < 0)
+        ot_check(th_vmov_gp_sp(R0, (uint16_t)vfp_moves[pick].dst, 0));
+      else
+        ot_check(th_vmov_register((uint16_t)vfp_moves[pick].dst, (uint16_t)vfp_moves[pick].src, 0));
+      vfp_moves[pick] = vfp_moves[--vfp_move_count];
+      int uses_r0 = 0;
+      for (int k = 0; k < vfp_move_count; ++k)
+        uses_r0 |= vfp_moves[k].src < 0;
+      if (r0_saved && !uses_r0)
+      {
+        ot_check(th_pop(1 << R0));
+        r0_saved = 0;
+      }
+    }
 
     for (int i = 0; i < stack_load_count; ++i)
       prologue_load_stack_param(stack_loads[i].lo, stack_loads[i].hi, stack_loads[i].off);
@@ -1079,50 +1172,9 @@ ST_FUNC void tcc_gen_machine_lea_mop(MachineOperand dest, MachineOperand src)
     break;
   }
   case MACH_OP_CHAIN_REL:
-  {
-    /* Compute address in parent frame via static chain. */
-    ScratchRegAlloc chain_scratch = {0};
-    int chain_used = 0;
-    uint32_t excl = 0;
-    int base = resolve_chain_base(tcc_state->ir, src.u.chain.chain_index, excl, &chain_scratch, &chain_used);
-    /* dest_reg only usable if it doesn't collide with the chain base */
-    if (dest_reg >= 0 && dest_reg != base && !(excl & (1u << (uint32_t)dest_reg)))
-      r = dest_reg;
-    else
-      r = mach_alloc_scratch(&ctx, excl | (1u << (uint32_t)base));
-    int32_t off = src.u.chain.offset;
-    int sign = (off < 0);
-    int abs_off = sign ? (int)(-off) : (int)off;
-    if (abs_off == 0)
-    {
-      if (r != base)
-        ot_check_mov_reg((uint32_t)r, (uint32_t)base, flags_safe(), THUMB_SHIFT_DEFAULT,
-                         ENFORCE_ENCODING_NONE, false);
-    }
-    else
-    {
-      thumb_opcode ins = sign ? th_sub_imm(r, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE)
-                              : th_add_imm(r, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE);
-      if (ins.size != 0)
-      {
-        ot_check(ins);
-      }
-      else
-      {
-        /* Large offset: load into a scratch and use register ADD/SUB */
-        ScratchRegAlloc off_sc = get_scratch_reg_with_save(excl | (1u << (uint32_t)r) | (1u << (uint32_t)base));
-        load_full_const(off_sc.reg, PREG_NONE, LFC_SPLIT(abs_off));
-        ot_check(sign ? th_sub_reg(r, base, off_sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT,
-                                   ENFORCE_ENCODING_NONE)
-                      : th_add_reg(r, base, off_sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT,
-                                   ENFORCE_ENCODING_NONE));
-        restore_scratch_reg(&off_sc);
-      }
-    }
-    if (chain_used)
-      restore_scratch_reg(&chain_scratch);
+    r = (dest_reg >= 0) ? dest_reg : mach_alloc_scratch(&ctx, 0);
+    mach_chain_addr(r, &src);
     break;
-  }
   case MACH_OP_FRAME_ADDR:
     /* Address of a local stack slot: ADD dest, sp, #offset. */
     r = (dest_reg >= 0) ? dest_reg : mach_alloc_scratch(&ctx, 0);
@@ -1227,9 +1279,11 @@ ST_FUNC void tcc_gen_machine_store_to_sp_ex(int reg, int offset, uint32_t extra_
  * Called from func_call_mop after argument setup is complete.
  *
  * MACH_OP_SYMBOL  → direct call via BL + relocation
- * MACH_OP_IMM     → relative call (rare)
- * MACH_OP_REG     → indirect call: BLX through register
  * Other kinds     → load to scratch via mach_ensure_in_reg, then BLX
+ *                   (a MACH_OP_IMM target is an absolute address, not a
+ *                   displacement from the call site: materialising it
+ *                   with mach_ensure_in_reg and calling through BLX/BX
+ *                   is the only correct form)
  *
  * For btype=FUNC + needs_deref: the register already holds the function
  * pointer value (not an address to load through), so needs_deref is cleared.
@@ -1289,22 +1343,7 @@ void gcall_or_jump_mop(int is_jmp, MachineOperand target)
     return;
   }
 
-  if (target.kind == MACH_OP_IMM)
-  {
-    /* Relative call (rare). */
-    uint32_t imm = th_encbranch(ind, ind + (int32_t)target.u.imm.val);
-    TRACE("gcall_or_jmp_mop(imm): %d, ind: 0x%x, 0x%x", is_jmp, ind, imm);
-    if (imm)
-    {
-      if (is_jmp)
-        ot_check(th_b_t4((int32_t)imm));
-      else
-        ot_check(th_bl_t1(imm));
-    }
-    return;
-  }
-
-  /* Indirect call through register/spill/frame/param.
+  /* Indirect call through register/spill/frame/param/immediate.
    *
    * For btype=FUNC with needs_deref: the register already holds the function
    * pointer value, not an address to dereference.  Clear needs_deref to avoid

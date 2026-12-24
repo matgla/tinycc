@@ -1,0 +1,75 @@
+# Tests the x86_64 target skips (tests/ir_tests/tcc_target.py; plan:
+# docs/plans/x86_64_target.md, step 2).  One per line:
+#
+#     PATTERN  # REASON
+#
+# PATTERN is an fnmatch over FILE::TEST_NAME.  Only tests that cannot pass on
+# x86_64 by design belong here -- ARM instructions, ARM ABIs, ARM-only flags.
+# A test that fails because the backend is not finished is NOT excluded: the
+# gate (scripts/x86_64_gate.py) tracks it as not passing yet.  This list may
+# only shrink; the gate refuses a baseline update when it grows.
+
+# ARM toolchain / ABI / YasOS modes
+test_qemu.py::test_abi_gcc_interop[*]        # links arm-none-eabi-gcc objects (AAPCS32 interop)
+test_qemu.py::test_abi_hfa_gcc_interop[*]    # links arm-none-eabi-gcc objects (AAPCS-VFP HFAs)
+test_qemu.py::test_pic_text_data_separation[*]  # -mpic-data-is-text-relative: R9 GOT base, YAFF
+test_qemu.py::test_inline_atomics[*]         # -minline-atomics: LDREX/STREX loops
+test_qemu.py::test_fp_contract_fma[-O1_softfp]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-O1_hard]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-O2_softfp]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-O2_hard]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-Os_softfp]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-Os_hard]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-O1-ffp-contract=fast_softfp]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-O2-ffp-contract=on_softfp]  # VFMA expected (ARM float ABI)
+test_qemu.py::test_fp_contract_fma[-O2-ffp-contract=fast_hard]  # VFMA expected (ARM float ABI)
+
+# Thumb inline assembly (ARM mnemonics/registers in the asm text)
+test_qemu.py::*[bug_gnu89_inline_asm-*]      # Thumb asm
+test_qemu.py::*[481_narrow_local_arg_width-*]  # Thumb asm
+test_qemu.py::*[499_redundant_cmp_cbz_i64_flags-*]  # Thumb asm (APSR)
+test_qemu.py::*[500_asm_lr_clobber_is_a_call-*]  # Thumb asm (bl, lr)
+test_qemu.py::*[613_asm_input_const_local-*]  # Thumb asm
+test_qemu.py::*[614_frame_relayout_asm-*]    # Thumb asm
+test_qemu.py::*[621_asm_memory_operand_frame-*]  # Thumb asm
+test_qemu.py::*[623_asm_spilled_operand-*]   # Thumb asm (r4/r5)
+test_qemu.py::*[706_sl_forward_whole_object_escape-*]  # Thumb asm
+test_qemu.py::*[750_ssa_dos_keeps_store_read_by_asm-*]  # Thumb asm
+test_qemu.py::*[811_asm_input_comparison_value-*]  # Thumb asm
+test_qemu.py::*[812_fuzz_hazard_profile_seed233-*]  # Thumb asm
+test_qemu.py::*[813_asm_output_through_pointer-*]  # Thumb asm
+test_qemu.py::*[822_hazard_sandwich_asm_clob-*]  # Thumb asm
+test_qemu.py::*[823_hazard_sandwich_asm_goto-*]  # Thumb asm
+test_qemu.py::*[824_hazard_sandwich_asm_m-*]  # Thumb asm
+test_qemu.py::*[825_hazard_sandwich_asm_m_nv-*]  # Thumb asm
+test_qemu.py::*[826_hazard_sandwich_asm_pr-*]  # Thumb asm (three-operand sub)
+test_qemu.py::*[827_hazard_sandwich_asm_r-*]  # Thumb asm
+test_qemu.py::*[840_inline_const_arg_asm_param_write-*]  # Thumb asm
+test_qemu.py::*[849_tu_modref_memcpy_result_indirect_call-*]  # Thumb asm (literal load)
+test_qemu.py::*[85_asm-outside-function-*]   # Thumb asm (.thumb)
+test_qemu.py::*[862_global_sl_fwd_overlap_and_asm-*]  # Thumb asm (r3)
+test_qemu.py::*[864_asm_goto_label_only_block-*]  # Thumb asm
+test_qemu.py::*[894_asm_machine_call-*]      # Thumb asm (PRIMASK, cpsid)
+test_qemu.py::*[bug_asm_clobber_live_values-*]  # Thumb asm (r0 clobbers)
+test_qemu.py::*[bug_asm_goto_branch_thread-*]  # Thumb asm
+test_qemu.py::*[bug_asm_goto_edges-*]        # Thumb asm
+test_qemu.py::*[bug_asm_goto_label_hoisted_def-*]  # Thumb asm
+test_qemu.py::*[bug_asm_goto_postinc_fuse-*]  # Thumb asm
+test_qemu.py::*[bug_asm_goto_select_join-*]  # Thumb asm
+test_qemu.py::*[bug_asm_goto_slot_back_edge-*]  # Thumb asm
+test_qemu.py::*[bug_asm_goto_vrp_join-*]     # Thumb asm
+test_qemu.py::*[bug_asm_label_static_toplevel_asm-*]  # Thumb asm (bl)
+test_qemu.py::*[bug_asm_operand_in_clobbered_reg-*]  # Thumb asm (r4-r6)
+test_qemu.py::*[bug_asm_regvar_local-*]      # Thumb asm (register variables r0..)
+test_qemu.py::*[bug_atomic_cas_result_branch-*]  # Thumb asm (wfe)
+test_qemu.py::*[bug_atomic_cas_seqcst_orders-*]  # Thumb asm (wfe)
+test_qemu.py::*[bug_bt_asm_goto_twin_select-*]  # Thumb asm
+test_qemu.py::*[bug_entry_store_asm_mem_output-*]  # Thumb asm (r3)
+test_qemu.py::*[bug_noreturn_leaf_lr_push-*]  # Thumb asm (sp)
+test_qemu.py::*[bug_ptr_local_fwd_asm_goto-*]  # Thumb asm
+test_qemu.py::*[bug_ra_branch_thread_asm_goto_label-*]  # Thumb asm
+test_qemu.py::*[bug_ra_interval_live_in_at_asm_block_start-*]  # Thumb asm (r0-r2)
+test_qemu.py::*[bug_regpair_static_by_name-*]  # Thumb asm (.thumb)
+test_qemu.py::*[test_return_address-*]       # Thumb asm (pc)
+test_qemu.py::*[913_arm_acle_dsp-*]          # ACLE DSP intrinsics
+test_qemu.py::*[bug_sl_fwd_widened_frame_address-*]  # a frame address kept in 32 bits

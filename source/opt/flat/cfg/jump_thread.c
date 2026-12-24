@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -217,7 +227,7 @@ int tcc_ir_opt_eliminate_fallthrough(TCCIRState *ir)
           if (pq->op == TCCIR_OP_FUNCCALLVAL || pq->op == TCCIR_OP_FUNCCALLVOID)
           {
             Sym *callee = tcc_ir_op_src1_sym(ir, pq);
-            const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+            const char *name = ir_opt_helper_table_name(callee);
             if (!name || (!tcc_ir_is_pure_aeabi(name) &&
                           !ir_opt_is_pure_helper_name(name) &&
                           !ir_opt_is_flag_cmp_helper_name(name)))
@@ -288,6 +298,7 @@ static int unreach_passes_over(TCCIRState *ir, IRQuadCompact *q)
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
     break;
   case TCCIR_OP_LOAD:
     if (tcc_ir_access_is_volatile(ir, tcc_ir_op_get_src1(ir, q)))

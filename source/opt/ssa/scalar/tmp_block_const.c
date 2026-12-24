@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* Every SSA propagation path (sccp Phase 1, cprop, branch's CMP resolution) is
@@ -208,6 +218,8 @@ int ssa_opt_tmp_block_const(IRSSAOptCtx *ctx)
               if (vi2)
                 ssa_opt_remove_use_instr(vi2, i);
             }
+            if (ir->barrel_shifts && q->orig_index >= 0 && q->orig_index < ir->barrel_shifts_len)
+              ir->barrel_shifts[q->orig_index] = 0;
             q->op = TCCIR_OP_ASSIGN;
             tcc_ir_set_src1(ir, i, irop_make_imm32(0, (int32_t)res, IROP_BTYPE_INT32));
             tcc_ir_set_src2_none(ir, i);

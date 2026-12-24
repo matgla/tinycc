@@ -1,0 +1,5 @@
+[ADD_LSL32]
+bug_asm_shift_out_of_range_errors.c:11: error: instruction cannot be encoded: immediate out of range or invalid operand combination
+
+[LDR_LSL4]
+bug_asm_shift_out_of_range_errors.c:14: error: instruction cannot be encoded: immediate out of range or invalid operand combination

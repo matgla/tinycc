@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 /* Relocated flat pass, Branch A [A*]; see docs/plan_legacy_flat_ir_ssa_retire.md */
 
@@ -29,6 +39,7 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
   int changes = 0;
 
   int max_tmp_pos = 0;
+  int has_assign_symref = 0;
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -42,8 +53,14 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
     const int pos = TCCIR_DECODE_VREG_POSITION(dvr);
     if (pos > max_tmp_pos)
       max_tmp_pos = pos;
+    if (q->op == TCCIR_OP_ASSIGN && !has_assign_symref)
+    {
+      IROperand src1 = tcc_ir_op_get_src1(ir, q);
+      if (irop_is_sym(src1) && !src1.is_lval)
+        has_assign_symref = 1;
+    }
   }
-  if (max_tmp_pos == 0)
+  if (max_tmp_pos == 0 || !has_assign_symref)
     return 0;
 
   /* Per-tmp tracked symref. gen 0 means invalid; bumps on block boundaries. */
@@ -84,8 +101,19 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
       /* fall through to substitute call argument operands */
     }
 
+    /* An inline asm memory marker ("m") needs the object's ADDRESS as a value:
+     * folded to a symbol reference, the backend prints the marker as the symbol
+     * text and encodes a pc-relative literal load, which does not reach an
+     * object past +/-4 KB (docs/bugs/asm-memory-operand-global-symbol-out-of-
+     * pc12-range.md).  Kept as a vreg deref, the address is materialised in a
+     * register through the literal pool instead, at any distance -- so the
+     * marker is never rewritten, and its temp's definition stays live for DCE
+     * (docs/bugs/asm-input-memory-source-drops-symref.md).  The dest record
+     * below still runs: an asm write kills a tracked tmp like any other write. */
+    const int is_asm_marker = (q->op == TCCIR_OP_ASM_INPUT || q->op == TCCIR_OP_ASM_OUTPUT);
+
     /* Substitute symref into operand uses (src1, src2).  Skip the dest. */
-    for (int slot = 0; slot < 2; slot++)
+    for (int slot = 0; slot < 2 && !is_asm_marker; slot++)
     {
       int has = (slot == 0) ? irop_config[q->op].has_src1 : irop_config[q->op].has_src2;
       if (!has)
@@ -116,6 +144,8 @@ int tcc_ir_opt_symref_const_prop(TCCIRState *ir)
         new_opnd.u.s.aux_data = (int16_t)map[pos].pool_idx;
       }
       new_opnd.is_unsigned = opnd.is_unsigned;
+      /* A _Complex argument read through the pointer stays a pair. */
+      new_opnd.is_complex = opnd.is_complex;
       /* Same access, its address spelled as the symbol: keep what is proven
        * about it (not volatile, alignment).  Without NONVOLATILE the load
        * counts as possibly volatile in any function with a volatile or atomic

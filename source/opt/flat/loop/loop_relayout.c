@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* The frontend lays a `for` loop out with the increment ("latch") physically
@@ -142,6 +152,7 @@ static void relayout_retarget(TCCIRState *ir, const RelayoutMap *m)
       if (table->targets[j] >= m->region_start && table->targets[j] <= m->region_end)
         ir->compact_instructions[table->targets[j]].is_jump_target = 1;
   }
+  tcc_ir_mark_hidden_targets(ir);
 }
 
 #define RJ(why)                                                                                                       \
@@ -276,8 +287,10 @@ int try_relayout_loop(TCCIRState *ir, IRLoop *loop)
       RJ("exit-inside-region");
   }
 
-  /* an IJUMP anywhere in the region has un-enumerable targets that cannot be
-   * remapped */
+  /* an IJUMP or asm goto label anywhere in the region has targets that
+   * relayout does not remap */
+  if (ir->func_has_asm_goto)
+    RJ("asm-goto");
   for (int i = region_start; i <= region_end; i++)
     if (ir->compact_instructions[i].op == TCCIR_OP_IJUMP)
       RJ("ijump");

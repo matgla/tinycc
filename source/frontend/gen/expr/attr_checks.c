@@ -86,6 +86,8 @@ static const struct
     {"vsprintf", "vsnprintf(buf, size, fmt, ap), which bounds the output", NULL},
     {"strcpy", "strlcpy(dst, src, size), which bounds the copy", NULL},
     {"strcat", "strlcat(dst, src, size), which bounds the copy", NULL},
+    {"stpcpy", "strlcpy(dst, src, size), which bounds the copy (it returns the length it tried to make)", NULL},
+    {"strncat", "strlcat(dst, src, size): its size is the whole destination's", NULL},
     {"gets", "fgets(buf, size, stdin), which bounds the line", NULL},
     {"tmpnam", "mkstemp(template), which creates the file safely", NULL},
     {"tempnam", "mkstemp(template), which creates the file safely", NULL},
@@ -132,6 +134,9 @@ static void dep_fixit(Sym *s, const char *name, int line, ObjCall *oc)
 #define FMT_CALL_DEPTH 32
 static FmtCheck fmt_calls[FMT_CALL_DEPTH], fmt_off;
 static int fmt_ncalls;
+/* Owned across fmt_run so a fatal diagnostic unwinding to attr_checks_reset
+ * does not leak the '$'-operand table. */
+static unsigned char *fmt_active_used;
 
 static void fmt_call_free(FmtCheck *fc)
 {
@@ -140,6 +145,9 @@ static void fmt_call_free(FmtCheck *fc)
   tcc_free(fc->fmts);
   tcc_free(fc->args);
   tcc_free(fc->fa_str);
+  for (int i = 0; i < fc->fa_narms; i++)
+    tcc_free(fc->fa_arms[i]);
+  tcc_free(fc->fa_arms);
   memset(fc, 0, sizeof *fc);
 }
 
@@ -152,6 +160,8 @@ void attr_checks_recover(void)
   attr_deprecated_suppress = 0;
   dep_call.s = NULL;
   fmt_cond_reset();
+  tcc_free(fmt_active_used);
+  fmt_active_used = NULL;
   while (fmt_ncalls)
     fmt_call_free(&fmt_calls[--fmt_ncalls]);
 }
@@ -179,11 +189,54 @@ static void attr_note_at(const char *name, int line, const char *msg)
   s1->diag_replay_file = saved;
 }
 
+/* -Wdeprecated-declarations for F here */
+static int dep_wanted(const SymLocalFacts *f)
+{
+  return f->deprecated && !attr_deprecated_suppress && (tcc_state->warn_deprecated_declarations & WARN_ON);
+}
+
+/* -Wyasc-unsafe-call for F here: yasc code, outside unsafe { } / unsafe(...)
+   and a C section */
+static int unsafe_wanted(const SymLocalFacts *f)
+{
+  return f->yasc_unsafe && tcc_state->yasc && !tcc_state->unsafe_depth && !pp_in_c() &&
+         (tcc_state->warn_yasc_unsafe_call & WARN_ON);
+}
+
+/* -Wunimplemented-call for F here: a stub that always fails, in any code */
+static int unimpl_wanted(const SymLocalFacts *f)
+{
+  return f->unimplemented && (tcc_state->warn_unimplemented_call & WARN_ON);
+}
+
 static void dep_report(Sym *s, int line, ObjCall *oc)
 {
   const SymLocalFacts *f = sym_facts_peek(s);
   const char *name = get_tok_str(s->v & ~(SYM_STRUCT | SYM_FIELD), NULL);
   int shown;
+  if (unimpl_wanted(f))
+  {
+    /* the stub itself: what it answers instead of doing the work */
+    if (f->unimplemented_msg)
+      attr_warn(ATTR_OPT(warn_unimplemented_call), line, "'%s' is not implemented: %s", name,
+                get_tok_str(f->unimplemented_msg, NULL));
+    else
+      attr_warn(ATTR_OPT(warn_unimplemented_call), line, "'%s' is not implemented", name);
+    attr_note_at(f->deprecated_file, f->deprecated_line, "declared here");
+    return;
+  }
+  if (!dep_wanted(f))
+  {
+    /* yasc_unsafe: what it is, the bounded call it should be (dep_fixit) */
+    if (!unsafe_wanted(f))
+      return;
+    shown = attr_warn(ATTR_OPT(warn_yasc_unsafe_call), line, "'%s' is unsafe: %s (inside unsafe { } it is allowed)",
+                      name, f->yasc_unsafe_msg ? get_tok_str(f->yasc_unsafe_msg, NULL) : "nothing bounds what it writes");
+    if (shown)
+      dep_fixit(s, name, line, oc);
+    attr_note_at(f->deprecated_file, f->deprecated_line, "declared here");
+    return;
+  }
   if (f->deprecated_msg)
     shown = attr_warn(ATTR_OPT(warn_deprecated_declarations), line, "'%s' is deprecated: %s", name,
                       get_tok_str(f->deprecated_msg, NULL));
@@ -245,7 +298,7 @@ void attr_dep_call_report(Sym *fsym, int line, ObjCall *oc)
 void attr_deprecated_use(Sym *s)
 {
   const SymLocalFacts *f = sym_facts_peek(s);
-  if (!f || !f->deprecated || attr_deprecated_suppress || !(tcc_state->warn_deprecated_declarations & WARN_ON))
+  if (!f || !(dep_wanted(f) || unsafe_wanted(f) || unimpl_wanted(f)))
     return;
   if (dep_btype_depth && dep_pending_nb < DEP_PENDING_MAX)
   {
@@ -297,14 +350,29 @@ static struct
      for its result (res_at, res_sv) */
   struct FmtArms
   {
-    unsigned char n, nonlit; /* nonlit: an arm that is no literal */
-    char *s[8];
+    int n, cap;
+    unsigned char nonlit; /* nonlit: an arm that is no literal */
+    char **s;
   } res;
   SValue *res_at;
   SValue res_sv;
+  /* a format_arg function given such a conditional: its arms, until the
+     call's result is pushed */
+  char **fa_arms;
+  int fa_narms;
+  unsigned char fa_nonlit;
 } fmt_cap;
+
+static void fmt_pending_arms_free(void)
+{
+  for (int i = 0; i < fmt_cap.fa_narms; i++)
+    tcc_free(fmt_cap.fa_arms[i]);
+  tcc_free(fmt_cap.fa_arms);
+  fmt_cap.fa_arms = NULL;
+  fmt_cap.fa_narms = fmt_cap.fa_nonlit = 0;
+}
 typedef struct FmtArms FmtArms;
-#define FMT_ARMS_MAX 8
+static void fmt_arms_free(FmtArms *a);
 #define FMT_COND_DEPTH 16
 /* the conditionals being parsed inside a format argument */
 static FmtArms fmt_arms_pool[FMT_COND_DEPTH];
@@ -321,7 +389,8 @@ static struct
   Sym *fsym; /* the function, or (by_type) the nodiscard tag of its result */
   SValue *at;
   SValue sv;
-  unsigned char by_type;
+  unsigned char by_type;   /* the nodiscard tag of the result's type */
+  unsigned char implicit;  /* yasc: every call result must be used or @discard'ed */
 } unused_res;
 
 /* C23: [[nodiscard]] on a struct, union or enum is on every function
@@ -353,14 +422,36 @@ void attr_call_result(Sym *fsym)
     fmt_cap.fa_at = vtop;
     fmt_cap.fa_sv = *vtop;
   }
+  else if (fmt_cap.fa_narms || fmt_cap.fa_nonlit)
+  {
+    /* `printf(_(c ? "%s" : "%d"))`: the result is that conditional */
+    fmt_arms_free(&fmt_cap.res);
+    fmt_cap.res.s = fmt_cap.fa_arms;
+    fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.fa_narms;
+    fmt_cap.res.nonlit = fmt_cap.fa_nonlit;
+    fmt_cap.fa_arms = NULL;
+    fmt_cap.fa_narms = fmt_cap.fa_nonlit = 0;
+    fmt_cap.res_at = vtop;
+    fmt_cap.res_sv = *vtop;
+  }
   if (!(tcc_state->warn_unused_result & WARN_ON) || (vtop->type.t & VT_BTYPE) == VT_VOID)
     return;
   unused_res.by_type = 0;
+  unused_res.implicit = 0;
   if (!fsym || !fsym->a.attr_facts || !(f = sym_facts_peek(fsym)) || !f->unused_result)
   {
-    if (!(fsym = nodiscard_tag(&vtop->type)))
+    Sym *tag = nodiscard_tag(&vtop->type);
+    if (tag)
+    {
+      fsym = tag;
+      unused_res.by_type = 1;
+    }
+    /* yasc: every function's result must be used or written @discard(...) */
+    else if (tcc_state->yasc && !pp_in_c() && fsym && (fsym->type.t & VT_BTYPE) == VT_FUNC &&
+             !(fsym->a.attr_facts && (f = sym_facts_peek(fsym)) && f->discardable))
+      unused_res.implicit = 1;
+    else
       return;
-    unused_res.by_type = 1;
   }
   unused_res.fsym = fsym;
   unused_res.at = vtop;
@@ -381,6 +472,14 @@ void attr_check_discard(void)
       vtop->c.i != unused_res.sv.c.i || vtop->sym != unused_res.sv.sym)
     return;
   f = sym_facts_peek(fs);
+  if (unused_res.implicit)
+  {
+    /* no attribute said so: yasc itself asks for every result */
+    name = get_tok_str(fs->v, NULL);
+    attr_warn(ATTR_OPT(warn_unused_result), attr_cur_line(),
+              "ignoring return value of '%s': use it or write @discard(...)", name);
+    return;
+  }
   if (unused_res.by_type)
   {
     char tname[256];
@@ -408,6 +507,13 @@ void attr_check_discard(void)
   else
     attr_warn(ATTR_OPT(warn_unused_result), attr_cur_line(),
               "ignoring return value of '%s', declared with attribute 'warn_unused_result'", name);
+}
+
+/* @discard(e): the value was written on purpose: forget what the call inside
+ *   it recorded, so dropping the statement stays silent */
+void attr_discard_result(void)
+{
+  unused_res.fsym = NULL;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -538,6 +644,74 @@ static int fmt_conv_class(int kind, int c)
   return 0;
 }
 
+/* printf: the flags, width, precision and length modifier a conversion
+ * takes (gcc's print_char_table).  FLAGS: the NF flags as written, LEN: the
+ * modifier's NLEN characters at MOD. */
+static void fmt_printf_check(int conv, const char *flags, int nf, int width, int prec, const char *mod, int nlen,
+                             int line)
+{
+  const char *ok = "-";
+  int lengths = 0; /* 0 none, 1 `l`, 2 `l` or `L`, 3 every integer one */
+  switch (conv)
+  {
+  case 'd': case 'i':
+    ok = "-0 +'I", lengths = 3;
+    break;
+  case 'o': case 'x': case 'X': case 'b': case 'B':
+    ok = "-0#", lengths = 3;
+    break;
+  case 'u':
+    ok = "-0'I", lengths = 3;
+    break;
+  case 'n':
+    ok = "", lengths = 3;
+    break;
+  case 'f': case 'F': case 'g': case 'G':
+    ok = "-0 +#'I", lengths = 2;
+    break;
+  case 'e': case 'E':
+    ok = "-0 +#I", lengths = 2;
+    break;
+  case 'a': case 'A':
+    ok = "-0 +#", lengths = 2;
+    break;
+  case 'c': case 's':
+    lengths = 1;
+    break;
+  case 'm':
+    ok = "-#";
+    break;
+  }
+  int minus = 0, zero = 0, plus = 0, space = 0;
+  for (int i = 0; i < nf; i++)
+  {
+    const char f = flags[i];
+    if (memchr(flags, f, i))
+    {
+      attr_warn(ATTR_OPT(warn_format), line, "repeated '%c' flag in format", f);
+      continue;
+    }
+    if (!strchr(ok, f))
+      attr_warn(ATTR_OPT(warn_format), line, "'%c' flag used with '%%%c' printf format", f, conv);
+    else
+      minus |= f == '-', zero |= f == '0', plus |= f == '+', space |= f == ' ';
+  }
+  if (space && plus)
+    attr_warn(ATTR_OPT(warn_format), line, "' ' flag ignored with '+' flag in printf format");
+  if (zero && minus)
+    attr_warn(ATTR_OPT(warn_format), line, "'0' flag ignored with '-' flag in printf format");
+  else if (zero && prec && strchr("diouxXbB", conv))
+    attr_warn(ATTR_OPT(warn_format), line, "'0' flag ignored with precision and '%%%c' printf format", conv);
+  if (width && conv == 'n')
+    attr_warn(ATTR_OPT(warn_format), line, "field width used with '%%%c' printf format", conv);
+  if (prec && strchr("cCpn", conv))
+    attr_warn(ATTR_OPT(warn_format), line, "precision used with '%%%c' printf format", conv);
+  if (nlen && lengths != 3 && !(lengths && nlen == 1 && (*mod == 'l' || (lengths == 2 && *mod == 'L'))))
+    attr_warn(ATTR_OPT(warn_format), line,
+              "use of '%.*s' length modifier with '%c' type character has either no effect or undefined behavior", nlen,
+              mod, conv);
+}
+
 /* strftime: each conversion with the flags, width and E / O modifier it
  * takes (gcc's time_char_table; 'w' is a width) */
 static const char *const strftime_convs[][2] = {
@@ -600,7 +774,7 @@ typedef struct FmtRun
   const FmtArgRec *args;
   int kind, first, nargs, pos, line, end_line, fmt_line;
   /* the conversion (or '*') checked now */
-  int cur_start, cur_len, cur_star, cur_conv, cur_cls, cur_lm;
+  int cur_start, cur_len, cur_star, cur_conv, cur_cls, cur_lm, cur_m;
   /* `%N$` operands: -1 not known yet, 1 every one numbered, 0 none */
   int dollar, dollar_max, seq;
   unsigned char *used; /* by number: the arguments a `$` names */
@@ -649,10 +823,20 @@ static int fmt_dollar(FmtRun *r, const char **pp, int needed)
   {
     int cap = n < 16 ? 16 : 2 * n;
     r->used = tcc_realloc(r->used, cap);
+    fmt_active_used = r->used;
     memset(r->used + r->used_cap, 0, cap - r->used_cap);
     r->used_cap = cap;
   }
-  r->used[n - 1] = 1;
+  if (r->kind == ATTR_FMT_SCANF && r->used[n - 1])
+  {
+    if (r->used[n - 1] == 1)
+    {
+      attr_warn(ATTR_OPT(warn_format), r->fmt_line, "format argument %d used more than once in scanf format", n);
+      r->used[n - 1] = 2;
+    }
+  }
+  else
+    r->used[n - 1] = 1;
   if (n > r->dollar_max)
     r->dollar_max = n;
   return n;
@@ -701,7 +885,9 @@ static void fmt_use(FmtRun *r, int k, int star)
 static int fmt_directive(FmtRun *r)
 {
   const char *p = r->fmt + r->pos, *start;
-  int main_n, nstar = 0, star_n[2], suppress = 0, lm = LM_NONE, cls, i;
+  int main_n, nstar = 0, star_n[2], suppress = 0, m = 0, lm = LM_NONE, cls, i;
+  const char *flags = NULL, *mod;
+  int nflags = 0, width = 0, prec = 0;
   while (*p && *p != '%')
     p++;
   if (!*p)
@@ -746,8 +932,10 @@ static int fmt_directive(FmtRun *r)
   }
   else if (r->kind == ATTR_FMT_PRINTF)
   {
+    flags = p;
     while (*p && strchr("-+ #0'I", *p))
       p++;
+    nflags = p - flags;
     /* the width, then the precision: a number, '*' or '*N$' */
     for (i = 0; i < 2; i++)
     {
@@ -756,6 +944,10 @@ static int fmt_directive(FmtRun *r)
         p--;
         break;
       }
+      if (i)
+        prec = 1;
+      else if (*p == '*' || (*p >= '0' && *p <= '9'))
+        width = 1;
       if (*p == '*')
       {
         int n;
@@ -777,9 +969,10 @@ static int fmt_directive(FmtRun *r)
       suppress = 1, p++;
     while (*p >= '0' && *p <= '9')
       p++;
-    if (*p == 'm') /* allocate: char ** */
-      p++;
+    if (*p == 'm') /* allocate: char ** / wchar_t ** */
+      m = 1, p++;
   }
+  mod = p;
   switch (r->kind == ATTR_FMT_STRFMON ? 0 : *p)
   {
   case 'h':
@@ -807,6 +1000,7 @@ static int fmt_directive(FmtRun *r)
     lm = LM_T, p++;
     break;
   }
+  const int nlen = p - mod;
   if (!*p)
   {
     attr_warn(ATTR_OPT(warn_format), r->line, "spurious trailing '%%' in format");
@@ -833,6 +1027,13 @@ static int fmt_directive(FmtRun *r)
       goto stop;
     }
   }
+  if (r->kind == ATTR_FMT_SCANF)
+  {
+    if (m && cls != 's')
+      attr_warn(ATTR_OPT(warn_format), r->line, "'m' flag used with '%%%c' in scanf format", *p);
+  }
+  if (r->kind == ATTR_FMT_PRINTF)
+    fmt_printf_check(*p, flags, nflags, width, prec, mod, nlen, r->line);
   if (cls == 'n' && r->kind == ATTR_FMT_PRINTF)
     attr_warn(ATTR_OPT(warn_format_n), r->line, "'%%n' in format writes through its argument");
   r->pos = p + 1 - r->fmt;
@@ -841,6 +1042,7 @@ static int fmt_directive(FmtRun *r)
   r->cur_conv = *p;
   r->cur_cls = cls;
   r->cur_lm = lm;
+  r->cur_m = m;
   for (i = 0; i < nstar; i++)
     fmt_use(r, star_n[i] ? star_n[i] : ++r->seq, 1);
   if (cls == 'm' || suppress)
@@ -951,16 +1153,19 @@ static void fmt_expected(FmtRun *fc, char *buf, int size)
   case 'u':
     if (fc->kind == ATTR_FMT_PRINTF && (lm == LM_HH || lm == LM_H))
       lm = LM_NONE; /* promoted */
-    if (fc->kind == ATTR_FMT_PRINTF && fc->cur_conv == 'n')
-      star = " *";
     snprintf(buf, size, "%s%s", fmt_int_name(lm, cls == 'u'), star);
     return;
   case 'c':
     pstrcpy(buf, size, lm == LM_L || fc->cur_conv == 'C' ? "wint_t" : "int");
     return;
   case 's':
-    pstrcpy(buf, size, lm == LM_L || fc->cur_conv == 'S' ? "wchar_t *" : "char *");
+  {
+    const char *w = (lm == LM_L || fc->cur_conv == 'S' || (fc->kind == ATTR_FMT_SCANF && fc->cur_conv == 'C'))
+                        ? "wchar_t"
+                        : "char";
+    snprintf(buf, size, "%s %s", w, fc->cur_m ? "**" : "*");
     return;
+  }
   case 'p':
     pstrcpy(buf, size, fc->kind == ATTR_FMT_SCANF ? "void **" : "void *");
     return;
@@ -977,18 +1182,20 @@ static void fmt_expected(FmtRun *fc, char *buf, int size)
   pstrcpy(buf, size, "?");
 }
 
-static int is_long_double(int t)
-{
-  return (t & VT_BTYPE) == VT_LDOUBLE || (t & (VT_BTYPE | VT_LONG)) == (VT_DOUBLE | VT_LONG);
-}
-
 /* An integer of the rank fmt_lm_int names; signedness is not checked (gcc
  * leaves it to -Wformat-signedness) */
 static int fmt_int_match(int t, int want)
 {
-  if (t & (VT_VECTOR | VT_COMPLEX))
-    return 0;
+  if ((t & (VT_VECTOR | VT_COMPLEX)) || IS_BITINT(t))
+    return 0; /* _BitInt(N) is no standard integer, whatever its width */
   return (t & (VT_BTYPE | VT_LONG)) == want;
+}
+
+/* A plain char / signed char / unsigned char: what %s and %hhd name (not a
+ * _Complex char, a vector of chars or a _BitInt(8)) */
+static int fmt_char_type(int t)
+{
+  return (t & VT_BTYPE) == VT_BYTE && !(t & (VT_VECTOR | VT_COMPLEX)) && !IS_BITINT(t);
 }
 
 /* Does an argument of type TYPE suit the current conversion? */
@@ -996,6 +1203,11 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
 {
   int t = type->t, bt = t & VT_BTYPE, cls = fc->cur_cls, lm = fc->cur_lm;
   int is_ptr = bt == VT_PTR || bt == VT_FUNC;
+#ifdef TCC_TARGET_PE
+  const int wchar_bt = VT_SHORT;
+#else
+  const int wchar_bt = VT_INT;
+#endif
   CType *pt = bt == VT_PTR ? pointed_type(type) : NULL;
 
   if (fc->kind == ATTR_FMT_STRFMON)
@@ -1006,7 +1218,7 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
       t = VT_DOUBLE; /* promoted */
     return lm == LM_BIGL ? is_long_double(t) : (t & (VT_BTYPE | VT_LONG)) == VT_DOUBLE;
   }
-  if (fc->kind == ATTR_FMT_PRINTF && !(t & (VT_VECTOR | VT_COMPLEX)))
+  if (fc->kind == ATTR_FMT_PRINTF && !(t & (VT_VECTOR | VT_COMPLEX)) && !IS_BITINT(t))
   {
     /* default argument promotions */
     if (bt == VT_BYTE || bt == VT_SHORT || bt == VT_BOOL)
@@ -1021,15 +1233,15 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
     {
     case 'd':
     case 'u':
-      if (fc->cur_conv == 'n')
-        goto int_pointer;
       return fmt_int_match(t, lm == LM_HH || lm == LM_H ? VT_INT : fmt_lm_int(lm));
+    case 'n':
+      goto int_pointer;
     case 'c':
       return fmt_int_match(t, VT_INT);
     case 's':
       if (lm == LM_L || fc->cur_conv == 'S')
-        return is_ptr;
-      return pt && (pt->t & VT_BTYPE) == VT_BYTE;
+        return pt && fmt_int_match(pt->t, wchar_bt);
+      return pt && fmt_char_type(pt->t);
     case 'p':
       return is_ptr;
     case 'f':
@@ -1043,17 +1255,26 @@ static int fmt_type_ok(FmtRun *fc, CType *type)
     case 'd':
     case 'u':
     int_pointer:
-      if (!pt)
-        return 0;
+      if (!pt || (pt->t & VT_CONSTANT))
+        return 0; /* written through */
       if (lm == LM_HH)
-        return (pt->t & VT_BTYPE) == VT_BYTE;
+        return fmt_char_type(pt->t);
       return fmt_int_match(pt->t, fmt_lm_int(lm));
     case 's':
+      if (!pt || (pt->t & VT_CONSTANT))
+        return 0; /* written through (%ms: the pointer it stores) */
+      if (fc->cur_m)
+      {
+        if ((pt->t & VT_BTYPE) != VT_PTR)
+          return 0;
+        pt = pointed_type(pt);
+      }
       if (lm == LM_L || fc->cur_conv == 'S' || fc->cur_conv == 'C')
-        return is_ptr;
-      return pt && ((pt->t & VT_BTYPE) == VT_BYTE || (pt->t & VT_BTYPE) == VT_PTR);
+        return fmt_int_match(pt->t, wchar_bt);
+      return fmt_char_type(pt->t);
     case 'p':
-      return pt && (pt->t & VT_BTYPE) == VT_PTR;
+      /* a void ** (any pointer object), not an array, and not const */
+      return pt && (pt->t & VT_BTYPE) == VT_PTR && !(pt->t & (VT_ARRAY | VT_CONSTANT | VT_VECTOR | VT_COMPLEX));
     case 'f':
       if (!pt || (pt->t & (VT_VECTOR | VT_COMPLEX)))
         return 0;
@@ -1091,7 +1312,19 @@ static void fmt_arms_free(FmtArms *a)
 {
   for (int i = 0; i < a->n; i++)
     tcc_free(a->s[i]);
-  a->n = a->nonlit = 0;
+  tcc_free(a->s);
+  a->s = NULL;
+  a->n = a->cap = a->nonlit = 0;
+}
+
+static void fmt_arms_push(FmtArms *a, char *str)
+{
+  if (a->n >= a->cap)
+  {
+    a->cap = a->cap ? a->cap * 2 : 8;
+    a->s = tcc_realloc(a->s, a->cap * sizeof *a->s);
+  }
+  a->s[a->n++] = str;
 }
 
 /* no conditional open (error recovery, a new unit) */
@@ -1125,16 +1358,15 @@ void attr_format_cond_arm(void *arms, int live)
   if (fmt_vtop_cond())
   {
     for (int i = 0; i < fmt_cap.res.n; i++)
-      if (a->n < FMT_ARMS_MAX)
-        a->s[a->n++] = fmt_cap.res.s[i];
-      else
-        tcc_free(fmt_cap.res.s[i]), a->nonlit = 1;
+      fmt_arms_push(a, fmt_cap.res.s[i]);
     a->nonlit |= fmt_cap.res.nonlit;
-    fmt_cap.res.n = fmt_cap.res.nonlit = 0;
+    tcc_free(fmt_cap.res.s);
+    fmt_cap.res.s = NULL;
+    fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.res.nonlit = 0;
     fmt_cap.res_at = NULL;
   }
-  else if (fmt_vtop_literal() && a->n < FMT_ARMS_MAX)
-    a->s[a->n++] = tcc_strdup(fmt_cap.str.data ? fmt_cap.str.data : "");
+  else if (fmt_vtop_literal())
+    fmt_arms_push(a, tcc_strdup(fmt_cap.str.data ? fmt_cap.str.data : ""));
   else
     a->nonlit = 1;
   fmt_cap.fa_at = NULL;
@@ -1149,7 +1381,8 @@ void attr_format_cond_end(void *arms)
   fmt_arms_depth--;
   fmt_arms_free(&fmt_cap.res);
   fmt_cap.res = *a;
-  a->n = 0;
+  a->s = NULL;
+  a->n = a->cap = 0;
   fmt_cap.res_at = vtop;
   fmt_cap.res_sv = *vtop;
 }
@@ -1160,7 +1393,16 @@ void attr_format_arg(FmtCheck *fc, int argno)
 {
   if (fc->fa_idx == argno + 1)
   {
-    if (fmt_vtop_literal())
+    if (fmt_vtop_cond())
+    {
+      fc->fa_arms = fmt_cap.res.s;
+      fc->fa_narms = fmt_cap.res.n;
+      fc->fa_nonlit = fmt_cap.res.nonlit;
+      fmt_cap.res.s = NULL;
+      fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.res.nonlit = 0;
+      fmt_cap.res_at = NULL;
+    }
+    else if (fmt_vtop_literal())
       fc->fa_str = tcc_strdup(fmt_cap.str.data ? fmt_cap.str.data : "");
     fmt_cap.fa_at = NULL;
     fmt_cap.seen |= fc->fa_saved_seen;
@@ -1181,9 +1423,11 @@ void attr_format_arg(FmtCheck *fc, int argno)
         fc->fmts = tcc_malloc(fmt_cap.res.n * sizeof *fc->fmts);
         memcpy(fc->fmts, fmt_cap.res.s, fmt_cap.res.n * sizeof *fc->fmts);
       }
+      tcc_free(fmt_cap.res.s);
+      fmt_cap.res.s = NULL;
       fc->nfmts = fmt_cap.res.n;
       fc->nonliteral = fmt_cap.res.nonlit;
-      fmt_cap.res.n = fmt_cap.res.nonlit = 0;
+      fmt_cap.res.n = fmt_cap.res.cap = fmt_cap.res.nonlit = 0;
     }
     else if (fmt_vtop_literal())
     {
@@ -1218,6 +1462,12 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     tcc_free(fmt_cap.fa_pending);
     fmt_cap.fa_pending = fc->fa_str;
     fc->fa_str = NULL;
+    fmt_pending_arms_free();
+    fmt_cap.fa_arms = fc->fa_arms;
+    fmt_cap.fa_narms = fc->fa_narms;
+    fmt_cap.fa_nonlit = fc->fa_nonlit;
+    fc->fa_arms = NULL;
+    fc->fa_narms = fc->fa_nonlit = 0;
   }
   if (fc->state == 1)
   {
@@ -1225,7 +1475,7 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     fmt_cap.armed = fc->saved_armed;
     fmt_cap.seen |= fc->saved_seen;
   }
-  if (fc->nonliteral && fc->first && nb_args <= fc->idx)
+  if (fc->nonliteral && fc->first && nb_args < fc->first) /* none of the variadic ones */
     attr_warn(ATTR_OPT(warn_format_security), attr_cur_line(),
               "format not a string literal and no format arguments");
   end_line = attr_cur_line();
@@ -1243,13 +1493,17 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     r.dollar = -1;
     fmt_run(&r);
     tcc_free(r.used);
+    r.used = NULL;
+    fmt_active_used = NULL;
     tcc_free(fc->fmts[i]);
+    fc->fmts[i] = NULL; /* an error after this point reaches fmt_call_free: no second free */
     if (r.extra && !extra_line)
       extra_line = r.extra_line;
     extra += r.extra;
     dollar_extra += r.dollar_extra;
     other += !r.extra && !r.dollar_extra;
   }
+  fc->nfmts = 0; /* each freed above: the warnings below may be errors (-Werror=format), which unwind to fmt_call_free */
   /* arguments left over by every arm (gcc: none of them non-literal) */
   if (!other && !fc->nonliteral)
   {
@@ -1258,7 +1512,6 @@ void attr_format_end(FmtCheck *fc, int nb_args)
     if (dollar_extra)
       attr_warn(ATTR_OPT(warn_format), fc->fmt_line, "unused arguments in '$'-style format");
   }
-  fc->nfmts = 0; /* each freed above */
   fmt_call_free(fc);
   if (fmt_ncalls && fc == &fmt_calls[fmt_ncalls - 1])
     fmt_ncalls--;
@@ -1279,7 +1532,10 @@ void attr_checks_reset(void)
   tcc_free(fmt_cap.fa_pending);
   fmt_cap.fa_pending = NULL;
   fmt_cap.fa_at = NULL;
+  fmt_pending_arms_free();
   fmt_cond_reset();
+  tcc_free(fmt_active_used);
+  fmt_active_used = NULL;
   while (fmt_ncalls)
     fmt_call_free(&fmt_calls[--fmt_ncalls]);
   fmt_arms_free(&fmt_cap.res);

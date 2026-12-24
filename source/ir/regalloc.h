@@ -21,6 +21,8 @@
 #pragma once
 
 struct TCCIRState;
+struct IRCFG;
+struct IRSSAState;
 
 typedef struct RegAllocClass {
   int num_regs;
@@ -54,7 +56,24 @@ typedef struct RegAllocTarget {
  * worth a few bytes of encoding quality across the body. */
 #define RA_RODATA_ANCHOR_MIN_SITES 2
 
+/* The active backend's register file (arch/<arch>/). */
+const RegAllocTarget *tcc_gen_machine_regalloc_target(void);
+
+/* Is core register r one a call preserves (ARM r4-r11, x86_64 rbx r12-r15)?
+ * From the target's list: a post-allocation pass may move a value that lives
+ * across a call only into one of these. */
+static inline int ra_int_reg_callee_saved(int r)
+{
+  const RegAllocTarget *t = tcc_gen_machine_regalloc_target();
+  for (int i = 0; i < t->int_class.num_callee_saved; i++)
+    if (t->int_class.callee_saved[i] == r)
+      return 1;
+  return 0;
+}
+
 void tcc_ir_ssa_regalloc(struct TCCIRState *ir, const RegAllocTarget *target, int spill_base);
+void tcc_ir_ssa_regalloc_ssa(struct TCCIRState *ir, struct IRCFG *cfg, struct IRSSAState *ssa,
+                             const RegAllocTarget *target, int spill_base);
 int tcc_ir_callee_saved_capacity(const struct TCCIRState *ir, const RegAllocTarget *target);
 int tcc_ir_move_coalescing(struct TCCIRState *ir);
 
@@ -64,6 +83,10 @@ int ra_fold_const_branches(struct TCCIRState *ir);
 int ra_thread_known_branches(struct TCCIRState *ir);
 int ra_fold_phi_const_chain(struct TCCIRState *ir);
 int ra_fuse_umaal(struct TCCIRState *ir);
+int ra_fuse_fma(struct TCCIRState *ir);
+int ra_fuse_smulxy(struct TCCIRState *ir);
 int ra_exit_sink(struct TCCIRState *ir);
 int ra_load_sink(struct TCCIRState *ir);
+int ra_tmp_into_var(struct TCCIRState *ir);
+int ra_and64_test_half(struct TCCIRState *ir);
 int ra_return_sink(struct TCCIRState *ir);

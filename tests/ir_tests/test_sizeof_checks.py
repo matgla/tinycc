@@ -38,7 +38,7 @@ CASES = {
         PRE + "void f1(IO struct S * V p, IO struct S * V q, IO char * V c)\n{\n"
         "  memset(p, 0, sizeof p); /* W: argument to 'sizeof' in 'memset' call is the same expression as the "
         "destination; did you mean to dereference it? */\n"
-        "  memcpy(p, q, sizeof(q)); /* W: the same pointer type 'struct S * */\n"  # 'struct S * view' in yasc
+        "  memcpy(p, q, sizeof(q)); /* W: the same pointer type 'struct S * */\n"  # 'struct S *view' in yasc
         "  (void)memcmp(p, q, sizeof p); /* W: the same expression as the first source */\n"
         "  strncpy(c, c, sizeof c); /* W: in 'strncpy' call is the same expression as the destination; did you mean "
         "to provide an explicit length? */\n"
@@ -54,7 +54,8 @@ CASES = {
         "}\n",
         PRE + "void f1(struct S * V p, struct S * V q, char * V c)\n{\n  char buf[8];\n  buf[0] = 0;\n"
         "  memset(p, 0, sizeof *p);\n  memcpy(p, q, sizeof(struct S));\n  memset(buf, 0, sizeof buf);\n"
-        "  strncpy(c, buf, sizeof buf);\n  memset(p, 0, 2 * sizeof p);\n}\n"
+        "  strncpy(c, buf, sizeof buf);\n  memset(p, 0, 2 * sizeof p);\n"
+        "  memset(p, 0, sizeof p + 1);\n  strncpy(c, buf, sizeof c - 1);\n  memset(p, 0, sizeof p * 2);\n}\n"
         "struct H { int * V q; int * V r; struct H * V n; };\n"
         "void f2(struct H * V h, struct H * V t)\n{\n  memset(h->q, 0, sizeof *h->q);\n"
         "  memset(h->n, 0, sizeof t->n->n[0]);\n  memset(h->q, 0, sizeof h->q[0]);\n}\n",

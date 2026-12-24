@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -44,7 +54,7 @@
  *
  * Removing the pair leaves the field load/store of `y.field += x` (which sat
  * between the init copy and the round-trip) directly followed by the return's
- * field load, so the existing sl_forward + bf_insert_extract cascade collapses
+ * field load, so ssa:slot_const, then ssa:fold, collapses
  * the bitfield poke/re-extract — which is why this runs just before the memory
  * group.  Targets the 20040709-2 fn1* bitfield idioms (memmove-marshalled
  * struct-by-value through retme).
@@ -175,7 +185,7 @@ static int scre_is_memcpy_like(TCCIRState *ir, IRQuadCompact *q)
   Sym *callee = tcc_ir_op_src1_sym(ir, q);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   if (!name)
     return 0;
   return ir_opt_is_memcpy_or_memmove_name(name) || strcmp(name, "__tcc_memmove") == 0;
@@ -319,10 +329,13 @@ int tcc_ir_opt_struct_copy_roundtrip_elim(TCCIRState *ir)
         i2 = k;
         break;
       }
-      /* Any memory write between the two copies invalidates the "A unchanged"
-       * premise. */
+      /* Any memory write or second-entry op between the two copies invalidates
+       * the "A unchanged" premise. */
       if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
-          q->op == TCCIR_OP_STORE_POSTINC)
+          q->op == TCCIR_OP_STORE_POSTINC || q->op == TCCIR_OP_INLINE_ASM ||
+          q->op == TCCIR_OP_ASM_OUTPUT || q->op == TCCIR_OP_SETJMP ||
+          q->op == TCCIR_OP_NL_SETJMP || q->op == TCCIR_OP_BLOCK_COPY ||
+          q->op == TCCIR_OP_BUILTIN_APPLY || q->op == TCCIR_OP_VLA_ALLOC)
       {
         ok = 0;
         break;
@@ -671,7 +684,7 @@ int tcc_ir_opt_memmove_global_load_fwd(TCCIRState *ir)
          * struct-returning call and a struct constant (it materializes the
          * call result and the constant in DIFFERENT sret buffers, then reads
          * the merged value from the constant's buffer), so the call branch
-         * silently yields a stale operand.  Same class as the sl_forward
+         * silently yields a stale operand.  Same class as the store-forwarding
          * ternary fixes (tinycc f0a85c86 / 21305c35). */
         IROperand s1 = IROP_NONE, s2 = IROP_NONE, d = IROP_NONE;
         if (cfg->has_src1)
@@ -767,6 +780,64 @@ int tcc_ir_opt_memmove_global_load_fwd(TCCIRState *ir)
         /* Anything else touching D's address (store, escape, indexed, struct
          * read, non-lval use) disqualifies. */
         ok = 0;
+      }
+    }
+
+    /* Reject if any instruction before the copy touches D or a seeded address
+     * temp: inside a loop, such a read observes the previous iteration's copy. */
+    int copy_cid = scre_call_id(ir, &ir->compact_instructions[ci]);
+    for (int k = 0; k < ci && ok; k++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[k];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      if ((q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_FUNCPARAMVOID) &&
+          scre_call_id(ir, q) == copy_cid)
+        continue;
+      int is_wl_def = 0;
+      for (int w = 0; w < wl_n; w++)
+        if (k == wl_def[w])
+        {
+          is_wl_def = 1;
+          break;
+        }
+      if (is_wl_def)
+        continue;
+      const IRRegistersConfig *cfg = &irop_config[q->op];
+      IROperand ops3[4];
+      int np = 0;
+      if (cfg->has_dest) ops3[np++] = tcc_ir_op_get_dest(ir, q);
+      if (cfg->has_src1) ops3[np++] = tcc_ir_op_get_src1(ir, q);
+      if (cfg->has_src2) ops3[np++] = tcc_ir_op_get_src2(ir, q);
+      if (mglf_extra_operand(ir, q, &ops3[np])) np++;
+      for (int p = 0; p < np; p++)
+      {
+        IROperand o = ops3[p];
+        if (irop_get_tag(o) == IROP_TAG_STACKOFF && irop_is_local(o))
+        {
+          int32_t off = irop_get_stack_offset(o);
+          if (off >= dbase && off < dbase + N)
+          {
+            /* A plain store into D before the copy is overwritten by the copy;
+             * only a read or address escape observes the previous iteration. */
+            if (p == 0 && cfg->has_dest && q->op == TCCIR_OP_STORE && o.is_lval)
+              continue;
+            ok = 0;
+            break;
+          }
+        }
+        if (irop_has_vreg(o))
+        {
+          int32_t vr = irop_get_vreg(o);
+          for (int w = 0; w < wl_n; w++)
+            if (vr == wl_vr[w] && k != wl_def[w])
+            {
+              ok = 0;
+              break;
+            }
+          if (!ok)
+            break;
+        }
       }
     }
 
@@ -869,6 +940,37 @@ int tcc_ir_opt_memmove_global_load_fwd(TCCIRState *ir)
     }
     if (!ok)
       continue;
+
+    /* Do not delete a FUNCCALLVAL whose returned destination pointer is used. */
+    if (c->op == TCCIR_OP_FUNCCALLVAL && irop_config[c->op].has_dest)
+    {
+      int32_t res_vr = irop_get_vreg(tcc_ir_op_get_dest(ir, c));
+      if (res_vr >= 0)
+      {
+        int res_used = 0;
+        for (int k = 0; k < n && !res_used; k++)
+        {
+          if (k == ci)
+            continue;
+          IRQuadCompact *kq = &ir->compact_instructions[k];
+          if (kq->op == TCCIR_OP_NOP)
+            continue;
+          if ((irop_config[kq->op].has_src1 && irop_get_vreg(tcc_ir_op_get_src1(ir, kq)) == res_vr) ||
+              (irop_config[kq->op].has_src2 && irop_get_vreg(tcc_ir_op_get_src2(ir, kq)) == res_vr) ||
+              (irop_config[kq->op].has_dest && tcc_ir_op_dest_is_lval(ir, kq) &&
+               irop_get_vreg(tcc_ir_op_get_dest(ir, kq)) == res_vr))
+            res_used = 1;
+          else
+          {
+            IROperand xop;
+            if (mglf_extra_operand(ir, kq, &xop) && irop_get_vreg(xop) == res_vr)
+              res_used = 1;
+          }
+        }
+        if (res_used)
+          continue;
+      }
+    }
 
     /* Apply: rewrite every load operand to a global deref at the matching
      * offset, then NOP the copy call + its params.  Capture the symref fields

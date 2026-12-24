@@ -26,7 +26,7 @@ make cross fp-libs       # everything including floating point libraries
 
 # Run tests
 make test -j16               # IR tests (primary test suite)
-make full-test               # test + golden IR + FP hard/softfp + pass coverage + QEMU self-host fixpoint
+make full-test               # test + golden IR + FP hard/softfp + QEMU self-host fixpoint
 make test-selfhost-qemu      # just the self-host fixpoint (private an524 build, needs the YasOS checkout)
 make test-asm -j16           # Assembly instruction tests
 make test-all                # IR + GCC torture tests
@@ -318,6 +318,9 @@ switch) for a real A/B. See "Re-checking only the seeds that failed" in
 4. Add test in `tests/thumb/armv8m/`
 
 ## Floating Point Libraries
+
+**Which flag does what** (`-mfloat-abi`, `-mfpu`, `-mfp-inline`, `-mfp-lib`, the default FPU of a rootfs-built cross,
+soft vs softfp vs hard in the tests): [`docs/guides/float_abi_and_fp_libs.md`](docs/guides/float_abi_and_fp_libs.md).
 
 Located in `lib/fp/`. Build variants:
 

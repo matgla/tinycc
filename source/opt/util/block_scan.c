@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -111,6 +121,22 @@ uint8_t *ir_opt_build_merge_bitmap(TCCIRState *ir, int n)
     }
   }
 
+  /* A computed goto (&&label) enters at a label that no JUMP/JUMPIF names:
+   * the label is a merge even when its only other predecessor is an IJUMP,
+   * and on the IJUMP path the values before the label were never computed.
+   * The IR layer does not record which labels had their address taken, so
+   * every label of such a function is one (cfg.c starts a block at each
+   * label position the same way). */
+  if (ir->func_has_label_addr)
+  {
+    for (int k = 0; k < ir->label_count; k++)
+    {
+      int p = ir->label_pos[IR_LABEL_WORDS * k + 1];
+      if (p >= 0 && p < n)
+        is_merge[p / 8] |= (1 << (p % 8));
+    }
+  }
+
   for (int i = 0; i < n; i++)
   {
     if (pred_count[i] > 1)
@@ -119,6 +145,49 @@ uint8_t *ir_opt_build_merge_bitmap(TCCIRState *ir, int n)
 
   tcc_free(pred_count);
   return is_merge;
+}
+
+uint8_t *ir_opt_build_entry_map(TCCIRState *ir, int *out_indirect, uint8_t **out_multi)
+{
+  int n = ir->next_instruction_index;
+  size_t bytes = (size_t)(n + 7) / 8;
+  uint8_t *entry = tcc_mallocz(out_multi ? bytes * 2 : bytes);
+  uint8_t *multi = out_multi ? entry + bytes : NULL;
+  int indirect = 0;
+
+  for (int j = 0; j < n; j++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      indirect = 1;
+      continue;
+    }
+    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q);
+    if (irop_is_none(d))
+      continue;
+    int t = (int)d.u.imm32;
+    if (t >= 0 && t < n)
+    {
+      uint8_t bit = (uint8_t)(1 << (t % 8));
+      if (multi && (entry[t / 8] & bit))
+        multi[t / 8] |= bit;
+      entry[t / 8] |= bit;
+    }
+  }
+
+  if (indirect)
+    for (int j = 0; j < n; j++)
+      if (ir->compact_instructions[j].is_jump_target)
+        entry[j / 8] |= (uint8_t)(1 << (j % 8));
+
+  if (out_indirect)
+    *out_indirect = indirect;
+  if (out_multi)
+    *out_multi = multi;
+  return entry;
 }
 
 void ir_opt_mark_block_starts(TCCIRState *ir, int *block_start_seen, int gen, int n)
@@ -219,6 +288,36 @@ int ir_skip_nops_forward(TCCIRState *ir, int start, int n)
     if (ir->compact_instructions[j].op != TCCIR_OP_NOP)
       return j;
   return n;
+}
+
+/* The instruction that reads the flags the compare (or flag-setting call) at
+ * `set_idx` sets, or -1 when no fold may remove that instruction.  NOPs are
+ * skipped: they neither set nor read flags.  -1 when the reader is a jump target
+ * -- a branch lands there, so this compare is not what set its flags -- or when a
+ * SECOND consecutive reader follows: a fold that rewrites or deletes the first one
+ * leaves that reader looking at the flags of whatever compare came before, which
+ * is a different answer.  `j && (a * 0)` is the shape: TEST_ZERO j; ...;
+ * CMP #0; SETIF t1; SETIF t2, and folding the CMP while rewriting only t1 makes
+ * t2 read the TEST_ZERO's flags. */
+int ir_opt_flag_consumer(TCCIRState *ir, int set_idx)
+{
+  int j = ir_opt_next_non_nop(ir, set_idx + 1);
+  if (j < 0)
+    return -1;
+  IRQuadCompact *use = &ir->compact_instructions[j];
+  if (use->is_jump_target)
+    return -1;
+  if (use->op != TCCIR_OP_SETIF && use->op != TCCIR_OP_SELECT && use->op != TCCIR_OP_JUMPIF)
+    return -1;
+
+  int k = ir_opt_next_non_nop(ir, j + 1);
+  if (k >= 0)
+  {
+    TccIrOp next = ir->compact_instructions[k].op;
+    if (next == TCCIR_OP_SETIF || next == TCCIR_OP_SELECT || next == TCCIR_OP_JUMPIF)
+      return -1;
+  }
+  return j;
 }
 
 int ir_has_other_jump_to_fast(TCCIRState *ir, const int *jt_cnt,

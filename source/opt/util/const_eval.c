@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -118,7 +128,8 @@ int ir_opt_eval_const_u64(TCCIRState *ir, IROperand op, int use_idx, uint64_t *o
   if (tcc_ir_operand_names_volatile_var(ir, op))
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   /* Multi-def vregs are unsound to trace: a back-edge def the linear scan never sees may be the one reaching use_idx. */
@@ -220,6 +231,14 @@ int ir_opt_eval_const_u64(TCCIRState *ir, IROperand op, int use_idx, uint64_t *o
     *out = v & mask;
     return 1;
   }
+  case TCCIR_OP_REV64:
+  {
+    uint64_t v;
+    if (!ir_opt_eval_const_u64(ir, tcc_ir_op_get_src1(ir, q), def_idx, &v, depth + 1))
+      return 0;
+    *out = __builtin_bswap64(v);
+    return 1;
+  }
   case TCCIR_OP_CLZ:
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
@@ -290,7 +309,8 @@ int ir_opt_eval_const_string(TCCIRState *ir, IROperand op, int use_idx, const ch
   if (tcc_ir_operand_names_volatile_var(ir, op))
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   if (!tcc_ir_vreg_has_single_def(ir, vr))
@@ -373,6 +393,8 @@ const char *ir_opt_get_constant_string_from_symref(TCCIRState *ir, IROperand op)
 
   str = (const char *)(sec->data + offset);
   remaining = (size_t)(esym->st_size - (addr_t)symref->addend);
+  if (section_range_relocated(sec, offset, remaining))
+    return NULL;
   nul = memchr(str, '\0', remaining);
   if (!nul)
     return NULL;
@@ -391,4 +413,12 @@ int ir_softfp_cmp3(int is_double, int64_t a0, int64_t a1, int *is_nan)
   float a = ir_bits_to_f(a0), b = ir_bits_to_f(a1);
   *is_nan = (a != a) || (b != b);
   return (a > b) - (a < b);
+}
+
+int ir_opt_symref_word_aligned(const IRPoolSymref *sr)
+{
+  const ElfSym *es = sr->sym ? elfsym(sr->sym) : NULL;
+  if (!es || es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE || ELFW(ST_BIND)(es->st_info) == STB_WEAK)
+    return 0; /* another definition's alignment is not known */
+  return tcc_state->sections[es->st_shndx]->sh_addralign >= 4 && !((es->st_value + sr->addend) & 3);
 }

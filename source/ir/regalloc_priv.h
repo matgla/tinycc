@@ -35,27 +35,8 @@
 #include "regalloc.h"
 #include "cfg.h"
 #include "ssa.h"
-#include "mem_ssa.h"
 #include "ssa_opt.h"
-#include "opt/ssa/branch.h"
-#include "const_string_fold.h"
-#include "bitop_const_fold.h"
-#include "opt/ssa/branch.h"
-#include "opt/ssa/fold.h"
-#include "opt/ssa/cprop.h"
 #include "global_addr_hoist.h"
-#include "load_cse.h"
-#include "diamond_store_fwd.h"
-
-#include "opt/ssa/strength.h"
-#include "opt/ssa/reassoc.h"
-#include "opt/ssa/gvn.h"
-#include "opt/ssa/dup_diamond.h"
-#include "opt/ssa/vrp.h"
-#include "opt/ssa/setif_or_taut.h"
-#include "opt/ssa/bool_norm.h"
-#include "opt/ssa/cmp_offset_fold.h"
-#include "opt_pipeline.h"
 #include "opt.h"
 #include "licm.h"
 #include "opt_loop_utils.h"
@@ -168,9 +149,11 @@ typedef struct SSAInterval {
   uint8_t alive_shared : 1; /* holds a pair BORROWED from a still-live owner (ra_alive_reg_shareable proved the owner dead only across THIS interval's range) — must not be passed on */
   uint8_t loop_phi_locked : 1; /* absorbed a loop-phi partner (carries a loop-carried value across the whole loop body); must not be evicted — spilling it mid-loop would not reload the partner's uses and corrupts the IV */
   uint8_t reg_type;
+  uint8_t align;       /* home-slot alignment in bytes (explicit `aligned` / `_Alignas`); 0 = none */
   uint8_t co_member;   /* 1 if part of a graph-coalesced class (rep or member) — the in-scan transfer must leave it alone */
   uint8_t cs_ok;       /* crosses only plain calls: may live in a caller-saved register saved around them */
   uint8_t caller_save; /* got one: the call lowering saves/reloads it around every call strictly inside [start,end] */
+  uint8_t remat_cand;  /* a constant or frame address ra_remat_census accepts: spilled, it is recomputed (no store) */
   uint16_t cs_cost;    /* loop-weighted saves + reloads that costs (2 * 4^depth per crossed call) */
 } SSAInterval;
 
@@ -179,6 +162,30 @@ typedef struct SSAInterval {
 static inline int ra_coalesce_pos(const SSAInterval *iv)
 {
   return iv->coalesce_to >= 0 ? TCCIR_DECODE_VREG_POSITION(iv->coalesce_to) : -1;
+}
+
+/* A deferred PARAM source is read at its CALL, after the loop update. */
+static inline int ra_call_deferred_param_conflict(TCCIRState *ir, int call_idx,
+                                                  int32_t cur_vreg, int32_t partner_vreg,
+                                                  int def_pos)
+{
+  int cid = TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, &ir->compact_instructions[call_idx]));
+  for (int j = call_idx - 1; j >= 0; j--) {
+    IRQuadCompact *q = &ir->compact_instructions[j];
+    if (q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_FUNCCALLVAL) {
+      if (TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, q)) == cid)
+        break;
+    }
+    if (q->op != TCCIR_OP_FUNCPARAMVAL ||
+        TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, q)) != cid)
+      continue;
+    if (!tcc_ir_op_src1_has_vreg(ir, q))
+      continue;
+    int32_t vr = tcc_ir_op_src1_vreg(ir, q);
+    if (vr == partner_vreg || (vr == cur_vreg && j < def_pos))
+      return 1;
+  }
+  return 0;
 }
 
 /* Pre-allocation frame-pointer prediction.  The real decision is made after
@@ -271,6 +278,7 @@ typedef struct RAPhiCopy {
   int32_t dest_vreg;
   int32_t src_vreg;
   int btype;
+  uint8_t ldbl, is_complex, is_unsigned; /* the phi's operand type bits beyond btype */
   uint8_t emitted;
 } RAPhiCopy;
 
@@ -308,23 +316,8 @@ typedef struct RAPhiPredIndex
   IRPhiNode **phi; /* off[nb] entries */
   int *opidx;
 } RAPhiPredIndex;
-/* Memory-SSA is opt-in; see the comment at its use site in tcc_ir_ssa_regalloc. */
-TCC_DBG_ENV_FLAG(ra_mem_ssa_fwd, "TCC_MEM_SSA_FWD")
-TCC_DBG_ENV_FLAG(ra_mem_ssa_dump, "TCC_MEM_SSA_DUMP")
-TCC_DBG_ENV_FLAG(ra_mem_ssa_verify_on, "TCC_MEM_SSA")
 
-/* Gate + time + dump one flat-region pass, the shape every entry in the
- * pre-CFG cluster below shares.  `changed` receives the pass's return value so
- * the timing dump can report productivity (Phase 0.4 of
- * docs/plans/opt_pass_dedup_and_perf.md). */
-#define RA_FLAT_PASS(changed, name, cond, call)                                                                        \
-  do                                                                                                                   \
-  {                                                                                                                    \
-    (changed) = 0;                                                                                                     \
-    if (tcc_state && (cond) && !tcc_ir_opt_pass_disabled(name))                                                        \
-      TCC_PASS_TIMED(changed, name, (call));                                                                           \
-    tcc_ir_dump_after_pass(ir, name);                                                                                  \
-  } while (0)
+#define RA_FLAT_PASS(changed, name, cond, call) OPT_FLAT_PASS(ir, changed, name, cond, call)
 
 /* ============================================================================
  * Spill-driven live-range splitting
@@ -411,6 +404,19 @@ void ra_build_assign_hints(SSAInterval *intervals, int count,
                                   TCCIRState *ir, int max_vreg_pos);
 void ra_build_load_param_hints(SSAInterval *intervals, int count,
                                       TCCIRState *ir, int max_vreg_pos);
+/* Register numbers the integer class can hold: ARM's r0-r12 (r13-r15 are
+ * sp, lr, pc); x86_64's 16 GPRs (which of them are allocatable, the target's
+ * map says). */
+#ifdef TCC_TARGET_X86_64
+#define RA_NUM_INT_REGS 16
+#define RA_INT_K_MAX 12 /* allocatable: 7 caller-saved + 5 callee-saved */
+#else
+#define RA_INT_K_MAX 13
+#define RA_NUM_INT_REGS 13
+#endif
+#ifdef TCC_TARGET_X86_64
+void ra_build_two_address_hints(SSAInterval *intervals, int count, TCCIRState *ir, int max_vreg_pos);
+#endif
 void ra_build_bfi_hints(SSAInterval *intervals, int count,
                                TCCIRState *ir, int max_vreg_pos);
 void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
@@ -419,6 +425,8 @@ void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
 /* Defined in regalloc_scan.c. */
 void ra_alive_free(RaAliveInfo *info);
 int ra_alive_worth_building(TCCIRState *ir, const SSAInterval *intervals, int count);
+/* Defined in regalloc_entry.c. */
+void ra_remat_census(TCCIRState *ir, uint8_t *want, int **def_idx_out);
 void ra_alive_build(TCCIRState *ir, RaAliveInfo *info, int max_vreg_pos);
 void ra_widen_intervals_by_liveness(TCCIRState *ir, const RaVregIdx *vx, uint32_t *starts, uint32_t *ends,
                                     uint8_t *live_in_at_start);

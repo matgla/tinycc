@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -54,125 +55,92 @@ int nested_chain_level(const NestedFunc *callee)
   return cur_level >= callee_level ? cur_level - callee_level + 1 : 0;
 }
 
-/* Set up trampoline for a nested function whose address is being taken.
- * Creates chain slot and trampoline symbols if not yet created,
- * emits INIT_CHAIN_SLOT IR to store the callee's chain into the chain slot,
- * and replaces vtop->sym with the trampoline symbol. */
+/* A call of `fs` the function being compiled emits.  For a nested callee it
+ * counts the call in nb_real_calls (gen_function must know a real call
+ * survives) and returns the SET_CHAIN level, or -1 when none is needed: not
+ * nested.  A sibling (level 1) takes our incoming chain: on ARM it travels in
+ * IP, so it is set like any other (x86_64 keeps it in the register). */
+int nested_call_begin(Sym *fs, NestedFunc **nf_out)
+{
+  NestedFunc *nf = NULL;
+  int level = -1;
+  if (tcc_state->ir && fs && fs->a.nested_func)
+  {
+    nf = find_nested_func_by_sym(fs);
+    if (nf)
+      nf->nb_real_calls++;
+    level = nested_chain_level(nf);
+#ifdef TCC_TARGET_X86_64
+    /* a sibling's chain is our own, already in the register */
+    if (level == 1)
+      level = -1;
+#endif
+  }
+  if (nf_out)
+    *nf_out = nf;
+  return level;
+}
+
+/* SET_CHAIN for the call being emitted: R10 = the chain at `level`
+ * (nested_call_begin); level < 0: no chain to set. */
+void nested_emit_set_chain(int level)
+{
+  if (level < 0 || !tcc_state->ir)
+    return;
+  SValue src;
+  svalue_init(&src);
+  src.type.t = VT_INT;
+  src.r = VT_CONST;
+  src.c.i = level;
+  src.vr = -1;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_SET_CHAIN, &src, NULL, NULL);
+}
+
+/* The address of a nested function: a trampoline that loads the static chain
+ * and branches to it, written into a block of this frame (16 bytes; 24 on
+ * x86_64) when the
+ * address is taken (TCCIR_OP_INIT_CHAIN_SLOT), so each activation of a
+ * recursive or re-entered parent hands out its own frame.  vtop, the nested
+ * function's symbol, becomes the trampoline's address, which lives as long as
+ * this activation. */
 void setup_nested_func_trampoline(Sym *s)
 {
   NestedFunc *nf = find_nested_func_by_sym(s);
-  /* A body parsed for its diagnostics only (check_only) has no code to need
-   * a trampoline, and the chain slot and trampoline symbols would outlive it. */
+  /* A body parsed for its diagnostics only (check_only) has no code. */
   if (!nf || tcc_state->check_only)
     return;
 
   nf->trampoline_needed = 1;
+  if (!tcc_state->ir || NOEVAL_WANTED)
+    return;
 
-  /* Get the nested function's ELF name for symbol naming */
-  const char *func_name = get_tok_str(nf->sym->asm_label ? nf->sym->asm_label : nf->sym->v, NULL);
+#ifdef TCC_TARGET_X86_64
+  loc = (loc - 24) & -8; /* movabs r10; movabs r11; jmp *r11 (x86_64-gen.c) */
+#else
+  loc = (loc - 16) & -4;
+#endif
+  tcc_state->nested_tramp_floor = loc;
+  SValue target, packed, dest;
+  svalue_init(&target);
+  svalue_init(&packed);
+  svalue_init(&dest);
+  target.type.t = VT_FUNC;
+  target.r = VT_CONST | VT_SYM;
+  target.sym = nf->sym;
+  target.vr = -1;
+  packed.type.t = VT_LLONG;
+  packed.r = VT_CONST;
+  packed.c.i = (int64_t)loc * 256 + nested_chain_level(nf);
+  packed.vr = -1;
+  dest.type.t = VT_PTR;
+  dest.r = 0;
+  dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_INIT_CHAIN_SLOT, &target, &packed, &dest);
 
-  /* Create chain slot TCC symbol + ELF symbol in .data (if not already created) */
-  if (!nf->chain_slot_tcc_sym)
-  {
-    Section *data_sec = data_section;
-    addr_t offset = section_add(data_sec, 4, 4);
-
-    char chain_name[256];
-    snprintf(chain_name, sizeof(chain_name), "__chain_%s", func_name);
-    int elf_idx =
-        put_elf_sym(symtab_section, offset, 4, ELFW(ST_INFO)(STB_LOCAL, STT_OBJECT), 0, data_sec->sh_num, chain_name);
-
-    /* Initialize to 0 */
-    memset(data_sec->data + offset, 0, 4);
-
-    /* Create a TCC Sym so greloc/load_full_const can work with it */
-    Sym *cs_sym = sym_malloc();
-    memset(cs_sym, 0, sizeof(*cs_sym));
-    cs_sym->v = anon_sym++;
-    cs_sym->type.t = VT_INT;
-    cs_sym->r = VT_CONST | VT_SYM;
-    cs_sym->c = elf_idx;
-    nf->chain_slot_tcc_sym = cs_sym;
-  }
-
-  /* Create trampoline TCC symbol + ELF symbol in .text (if not already created) */
-  if (!nf->trampoline_tcc_sym)
-  {
-    Section *text_sec = cur_text_section;
-    char tramp_name[256];
-    snprintf(tramp_name, sizeof(tramp_name), "__tramp_%s", func_name);
-
-    /* Placeholder: offset and size will be updated when trampoline code is emitted */
-    int elf_idx =
-        put_elf_sym(symtab_section, 0, 0, ELFW(ST_INFO)(STB_LOCAL, STT_FUNC), 0, text_sec->sh_num, tramp_name);
-
-    Sym *tr_sym = sym_malloc();
-    memset(tr_sym, 0, sizeof(*tr_sym));
-    tr_sym->v = anon_sym++;
-    tr_sym->type.t = VT_FUNC;
-    tr_sym->r = VT_CONST | VT_SYM;
-    tr_sym->c = elf_idx;
-    nf->trampoline_tcc_sym = tr_sym;
-  }
-
-  /* Emit INIT_CHAIN_SLOT IR: store parent FP to chain slot at runtime */
-  if (tcc_state->ir && !NOEVAL_WANTED)
-  {
-    SValue src, dest;
-    svalue_init(&src);
-    svalue_init(&dest);
-    /* src carries the chain slot symbol so the codegen can emit a
-     * LDR + STR sequence with the correct relocation */
-    src.type.t = VT_INT;
-    src.r = VT_CONST | VT_SYM;
-    src.sym = nf->chain_slot_tcc_sym;
-    src.c.i = 0;
-    src.vr = -1;
-    dest.type.t = VT_INT;
-    dest.r = 0;
-    dest.vr = -1;
-    SValue level;
-    svalue_init(&level);
-    level.type.t = VT_INT;
-    level.r = VT_CONST;
-    level.c.i = nested_chain_level(nf);
-    level.vr = -1;
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_INIT_CHAIN_SLOT, &src, &level, &dest);
-  }
-
-  /* Replace the function symbol with the trampoline symbol */
-  vtop->sym = nf->trampoline_tcc_sym;
-}
-
-/* Emit trampoline code for a nested function that needs it */
-static void emit_trampoline_for_nested_func(NestedFunc *nf)
-{
-  /* Arch-specific: emit trampoline machine code + relocations.
-   * Returns the entry address (may include arch-specific bits, e.g. Thumb). */
-  addr_t entry_addr = gen_nested_func_trampoline(nf->chain_slot_tcc_sym, nf->sym);
-
-  /* Update the ELF symbol for the trampoline to point to actual code location */
-  {
-    ElfSym *esym = elfsym(nf->trampoline_tcc_sym);
-    if (esym)
-    {
-      esym->st_value = entry_addr;
-      esym->st_size = ind - (entry_addr & ~1u);
-    }
-  }
-}
-
-/* Emit all trampolines needed for nested functions in this parent */
-static void emit_all_trampolines(void)
-{
-  for (int i = 0; i < tcc_state->nb_nested_funcs; i++)
-  {
-    NestedFunc *nf = tcc_state->nested_funcs[i];
-    if (nf->trampoline_needed)
-    {
-      emit_trampoline_for_nested_func(nf);
-    }
-  }
+  vtop->r = 0;
+  vtop->vr = dest.vr;
+  vtop->sym = NULL;
+  vtop->c.i = 0;
 }
 
 /* Saved state for parent function when compiling nested functions */
@@ -250,6 +218,16 @@ typedef struct NestedProto
 } NestedProto;
 static vector(NestedProto) nested_protos;
 
+/* A block-scope `auto` prototype makes its nested function up front (the Sym,
+ * the NestedFunc), so a use before the definition passes the static chain;
+ * the definition in that block adopts it. */
+typedef struct NestedAuto
+{
+  NestedFunc *nf;
+  int level; /* local_scope of the block */
+} NestedAuto;
+static vector(NestedAuto) nested_autos;
+
 static void nested_link(Sym *s, int level)
 {
   TokenSym *ts = tok_ensure(s->v);
@@ -300,7 +278,8 @@ static NestedFunc *nested_func_index_of(Sym *s, int from)
 void nested_define(NestedFunc *nf)
 {
   Sym *s = nf->sym;
-  nested_link(s, local_scope);
+  if (!nested_linked_since(0, s)) /* an `auto` prototype linked it */
+    nested_link(s, local_scope);
   for (size_t i = 0; i < nested_protos.size; i++)
   {
     NestedProto p = nested_protos.data[i];
@@ -330,6 +309,41 @@ void nested_note_block_proto(int v)
   vector_push_back(&nested_protos, ((NestedProto){v, local_scope, tcc_state->nb_nested_funcs}));
 }
 
+void nested_auto_declare(NestedFunc *nf)
+{
+  nested_link(nf->sym, local_scope);
+  vector_push_back(&nested_autos, ((NestedAuto){nf, local_scope}));
+}
+
+/* The nested function an `auto` prototype of V in this block declared and
+ * nothing defined yet, or NULL. */
+NestedFunc *nested_auto_find(int v)
+{
+  for (size_t i = 0; i < nested_autos.size; i++)
+    if (nested_autos.data[i].level == local_scope && nested_autos.data[i].nf->sym->v == v)
+      return nested_autos.data[i].nf;
+  return NULL;
+}
+
+void nested_auto_defined(NestedFunc *nf)
+{
+  for (size_t i = 0; i < nested_autos.size; i++)
+    if (nested_autos.data[i].nf == nf)
+    {
+      memmove(&nested_autos.data[i], &nested_autos.data[i + 1], (nested_autos.size - i - 1) * sizeof(NestedAuto));
+      nested_autos.size--;
+      return;
+    }
+}
+
+/* The end of a block: each `auto` prototype in it has its definition. */
+void nested_auto_check(int level)
+{
+  for (size_t i = 0; i < nested_autos.size; i++)
+    if (nested_autos.data[i].level >= level)
+      tcc_error("nested function '%s' declared but never defined", get_tok_str(nested_autos.data[i].nf->sym->v, NULL));
+}
+
 void nested_scope_end(int level)
 {
   while (nested_links.size && nested_links.data[nested_links.size - 1].level >= level &&
@@ -337,6 +351,8 @@ void nested_scope_end(int level)
     nested_unlink(nested_links.data[--nested_links.size].s);
   while (nested_protos.size && nested_protos.data[nested_protos.size - 1].level >= level)
     nested_protos.size--;
+  while (nested_autos.size && nested_autos.data[nested_autos.size - 1].level >= level)
+    nested_autos.size--;
 }
 
 /* A function at file scope starts with no nested function bound. */
@@ -344,12 +360,144 @@ void nested_names_reset(void)
 {
   nested_unlink_to(0);
   nested_protos.size = 0;
+  nested_autos.size = 0;
 }
 
 void nested_names_free(void)
 {
   vector_cleanup(&nested_links);
   vector_cleanup(&nested_protos);
+  vector_cleanup(&nested_autos);
+}
+
+/* Room for one more entry in a NestedFunc table of n entries and capacity
+ * *cap: the new capacity for its arrays, or 0 when they have room. */
+static int nested_table_grow(int n, int *cap)
+{
+  if (n < *cap)
+    return 0;
+  *cap = *cap ? *cap * 2 : 8;
+  return *cap;
+}
+
+#define NESTED_TABLE_RESIZE(arr, cap) ((arr) = tcc_realloc((arr), (size_t)(cap) * sizeof(*(arr))))
+
+/* A new capture entry of nf, its fields to be filled: its index. */
+int nested_capture_add(NestedFunc *nf)
+{
+  int cap = nested_table_grow(nf->nb_captured, &nf->cap_captured);
+  if (cap)
+  {
+    NESTED_TABLE_RESIZE(nf->captured_offsets, cap);
+    NESTED_TABLE_RESIZE(nf->captured_tokens, cap);
+    NESTED_TABLE_RESIZE(nf->captured_vregs, cap);
+    NESTED_TABLE_RESIZE(nf->captured_types, cap);
+    NESTED_TABLE_RESIZE(nf->captured_size_of, cap);
+    NESTED_TABLE_RESIZE(nf->captured_chain_depth, cap);
+    NESTED_TABLE_RESIZE(nf->captured_overalign, cap);
+  }
+  nf->captured_overalign[nf->nb_captured] = 0;
+  nf->captured_size_of[nf->nb_captured] = NULL;
+  return nf->nb_captured++;
+}
+
+/* A parent's variably modified type named in the body: the run-time size of
+   each VLA dimension lives in a slot of the declaring frame, read through the
+   static chain like a captured variable (vla_size_slot). */
+static void nested_capture_vla_sizes(NestedFunc *nf, const CType *type)
+{
+  while ((type->t & VT_BTYPE) == VT_PTR)
+  {
+    const Sym *ref = type->ref;
+    if (type->t & VT_VLA)
+    {
+      NestedFunc *up = nf->parent_nf;
+      int offset = ref->c, depth = 1, i, c;
+      for (i = 0; i < nf->nb_captured; i++)
+        if (nf->captured_size_of[i] == ref)
+          break;
+      if (i == nf->nb_captured)
+      {
+        for (i = 0; up && i < up->nb_captured; i++)
+          if (up->captured_size_of[i] == ref)
+          {
+            offset = up->captured_offsets[i];
+            depth = up->captured_chain_depth[i] + 1;
+            up->needs_chain_save = 1;
+            if (tcc_state->ir && tcc_state->ir->has_static_chain)
+              tcc_state->ir->needs_chain_save = 1;
+            break;
+          }
+        c = nested_capture_add(nf);
+        nf->captured_vregs[c] = -1;
+        nf->captured_offsets[c] = offset;
+        nf->captured_tokens[c] = 0;
+        nf->captured_types[c] = *vla_size_ctype();
+        nf->captured_chain_depth[c] = depth;
+        nf->captured_size_of[c] = ref;
+      }
+    }
+    type = &ref->type;
+  }
+  if ((type->t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(type))
+    for (Sym *m = sym_first(type->ref); m; m = m->next)
+      nested_capture_vla_sizes(nf, &m->type);
+}
+
+/* The frame offset to read the size slot of VLA dimension `ref` at: its own
+   c, or in a nested function the capture standing for the parent's. */
+int vla_size_slot(const Sym *ref)
+{
+  const NestedFunc *nf = tcc_state->current_nested_func;
+  if (nf && tcc_state->ir)
+    for (int i = 0; i < nf->nb_captured && i < tcc_state->ir->captured_count; i++)
+      if (nf->captured_size_of[i] == ref)
+        return tcc_state->ir->captures[i].vbase;
+  return ref->c;
+}
+
+void nested_parent_typedef_add(NestedFunc *nf, int v, const CType *type)
+{
+  int cap = nested_table_grow(nf->nb_parent_typedefs, &nf->cap_parent_typedefs);
+  if (cap)
+  {
+    NESTED_TABLE_RESIZE(nf->parent_typedef_tokens, cap);
+    NESTED_TABLE_RESIZE(nf->parent_typedef_types, cap);
+  }
+  nf->parent_typedef_tokens[nf->nb_parent_typedefs] = v;
+  nf->parent_typedef_types[nf->nb_parent_typedefs] = *type;
+  nf->nb_parent_typedefs++;
+}
+
+void nested_parent_enum_add(NestedFunc *nf, int v, const CType *type, long long val)
+{
+  int cap = nested_table_grow(nf->nb_parent_enums, &nf->cap_parent_enums);
+  if (cap)
+  {
+    NESTED_TABLE_RESIZE(nf->parent_enum_tokens, cap);
+    NESTED_TABLE_RESIZE(nf->parent_enum_types, cap);
+    NESTED_TABLE_RESIZE(nf->parent_enum_vals, cap);
+  }
+  nf->parent_enum_tokens[nf->nb_parent_enums] = v;
+  nf->parent_enum_types[nf->nb_parent_enums] = *type;
+  nf->parent_enum_vals[nf->nb_parent_enums] = val;
+  nf->nb_parent_enums++;
+}
+
+void nested_parent_static_add(NestedFunc *nf, Sym *s)
+{
+  int cap = nested_table_grow(nf->nb_parent_statics, &nf->cap_parent_statics);
+  if (cap)
+    NESTED_TABLE_RESIZE(nf->parent_static_syms, cap);
+  nf->parent_static_syms[nf->nb_parent_statics++] = s;
+}
+
+void nested_parent_tag_add(NestedFunc *nf, Sym *tag)
+{
+  int cap = nested_table_grow(nf->nb_parent_struct_tags, &nf->cap_parent_struct_tags);
+  if (cap)
+    NESTED_TABLE_RESIZE(nf->parent_struct_tag_syms, cap);
+  nf->parent_struct_tag_syms[nf->nb_parent_struct_tags++] = tag;
 }
 
 void nested_func_release(NestedFunc *nf)
@@ -362,6 +510,36 @@ void nested_func_release(NestedFunc *nf)
   tcc_free(nf->def_vis);
   nf->def_vis = NULL;
   nf->nb_def_vis = 0;
+  tcc_free(nf->captured_offsets);
+  tcc_free(nf->captured_tokens);
+  tcc_free(nf->captured_vregs);
+  tcc_free(nf->captured_types);
+  tcc_free(nf->captured_size_of);
+  tcc_free(nf->captured_chain_depth);
+  tcc_free(nf->captured_overalign);
+  nf->captured_overalign = NULL;
+  nf->captured_offsets = nf->captured_tokens = nf->captured_vregs = nf->captured_chain_depth = NULL;
+  nf->captured_types = NULL;
+  nf->captured_size_of = NULL;
+  nf->nb_captured = nf->cap_captured = 0;
+  tcc_free(nf->parent_typedef_tokens);
+  tcc_free(nf->parent_typedef_types);
+  nf->parent_typedef_tokens = NULL;
+  nf->parent_typedef_types = NULL;
+  nf->nb_parent_typedefs = nf->cap_parent_typedefs = 0;
+  tcc_free(nf->parent_enum_tokens);
+  tcc_free(nf->parent_enum_types);
+  tcc_free(nf->parent_enum_vals);
+  nf->parent_enum_tokens = NULL;
+  nf->parent_enum_types = NULL;
+  nf->parent_enum_vals = NULL;
+  nf->nb_parent_enums = nf->cap_parent_enums = 0;
+  tcc_free(nf->parent_static_syms);
+  nf->parent_static_syms = NULL;
+  nf->nb_parent_statics = nf->cap_parent_statics = 0;
+  tcc_free(nf->parent_struct_tag_syms);
+  nf->parent_struct_tag_syms = NULL;
+  nf->nb_parent_struct_tags = nf->cap_parent_struct_tags = 0;
 }
 
 /* What compile_nested_functions binds for one body: the parent's labels,
@@ -373,10 +551,12 @@ typedef struct NestedEnv
   int live;
   size_t link_mark;
   Sym *storage; /* the typedef and enumeration constant copies */
-  Sym *idents[2 * MAX_CAPTURED_VARS];
+  Sym **idents; /* owned, like static_prev and tag_prev (nested_env_leave) */
   int nb_idents;
-  Sym *static_prev[MAX_CAPTURED_VARS];
-  Sym *tag_prev[MAX_CAPTURED_VARS];
+  Sym **static_prev;
+  Sym **tag_prev;
+  int *static_scope; /* the parent's sym_scope of each, restored at unlink */
+  int *tag_scope;
 } NestedEnv;
 static NestedEnv *nested_env; /* the body being compiled */
 
@@ -394,6 +574,18 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
   memset(e, 0, sizeof(*e));
   e->nf = nf;
   e->live = 1;
+  if (nf->nb_parent_typedefs + nf->nb_parent_enums)
+    e->idents = tcc_malloc((size_t)(nf->nb_parent_typedefs + nf->nb_parent_enums) * sizeof(Sym *));
+  if (nf->nb_parent_statics)
+  {
+    e->static_prev = tcc_malloc((size_t)nf->nb_parent_statics * sizeof(Sym *));
+    e->static_scope = tcc_malloc((size_t)nf->nb_parent_statics * sizeof(int));
+  }
+  if (nf->nb_parent_struct_tags)
+  {
+    e->tag_prev = tcc_malloc((size_t)nf->nb_parent_struct_tags * sizeof(Sym *));
+    e->tag_scope = tcc_malloc((size_t)nf->nb_parent_struct_tags * sizeof(int));
+  }
 
   /* parent addr-taken labels, so &&label in the body finds them */
   for (int j = 0; j < nf->nb_addr_labels; j++)
@@ -442,6 +634,8 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
   {
     Sym *ss = nf->parent_static_syms[j];
     e->static_prev[j] = ss->prev_tok;
+    e->static_scope[j] = ss->sym_scope;
+    ss->sym_scope = -1; /* below every scope of the body: it may be shadowed */
     nested_ident_link(ss);
   }
 
@@ -452,6 +646,8 @@ static void nested_env_enter(NestedEnv *e, NestedFunc *nf)
     Sym *tag = nf->parent_struct_tag_syms[j];
     int tv = tag->v & ~SYM_STRUCT;
     e->tag_prev[j] = NULL;
+    e->tag_scope[j] = tag->sym_scope;
+    tag->sym_scope = -1;
     if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT))
     {
       e->tag_prev[j] = sym_tag_head(tv);
@@ -474,6 +670,7 @@ static void nested_env_unlink(NestedEnv *e)
     int tv = tag->v & ~SYM_STRUCT;
     if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT) && sym_tag_head(tv) == tag)
       sym_set_tag_head(tv, e->tag_prev[j]);
+    tag->sym_scope = e->tag_scope[j];
   }
   for (int j = nf->nb_parent_statics - 1; j >= 0; j--)
   {
@@ -482,6 +679,7 @@ static void nested_env_unlink(NestedEnv *e)
     if (tsi->sym_identifier == ss)
       tsi->sym_identifier = ss->prev_tok;
     ss->prev_tok = e->static_prev[j];
+    ss->sym_scope = e->static_scope[j];
   }
   for (int j = e->nb_idents - 1; j >= 0; j--)
   {
@@ -509,6 +707,14 @@ static void nested_env_leave(NestedEnv *e)
     s = next;
   }
   e->storage = NULL;
+  tcc_free(e->idents);
+  tcc_free(e->static_prev);
+  tcc_free(e->tag_prev);
+  tcc_free(e->static_scope);
+  tcc_free(e->tag_scope);
+  e->static_scope = e->tag_scope = NULL;
+  e->idents = e->static_prev = e->tag_prev = NULL;
+  e->nb_idents = 0;
 }
 
 /* A nested function defined in the body being compiled sees, besides the
@@ -525,35 +731,22 @@ void nested_record_inherited(NestedFunc *nf)
     if (sym_find(s->v) != s)
       continue;
     if (IS_ENUM_VAL(s->type.t))
-    {
-      if (nf->nb_parent_enums < MAX_CAPTURED_VARS)
-      {
-        nf->parent_enum_tokens[nf->nb_parent_enums] = s->v;
-        nf->parent_enum_types[nf->nb_parent_enums] = s->type;
-        nf->parent_enum_vals[nf->nb_parent_enums] = sym_enum_val(s);
-        nf->nb_parent_enums++;
-      }
-    }
-    else if (nf->nb_parent_typedefs < MAX_CAPTURED_VARS)
-    {
-      nf->parent_typedef_tokens[nf->nb_parent_typedefs] = s->v;
-      nf->parent_typedef_types[nf->nb_parent_typedefs] = s->type;
-      nf->nb_parent_typedefs++;
-    }
+      nested_parent_enum_add(nf, s->v, &s->type, sym_enum_val(s));
+    else
+      nested_parent_typedef_add(nf, s->v, &s->type);
   }
   for (int j = 0; j < e->nf->nb_parent_statics; j++)
   {
     Sym *s = e->nf->parent_static_syms[j];
-    if (sym_find(s->v) == s && nf->nb_parent_statics < MAX_CAPTURED_VARS)
-      nf->parent_static_syms[nf->nb_parent_statics++] = s;
+    if (sym_find(s->v) == s)
+      nested_parent_static_add(nf, s);
   }
   for (int j = 0; j < e->nf->nb_parent_struct_tags; j++)
   {
     Sym *tag = e->nf->parent_struct_tag_syms[j];
     int tv = tag->v & ~SYM_STRUCT;
-    if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT) && sym_tag_head(tv) == tag &&
-        nf->nb_parent_struct_tags < MAX_CAPTURED_VARS)
-      nf->parent_struct_tag_syms[nf->nb_parent_struct_tags++] = tag;
+    if ((unsigned)(tv - TOK_IDENT) < (unsigned)(tok_ident - TOK_IDENT) && sym_tag_head(tv) == tag)
+      nested_parent_tag_add(nf, tag);
   }
 }
 
@@ -583,6 +776,7 @@ void compile_nested_functions(Sym *parent_sym)
   saved.ir = tcc_state->ir;
   NestedFunc *saved_current_nf = tcc_state->current_nested_func;
   saved.loc = loc;
+  const int saved_tramp_floor = tcc_state->nested_tramp_floor;
   saved.ind = ind;
   saved.rsym = rsym;
   saved.func_ind = func_ind;
@@ -683,6 +877,7 @@ void compile_nested_functions(Sym *parent_sym)
   tcc_state->ir = saved.ir;
   tcc_state->current_nested_func = saved_current_nf;
   loc = saved.loc;
+  tcc_state->nested_tramp_floor = saved_tramp_floor;
   /* NOTE: do NOT restore ind - nested func code is in .text and
      the parent's codegen will emit at the CURRENT ind (after nested funcs) */
   rsym = saved.rsym;
@@ -708,10 +903,6 @@ void compile_nested_functions(Sym *parent_sym)
   /* Restore debug state for parent function */
   tcc_debug_restore_state(tcc_state, saved_debug_info, saved_debug_root);
 
-  /* Emit trampolines for nested functions whose address was taken.
-   * Must be done before clearing the nested funcs list. */
-  emit_all_trampolines();
-
   /* Clear nested funcs list after compiling */
   tcc_state->nb_nested_funcs = 0;
 }
@@ -719,6 +910,22 @@ void compile_nested_functions(Sym *parent_sym)
 /* Track which nested function is currently being prescanned.
  * This is needed for multi-level nesting to establish parent-child links. */
 static NestedFunc *prescan_current_nf = NULL;
+
+/* A nested function reaches a parent local through the static chain, so a
+ * store to it never passes through vstore/gaddrof on the parent's
+ * local_stack, and its body is compiled only after the parent's code.  A
+ * captured variable may therefore be written behind its const_init
+ * buffer's back.  Forget the buffer here, at definition time, before any
+ * later parent statement can fold from the initializer bytes.  Any
+ * capture, not just a write: a child may capture it read-only while a
+ * grandchild writes it, and this prescan is the only point that still
+ * sees the parent's local_stack. */
+static void nested_forget_const_init(Sym *s)
+{
+  SymLocalFacts *f = sym_facts_peek(s);
+  if (f && f->const_init_data && f->const_init_valid && !f->const_init_in_progress)
+    f->const_init_valid = 0;
+}
 
 /* Pre-scan a nested function's token stream to identify captured parent variables.
  * This is called during parsing of the parent function, before the parent's block
@@ -760,8 +967,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
    * not: they are scoped, so a token is captured whenever it resolves in the
    * parent and the nested function's own scope rules pick its local where one
    * is visible (unary() tries sym_find before captured_tokens). */
-  int shadowed_toks[MAX_CAPTURED_VARS];
-  int nb_shadowed = 0;
+  scoped_vector(int) shadowed_toks = {0};
   /* Parameter names shadow parent variables of the same name */
   {
     Sym *ref = nf->sym ? nf->sym->type.ref : NULL;
@@ -770,8 +976,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       for (Sym *param = sym_first(ref); param; param = param->next)
       {
         int pv = param->v & ~SYM_FIELD;
-        if (pv >= TOK_IDENT && nb_shadowed < MAX_CAPTURED_VARS)
-          shadowed_toks[nb_shadowed++] = pv;
+        if (pv >= TOK_IDENT)
+          vector_push_back(&shadowed_toks, pv);
       }
     }
   }
@@ -788,12 +994,16 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     case TOK_CUINT:
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
+    case TOK_CHALF:
+    case TOK_CBF16:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -804,6 +1014,10 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
+    case TOK_CBITINT:
+    case TOK_CUBITINT:
 #if LONG_SIZE == 8
     case TOK_CLONG:
     case TOK_CULONG:
@@ -822,6 +1036,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       break;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {
@@ -838,13 +1054,14 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       /* Skip tokens that are shadowed by parameters or local declarations —
        * these are NOT genuine captures of parent variables. */
       int is_shadowed = 0;
-      for (int si = 0; si < nb_shadowed; si++)
-        if (shadowed_toks[si] == t) { is_shadowed = 1; break; }
+      for (int si = 0; si < (int)shadowed_toks.size; si++)
+        if (shadowed_toks.data[si] == t) { is_shadowed = 1; break; }
 
       /* Look up this identifier in parent's local stack */
       Sym *s = !is_shadowed ? sym_find2(parent_local_stack, t) : NULL;
-      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_PARAM)))
+      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_VALMASK) == VT_LLOCAL || (s->r & VT_PARAM)))
       {
+        nested_forget_const_init(s);
         /* Mark as address-taken to force stack allocation */
         s->a.addrtaken = 1;
         s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ; /* -Wunused-*: captured */
@@ -863,15 +1080,18 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
             break;
           }
         }
-        if (!already_captured && nf->nb_captured < MAX_CAPTURED_VARS)
+        if (!already_captured)
         {
-          nf->captured_vregs[nf->nb_captured] = s->vreg;
-          nf->captured_offsets[nf->nb_captured] = s->c;
-          nf->captured_tokens[nf->nb_captured] = t;
-          nf->captured_types[nf->nb_captured] = s->type;
-          nf->captured_chain_depth[nf->nb_captured] = 1; /* direct parent */
-          nf->nb_captured++;
+          int c = nested_capture_add(nf);
+          nf->captured_vregs[c] = s->vreg;
+          nf->captured_offsets[c] = s->c;
+          nf->captured_tokens[c] = t;
+          nf->captured_types[c] = s->type;
+          nf->captured_chain_depth[c] = 1; /* direct parent */
+          if ((s->r & VT_VALMASK) == VT_LLOCAL)
+            nf->captured_overalign[c] = s->a.aligned;
         }
+        nested_capture_vla_sizes(nf, &s->type);
       }
       /* Not found in parent locals — search parent's own captured vars.
        * level1 captured 'a' from main with depth 1, so level2 inherits
@@ -894,23 +1114,32 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
             if (dup)
               break;
 
-            nf->captured_offsets[nf->nb_captured] = parent_nf->captured_offsets[j];
-            nf->captured_tokens[nf->nb_captured] = t;
-            nf->captured_types[nf->nb_captured] = parent_nf->captured_types[j];
-            nf->captured_vregs[nf->nb_captured] = parent_nf->captured_vregs[j];
-            nf->captured_chain_depth[nf->nb_captured] = parent_nf->captured_chain_depth[j] + 1;
+            int c = nested_capture_add(nf);
+            nf->captured_offsets[c] = parent_nf->captured_offsets[j];
+            nf->captured_tokens[c] = t;
+            nf->captured_types[c] = parent_nf->captured_types[j];
+            nf->captured_overalign[c] = parent_nf->captured_overalign[j];
+            nf->captured_vregs[c] = parent_nf->captured_vregs[j];
+            nf->captured_chain_depth[c] = parent_nf->captured_chain_depth[j] + 1;
             /* Child needs multi-hop → parent must save chain at FP-4 */
-            if (nf->captured_chain_depth[nf->nb_captured] > 1)
+            if (nf->captured_chain_depth[c] > 1)
             {
               parent_nf->needs_chain_save = 1;
               /* Also update parent's IR if it's currently being compiled */
               if (tcc_state->ir && tcc_state->ir->has_static_chain)
                 tcc_state->ir->needs_chain_save = 1;
             }
-            nf->nb_captured++;
+            nested_capture_vla_sizes(nf, &nf->captured_types[c]);
             break;
           }
         }
+      }
+
+      /* a variably modified typedef of the parent: its size slots */
+      {
+        Sym *d = is_shadowed ? NULL : sym_find(t);
+        if (d && (d->type.t & VT_TYPEDEF))
+          nested_capture_vla_sizes(nf, &d->type);
       }
 
       /* Non-local goto detection: if previous token was TOK_GOTO
@@ -918,12 +1147,14 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
        * record it as a non-local goto target. */
       if (prev_tok == TOK_GOTO)
       {
+        int found_nlgoto = 0;
         /* Search parent's local_label_stack for this token */
         Sym *lbl;
         for (lbl = local_label_stack; lbl; lbl = lbl->prev)
         {
           if (lbl->v == t && (lbl->r == LABEL_DECLARED || lbl->r == LABEL_FORWARD || lbl->r == LABEL_DEFINED))
           {
+            found_nlgoto = 1;
             /* Found a matching __label__ in parent - record as non-local goto target */
             if (nf->nb_nlgotos < MAX_NONLOCAL_GOTOS)
             {
@@ -945,19 +1176,68 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
                 /* Also add the jmp_buf as a captured variable so the nested function
                  * can access it via the static chain. Use a synthetic token that won't
                  * collide with real variables. We use negative token values. */
-                if (nf->nb_captured < MAX_CAPTURED_VARS)
                 {
-                  nf->captured_vregs[nf->nb_captured] = -1;
-                  nf->captured_offsets[nf->nb_captured] = lbl->c;
+                  int c = nested_capture_add(nf);
+                  nf->captured_vregs[c] = -1;
+                  nf->captured_offsets[c] = lbl->c;
                   /* Use the label token itself as captured token - it won't collide with
                    * variables because labels and variables are in different namespaces */
-                  nf->captured_tokens[nf->nb_captured] = -t; /* negative = non-local goto buf */
+                  nf->captured_tokens[c] = -t; /* negative = non-local goto buf */
                   CType buf_type;
                   buf_type.t = VT_INT; /* placeholder type for the buffer */
                   buf_type.ref = NULL;
-                  nf->captured_types[nf->nb_captured] = buf_type;
-                  nf->captured_chain_depth[nf->nb_captured] = 1; /* direct parent */
-                  nf->nb_captured++;
+                  nf->captured_types[c] = buf_type;
+                  nf->captured_chain_depth[c] = 1; /* direct parent */
+                }
+              }
+            }
+            break;
+          }
+        }
+        /* Not a direct parent label: inherit a non-local goto target recorded by
+         * an enclosing nested function and chain its jmp_buf capture one hop deeper. */
+        if (!found_nlgoto && nf->parent_nf)
+        {
+          NestedFunc *parent_nf = nf->parent_nf;
+          for (int ngi = 0; ngi < parent_nf->nb_nlgotos; ngi++)
+          {
+            if (parent_nf->nlgoto_label_tokens[ngi] != t)
+              continue;
+            if (nf->nb_nlgotos < MAX_NONLOCAL_GOTOS)
+            {
+              int dup = 0;
+              for (int k = 0; k < nf->nb_nlgotos; k++)
+                if (nf->nlgoto_label_tokens[k] == t)
+                {
+                  dup = 1;
+                  break;
+                }
+              if (!dup)
+              {
+                int pj = -1;
+                for (int j = 0; j < parent_nf->nb_captured; j++)
+                  if (parent_nf->captured_tokens[j] == -t)
+                  {
+                    pj = j;
+                    break;
+                  }
+                if (pj >= 0)
+                {
+                  nf->nlgoto_label_tokens[nf->nb_nlgotos] = t;
+                  nf->nlgoto_buf_offsets[nf->nb_nlgotos] = parent_nf->nlgoto_buf_offsets[ngi];
+                  nf->nb_nlgotos++;
+                  int c = nested_capture_add(nf);
+                  nf->captured_vregs[c] = -1;
+                  nf->captured_offsets[c] = parent_nf->captured_offsets[pj];
+                  nf->captured_tokens[c] = -t;
+                  nf->captured_types[c] = parent_nf->captured_types[pj];
+                  nf->captured_chain_depth[c] = parent_nf->captured_chain_depth[pj] + 1;
+                  if (nf->captured_chain_depth[c] > 1)
+                  {
+                    parent_nf->needs_chain_save = 1;
+                    if (tcc_state->ir && tcc_state->ir->has_static_chain)
+                      tcc_state->ir->needs_chain_save = 1;
+                  }
                 }
               }
             }
@@ -1018,12 +1298,16 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     case TOK_CUINT:
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
+    case TOK_CHALF:
+    case TOK_CBF16:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1034,6 +1318,10 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
+    case TOK_CBITINT:
+    case TOK_CUBITINT:
 #if LONG_SIZE == 8
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1052,6 +1340,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
       break;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {
@@ -1065,8 +1355,9 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     if (t >= TOK_IDENT)
     {
       Sym *s = sym_find2(parent_local_stack, t);
-      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_PARAM)))
+      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_VALMASK) == VT_LLOCAL || (s->r & VT_PARAM)))
       {
+        nested_forget_const_init(s);
         s->a.addrtaken = 1;
         s->ymod |= SYM_UNUSED_REF | SYM_UNUSED_READ; /* -Wunused-*: captured */
         if (tcc_state->ir && s->vreg >= 0)
@@ -1078,14 +1369,16 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
             already = 1;
             break;
           }
-        if (!already && nf->nb_captured < MAX_CAPTURED_VARS)
+        if (!already)
         {
-          nf->captured_vregs[nf->nb_captured] = s->vreg;
-          nf->captured_offsets[nf->nb_captured] = s->c;
-          nf->captured_tokens[nf->nb_captured] = t;
-          nf->captured_types[nf->nb_captured] = s->type;
-          nf->captured_chain_depth[nf->nb_captured] = 1;
-          nf->nb_captured++;
+          int c = nested_capture_add(nf);
+          nf->captured_vregs[c] = s->vreg;
+          nf->captured_offsets[c] = s->c;
+          nf->captured_tokens[c] = t;
+          nf->captured_types[c] = s->type;
+          nf->captured_chain_depth[c] = 1;
+          if ((s->r & VT_VALMASK) == VT_LLOCAL)
+            nf->captured_overalign[c] = s->a.aligned;
         }
       }
     }

@@ -1,0 +1,11 @@
+rw 1 a0b 124 -3 0
+signed 1 a0b 124 7 0
+bool 1 a0b 124 7 1
+whole 1 a0c 124 7 1
+wide 5 1abce 7ef 155 2a
+cut 5 1abce 7ef 1ff 2a
+through 5 1abde 7ef 1ff 7f
+0 1
+goto 5 1abde 7f1 1ff 7f
+local 2 1abde
+little 5 1abce 7ef

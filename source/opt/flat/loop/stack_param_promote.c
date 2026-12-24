@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "licm.h"
@@ -15,7 +25,7 @@
 #include "core.h"
 #include "pool.h"
 #include "vreg.h"
-#include "arm_regalloc.h"
+#include "source/ir/regalloc.h"
 #include "memory/vector.h"
 #include <string.h>
 
@@ -94,7 +104,7 @@ int tcc_ir_loop_call_promotion_budget(TCCIRState *ir, IRLoops *loops)
   }
   LoopParamSpans_cleanup(&spans);
   LoopParamCounts_cleanup(&counts);
-  int available = tcc_ir_callee_saved_capacity(ir, arm_get_regalloc_target());
+  int available = tcc_ir_callee_saved_capacity(ir, tcc_gen_machine_regalloc_target());
   return available - peak;
 }
 
@@ -106,6 +116,7 @@ static IRQuadCompact create_assign_instr(TCCIRState *ir, int32_t dest_vreg, IROp
 {
   IRQuadCompact q = {0};
   q.op = TCCIR_OP_ASSIGN;
+  q.orig_index = tcc_ir_fresh_orig_index(ir);
 
   /* ASSIGN has dest (slot 0) and src1 (slot 1) */
   /* Allocate operand pool space for both operands */

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -144,6 +154,13 @@ int tcc_ir_vreg_alloc_var(TCCIRState *ir)
   const int next_var_vr = ir->next_local_variable;
   ++ir->next_local_variable;
   return TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_VAR, next_var_vr);
+}
+
+/* A fresh interval: what an allocation starts from (ir/tir.c). */
+void tcc_ir_vreg_interval_default(IRLiveInterval *iv)
+{
+  memset(iv, 0, sizeof *iv);
+  ir_vreg_intervals_init(iv, 1);
 }
 
 /* Allocate a parameter virtual register */
@@ -389,7 +406,7 @@ void tcc_ir_vreg_type_set_fp(TCCIRState *ir, int vreg, int is_float, int is_doub
   {
     interval->is_float = is_float;
     interval->is_double = is_double;
-    interval->use_vfp = (tcc_state && tcc_state->float_abi == ARM_HARD_FLOAT);
+    interval->use_vfp = (tcc_state && TCC_FP_ARGS_IN_FP_REGS(tcc_state));
   }
 }
 
@@ -413,6 +430,18 @@ void tcc_ir_vreg_type_set_complex(TCCIRState *ir, int vreg)
     interval->is_complex = 1;
 }
 
+#if LDOUBLE_SIZE == 16
+/* x86_64: mark vreg as a _Complex long double (a 32-byte slot) */
+void tcc_ir_vreg_type_set_cx_ldouble(TCCIRState *ir, int vreg)
+{
+  if (vreg < 0 || TCCIR_DECODE_VREG_TYPE(vreg) == 0)
+    return;
+  IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, vreg);
+  if (interval)
+    interval->is_complex = 1, interval->is_cx_ldouble = 1;
+}
+#endif
+
 /* Set original stack offset for vreg */
 void tcc_ir_vreg_offset_set(TCCIRState *ir, int vreg, int offset)
 {
@@ -423,6 +452,20 @@ void tcc_ir_vreg_offset_set(TCCIRState *ir, int vreg, int offset)
   {
     interval->original_offset = offset;
   }
+}
+
+/* Record the explicit alignment (`aligned` / `_Alignas`) a local or parameter
+ * declared with: its home slot must land on such an offset, or `&var` (and a
+ * nested function reading it through the static chain) sees a misaligned
+ * address.  A natural alignment needs no record: every spill slot is at
+ * least a GPR word wide. */
+void tcc_ir_vreg_align_set(struct TCCIRState *ir, int vreg, int align)
+{
+  if (!ir || vreg < 0 || align <= 1 || TCCIR_DECODE_VREG_TYPE(vreg) == 0)
+    return;
+  IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, vreg);
+  if (interval && align > interval->align)
+    interval->align = (uint8_t)align;
 }
 
 /* ============================================================================
@@ -438,11 +481,29 @@ int tcc_ir_vreg_type_get(TCCIRState *ir, int vreg)
   IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, vreg);
   if (interval)
   {
+#ifdef TCC_TARGET_X86_64
+    /* A float or a double: one xmm register (the FLOAT class).  A 64-bit GPR
+     * holds a long or a pointer whole: one register, not ARM's pair.  Spill
+     * slots are 8 bytes (RA_GPR_SLOT). */
+    /* (also flagged 64-bit integer: a pointer a stored double marked, a
+     * double/uint64 union -- a GPR, which every operation can use; an xmm
+     * operand carries no dereference, machine_op_from_ir) */
+    if (!interval->is_complex && interval->is_float && !interval->is_llong)
+      return LS_REG_TYPE_FLOAT;
+    if (!interval->is_complex && interval->is_llong)
+      return LS_REG_TYPE_INT;
+#endif
     if (interval->is_llong)
       return LS_REG_TYPE_LLONG;
     /* Phase 3: Complex types need register pairs like DOUBLE_SOFT */
     if (interval->is_complex)
+    {
+#if LDOUBLE_SIZE == 16
+      if (interval->is_cx_ldouble)
+        return LS_REG_TYPE_COMPLEX_LDOUBLE;
+#endif
       return interval->is_double ? LS_REG_TYPE_COMPLEX_DOUBLE : LS_REG_TYPE_COMPLEX_FLOAT;
+    }
     if (interval->is_float)
     {
       /* Only single-precision floats occupy the VFP register class.  Doubles

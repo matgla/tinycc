@@ -1,0 +1,106 @@
+# Bug desk settings.  Copy to ~/.config/bugdesk/config.toml and edit.  These are the values of the 7900 XTX + B50 PC.
+
+[paths]
+# tree = "~/repos/yasos.zig/libs/tinycc"   # default: the tree the scripts are in
+# cache = "~/.cache/tinycc-review"
+# bench_work = "~/bench-work/tinycc-agent"
+# worktrees = "~/repos"
+bench = "~/repos/llm_runner/bench/tinycc_agent"
+llmutils = "~/repos/llmutils"
+llama_server = "~/repos/llama.cpp-qwen4/build/bin/llama-server"
+opencode = "~/.local/lib/opencode-limited/bin/opencode"
+models_dir = "~/.lmstudio/models"
+
+[ports]
+strata = 8096
+strata_b50 = 8097
+llama = 8199
+router = 8080
+
+[strata]
+configs = ["/shared/data/strata-q8/strata-q8.json", "~/repos/Strata-new/strata-qwen-iq3_xxs.json"]
+
+[chat]
+plan = "qwen4-35b"
+implement = "qwen4-35b"
+
+[roles]
+fallback = "flash-next"
+deliver = "qwen4-35b"
+selfdev = "qwen4-35b"
+verify = "qwen4-35b"
+dedup = "qwen4-35b"
+
+[[gpu]]
+key = "7900"
+label = "7900 XTX"
+pci = "1002:744C"
+
+[[gpu]]
+key = "b50"
+label = "B50"
+pci = "8086:E212"
+
+# llama-server flags shared by several models (args_prefix)
+[args]
+nolazy = ["--load-mode", "none", "--lazy-mode", "off"]
+one = ["--device", "Vulkan1", "--split-mode", "none", "-ngl", "99"]
+
+[models."qwen4-35b"]
+engine = "strata"
+config = "/shared/data/strata-q8/strata-q8.json"
+label = "Qwen4-35B-A3B Q8_0 (Strata)"
+ctx = 262144
+body = { temperature = 1.0, top_p = 0.95, top_k = 20, min_p = 0.0 }
+
+[models."flash-next"]
+engine = "strata"
+config = "~/repos/Strata-new/strata-qwen-iq3_xxs.json"
+label = "Qwen3.8-Flash-Next (Strata)"
+ctx = 262144
+body = { temperature = 0.6, top_p = 0.95, top_k = 20 }
+
+[models."qwen4-35b-iq4"]
+engine = "llama"
+label = "Qwen4-35B-A3B IQ4_XS"
+path = "$MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+args = ["-ctk", "q8_0", "-ctv", "q8_0", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2", "--spec-draft-sampling", "probabilistic"]
+ctx = 131072
+args_prefix = ["one", "nolazy"]
+body = { temperature = 1.0, top_p = 0.95, top_k = 20, min_p = 0.0 }
+
+[models."gemma-26b"]
+engine = "llama"
+label = "Gemma 4 26B-A4B"
+path = "$MODELS_DIR/unsloth/gemma-4-26B-A4B-it-qat-GGUF/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"
+args = ["-ctk", "q8_0", "-ctv", "q8_0"]
+ctx = 131072
+args_prefix = ["one"]
+body = { temperature = 1.0, top_p = 0.95, top_k = 64, chat_template_kwargs = { enable_thinking = true } }
+
+[models."bolt"]
+engine = "llama"
+label = "Nemotron 3.5 Bolt 74B-A9B"
+path = "$MODELS_DIR/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"
+args = []
+ctx = 65536
+args_prefix = ["one"]
+body = { temperature = 1.0, top_p = 0.95, chat_template_kwargs = { enable_thinking = true } }
+
+[models."qwen-9b"]
+engine = "llama"
+label = "Qwen3.5-9B Q4_K_M"
+path = "$MODELS_DIR/bartowski/Qwen_Qwen3.5-9B-GGUF/Qwen_Qwen3.5-9B-Q4_K_M.gguf"
+args = ["-ctk", "q8_0", "-ctv", "q8_0"]
+ctx = 65536
+args_prefix = ["one"]
+body = { temperature = 0.7, top_p = 0.8, top_k = 20, chat_template_kwargs = { enable_thinking = false } }
+
+# Engines on another machine (laptop): the desk, builds and tests run here, only the models run there.
+# Leave host empty on the machine with the card.  Both machines need this file with the same [models] names; the host
+# needs these scripts, bench and llmutils.  ssh to it must work without a password.
+# [llm]
+# host = "user@pc"
+# scripts = "repos/yasos.zig/libs/tinycc/scripts"   # on the host, relative to its home
+# python = "python3"
+# hold_hours = 6      # the host frees the card by itself after this

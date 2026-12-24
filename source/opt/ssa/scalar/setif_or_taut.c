@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* A SETIF result is a boolean carrying a {LT,EQ,GT} state mask of its CMP.  Two
@@ -63,46 +73,7 @@ static int so_cond_is_unsigned(int tok)
   return (tok == 0x92 || tok == 0x93 || tok == 0x96 || tok == 0x97);
 }
 
-/* Whether any instruction directly writes vr (as a non-lval dest). */
-static int so_vreg_ever_written(TCCIRState *ir, int32_t vr)
-{
-  int n = ir->next_instruction_index;
-  for (int i = 0; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
-      continue;
-    /* A PARAM written as itself is a STACKOFF lvalue: a write all the same. */
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_get_vreg(d) == vr && irop_dest_defines_vreg(d))
-      return 1;
-  }
-  return 0;
-}
-
-/* A compared operand that holds ONE value across the OR'd SETIFs (else the
- * mask-union tautology is unsound): a single-def TEMP (SSA value), or a PARAM
- * never written and whose address is never taken (a constant input).  A VAR is
- * memory, and a multi-def TEMP (regalloc-fallback reuse) can vary — both rejected. */
-static int so_stable(IRSSAOptCtx *ctx, int32_t vr)
-{
-  int ty = TCCIR_DECODE_VREG_TYPE(vr);
-  if (ty == TCCIR_VREG_TYPE_TEMP)
-  {
-    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
-    return vi && vi->def_count <= 1;
-  }
-  if (ty == TCCIR_VREG_TYPE_PARAM)
-  {
-    TCCIRState *ir = ctx->ir;
-    int n = ir->next_instruction_index;
-    return !so_vreg_ever_written(ir, vr) &&
-           !ir_opt_vreg_address_taken_between(ir, vr, -1, n);
-  }
-  return 0;
-}
-
-/* Snapshot a CMP operand: plain immediate, or a single-valued vreg (so_stable). */
+/* Snapshot a CMP operand: plain immediate, or a single-valued vreg. */
 static int so_snapshot(IRSSAOptCtx *ctx, IROperand op, int32_t *out_vr, int64_t *out_imm)
 {
   if (irop_is_plain_imm(op))
@@ -112,7 +83,7 @@ static int so_snapshot(IRSSAOptCtx *ctx, IROperand op, int32_t *out_vr, int64_t 
     return 1;
   }
   int32_t vr = irop_get_vreg(op);
-  if (vr < 0 || op.is_lval || irop_is_sym(op) || !so_stable(ctx, vr))
+  if (vr < 0 || op.is_lval || irop_is_sym(op) || !ssa_opt_vreg_is_stable(ctx, vr))
     return 0;
   *out_vr = vr;
   *out_imm = 0;
@@ -249,8 +220,8 @@ static SoBool so_resolve(IRSSAOptCtx *ctx, int32_t vr, int depth)
   {
     IROperand s1 = tcc_ir_op_get_src1(ir, q);
     IROperand s2 = tcc_ir_op_get_src2(ir, q);
-    if (s1.is_lval || s2.is_lval)
-      return so_fail();
+    if (s1.is_lval || s2.is_lval || tcc_ir_barrel_shift_at(ir, q))
+      return so_fail(); /* a folded shift does not travel with the operands */
     SoBool a = so_resolve_operand(ctx, s1, depth + 1);
     SoBool b = so_resolve_operand(ctx, s2, depth + 1);
     if (!a.ok || !b.ok || !so_compatible(&a, &b))
@@ -326,32 +297,6 @@ static int so_combine_masks(int tok, uint8_t ma, uint8_t mb, uint8_t *out)
   return 1;
 }
 
-/* The instruction that consumes this CMP's flags, or -1.  A SECOND reader would
- * see the flags of a compare this fold either retargets or deletes, so a CMP
- * with more than one consumer is left alone. */
-static int so_flag_consumer(TCCIRState *ir, int cmp_idx)
-{
-  int n = ir->next_instruction_index;
-  int j = cmp_idx + 1;
-  while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP)
-    j++;
-  if (j >= n || ir->compact_instructions[j].is_jump_target)
-    return -1;
-  TccIrOp op = ir->compact_instructions[j].op;
-  if (op != TCCIR_OP_SETIF && op != TCCIR_OP_SELECT && op != TCCIR_OP_JUMPIF)
-    return -1;
-  int k = j + 1;
-  while (k < n && ir->compact_instructions[k].op == TCCIR_OP_NOP)
-    k++;
-  if (k < n)
-  {
-    TccIrOp next = ir->compact_instructions[k].op;
-    if (next == TCCIR_OP_SETIF || next == TCCIR_OP_SELECT || next == TCCIR_OP_JUMPIF)
-      return -1;
-  }
-  return j;
-}
-
 static void so_drop_use(IRSSAOptCtx *ctx, IROperand op, int idx)
 {
   int32_t vr = irop_get_vreg(op);
@@ -381,7 +326,7 @@ static int so_fold_cmp(IRSSAOptCtx *ctx, int i)
   TCCIRState *ir = ctx->ir;
   IRQuadCompact *q = &ir->compact_instructions[i];
 
-  int j = so_flag_consumer(ir, i);
+  int j = ir_opt_flag_consumer(ir, i);
   if (j < 0)
     return 0;
   IRQuadCompact *use = &ir->compact_instructions[j];

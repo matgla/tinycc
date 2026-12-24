@@ -64,7 +64,7 @@ static int bcheck_code(void)
   return tcc_state->do_bounds_check && !(nocode_wanted & ~CODE_OFF_BIT) && tcc_state->ir;
 }
 
-static void bc_patch_note(TCCIRState *ir, int vr, uint32_t pool_idx)
+static void bc_patch_note(TCCIRState *ir, int vr, int instr_pos)
 {
   if (ir->bc_patch_n + 2 > ir->bc_patch_cap)
   {
@@ -72,7 +72,7 @@ static void bc_patch_note(TCCIRState *ir, int vr, uint32_t pool_idx)
     ir->bc_patch = tcc_realloc(ir->bc_patch, sizeof(int) * ir->bc_patch_cap);
   }
   ir->bc_patch[ir->bc_patch_n++] = vr;
-  ir->bc_patch[ir->bc_patch_n++] = (int)pool_idx;
+  ir->bc_patch[ir->bc_patch_n++] = instr_pos;
 }
 
 /* vtop[-1] (a pointer) + vtop (an offset in bytes) -> the checked sum */
@@ -98,7 +98,7 @@ void gen_bounded_ptr_add(void)
   {
     IROperand callee = tcc_ir_op_get_src1(ir, &ir->compact_instructions[pos]);
     if (irop_get_tag(callee) == IROP_TAG_SYMREF)
-      bc_patch_note(ir, vtop->vr, irop_get_pool_idx(callee));
+      bc_patch_note(ir, vtop->vr, pos);
   }
 }
 
@@ -170,9 +170,14 @@ void gbound(void)
   func = bc_indir_func(size);
   if (func)
   {
-    IRPoolSymref *ref = tcc_ir_pool_get_symref_ptr(ir, (uint32_t)ir->bc_patch[i + 1]);
+    int pos = ir->bc_patch[i + 1];
+    IROperand callee = tcc_ir_op_get_src1(ir, &ir->compact_instructions[pos]);
+    IRPoolSymref *ref = irop_get_symref_ex(ir, callee);
     if (ref)
-      ref->sym = external_helper_sym(func);
+    {
+      callee.u.pool_idx = tcc_ir_pool_add_symref(ir, external_helper_sym(func), ref->addend, ref->flags);
+      tcc_ir_set_src1(ir, pos, callee);
+    }
   }
   else if (size > 0)
   {

@@ -80,6 +80,9 @@ typedef struct MachineOperand
   uint8_t is_complex : 1;      /* Complex type (VT_COMPLEX) */
   uint8_t align4 : 1;          /* Access address is proven >= 4-byte aligned. */
   uint8_t underalign_hint : 1; /* Access may be less than 4-byte aligned. */
+  uint8_t is_ldouble : 1;      /* x87 long double: 16 bytes in memory (x86_64) */
+  uint8_t is_addr : 1;         /* PARAM_STACK/CHAIN_REL: the slot's address, not its value.  Not !needs_deref:
+                                * the 64-bit split clears that on a value too. */
   int vreg;                    /* Original vreg (for debug / liveness queries) */
   union
   {
@@ -112,7 +115,7 @@ typedef struct MachineOperand
     struct
     {
       int32_t offset;      /* Parent-frame byte offset of the captured variable */
-      int32_t chain_index; /* Index into ir->captured_offsets_list */
+      int32_t chain_index; /* Index into ir->captures */
     } chain;               /* MACH_OP_CHAIN_REL */
   } u;
 } MachineOperand;

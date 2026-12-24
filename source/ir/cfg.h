@@ -1,3 +1,23 @@
+/*
+ *  TCC IR - Control Flow Graph
+ *
+ *  Copyright (c) 2025-2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 #ifndef TCC_IR_CFG_H
 #define TCC_IR_CFG_H
 
@@ -54,6 +74,12 @@ IRCFG *tcc_ir_cfg_build(struct TCCIRState *ir);
 /* 1 for a TRAP or a call to a noreturn callee: ends its block, no fall-through. */
 int tcc_ir_cfg_instr_ends_flow(struct TCCIRState *ir, struct IRQuadCompact *q);
 void tcc_ir_cfg_free(IRCFG *cfg);
+/* An instruction was inserted at `pos` (insert_instr_at) into the block of
+ * instruction pos - 1: shift the later blocks' ranges and instr_to_block so
+ * the CFG -- and the phis keyed by its blocks -- still describe the IR. */
+void tcc_ir_cfg_note_insert(IRCFG *cfg, int pos);
+/* Insert inside known block `blk` at `pos` (including `pos == blocks[blk].start_idx`). */
+void tcc_ir_cfg_note_insert_in_block(IRCFG *cfg, int pos, int blk);
 /* Does the natural loop of back edge latch_b -> header_b hold a block a
  * computed goto may enter?  It cannot be copied (unrolled, rotated) then. */
 int tcc_ir_cfg_loop_has_label_block(const IRCFG *cfg, int header_b, int latch_b);

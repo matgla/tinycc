@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -35,6 +45,8 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(TCCIRState *ir)
     return 0;
   if (ir->noreturn)
     return 0; /* already set by a stronger pass */
+  if (ir->func_has_asm_goto)
+    return 0;
 
   /* No RETURN may survive and at least one noreturn FUNCCALL must exist. */
   int has_return = 0;
@@ -58,12 +70,9 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(TCCIRState *ir)
 
   /* Last live op must be a noreturn FUNCCALL (trailing CALLSEQ_END ignored). */
   int last_idx = -1;
-  for (int i = n - 1; i >= 0; i--)
+  IR_FOR_EACH_INSTR_RANGE_REV(ir, i, n - 1, 0)
   {
-    int op = ir->compact_instructions[i].op;
-    if (op == TCCIR_OP_NOP)
-      continue;
-    if (op == TCCIR_OP_CALLSEQ_END)
+    if (ir->compact_instructions[i].op == TCCIR_OP_CALLSEQ_END)
       continue; /* trailing frame cleanup */
     last_idx = i;
     break;
@@ -80,6 +89,24 @@ int tcc_ir_opt_noreturn_call_epilogue_suppress(TCCIRState *ir)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     int target = -1;
+    if (q->op == TCCIR_OP_IJUMP)
+      return 0;
+    if (q->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      int tid = (int)tcc_ir_op_src2_imm(ir, q);
+      if (tid < 0 || tid >= ir->num_switch_tables)
+        return 0;
+      TCCIRSwitchTable *tbl = &ir->switch_tables[tid];
+      for (int j = -1; j < tbl->num_entries; j++)
+      {
+        int t = j < 0 ? tbl->default_target : tbl->targets[j];
+        while (t >= 0 && t < n && ir->compact_instructions[t].op == TCCIR_OP_NOP)
+          t++;
+        if (t < 0 || t >= n || t > last_idx)
+          return 0;
+      }
+      continue;
+    }
     if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
     {
       target = (int)tcc_ir_op_dest_imm(ir, q);

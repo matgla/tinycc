@@ -325,3 +325,30 @@ def test_it_s_suffix_reg():
 
 def test_it_s_suffix_shift_mov():
     utils.perform_test_for_file("test_it_s_suffix_shift_mov.S")
+
+def test_pkhtb():
+    utils.perform_test_for_file("test_pkhtb.S")
+
+def test_dsp_parallel():
+    utils.perform_test_for_file("test_dsp_parallel.S")
+
+def test_dsp_halfword_mul():
+    utils.perform_test_for_file("test_dsp_halfword_mul.S")
+
+def test_dsp_dual_mul():
+    utils.perform_test_for_file("test_dsp_dual_mul.S")
+
+def test_dsp_mmul():
+    utils.perform_test_for_file("test_dsp_mmul.S")
+
+def test_dsp_qarith():
+    utils.perform_test_for_file("test_dsp_qarith.S")
+
+def test_dsp_sat16_extend():
+    utils.perform_test_for_file("test_dsp_sat16_extend.S")
+
+def test_ubfx_uxtab():
+    utils.perform_test_for_file("test_ubfx_uxtab.S")
+
+def test_symbolic_imm():
+    utils.perform_test_for_file("test_symbolic_imm.S")

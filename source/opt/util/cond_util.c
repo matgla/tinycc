@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -148,85 +158,38 @@ int fcmp_cmp_implies(int known_true, int check)
  * are their own mirror, and the strictness of an ordered test does not flip. */
 int swap_cond_token(int tok)
 {
-  switch (tok)
-  {
-  case 0x94: /* EQ */
-  case 0x95: /* NE */
-    return tok;
-  case 0x9c:
-    return 0x9f; /* LT -> GT */
-  case 0x9f:
-    return 0x9c; /* GT -> LT */
-  case 0x9e:
-    return 0x9d; /* LE -> GE */
-  case 0x9d:
-    return 0x9e; /* GE -> LE */
-  case 0x92:
-    return 0x97; /* ULT -> UGT */
-  case 0x97:
-    return 0x92; /* UGT -> ULT */
-  case 0x96:
-    return 0x93; /* ULE -> UGE */
-  case 0x93:
-    return 0x96; /* UGE -> ULE */
-  default:
-    return -1;
-  }
+  return vrp_swap_cmp_tok(tok);
 }
 
 int invert_cond_token(int tok)
 {
-  switch (tok)
-  {
-  case 0x94:
-    return 0x95; /* EQ -> NE */
-  case 0x95:
-    return 0x94; /* NE -> EQ */
-  case 0x9c:
-    return 0x9d; /* LT -> GE */
-  case 0x9d:
-    return 0x9c; /* GE -> LT */
-  case 0x9e:
-    return 0x9f; /* LE -> GT */
-  case 0x9f:
-    return 0x9e; /* GT -> LE */
-  case 0x92:
-    return 0x93; /* ULT -> UGE */
-  case 0x93:
-    return 0x92; /* UGE -> ULT */
-  case 0x96:
-    return 0x97; /* ULE -> UGT */
-  case 0x97:
-    return 0x96; /* UGT -> ULE */
-  default:
-    return -1;
-  }
+  return vrp_negate_cmp_tok(tok);
 }
 
 int invert_condition(int cond)
 {
-  switch (cond)
+  return vrp_negate_cmp_tok(cond);
+}
+
+int signed_to_unsigned_cond(int cond_token)
+{
+  switch (cond_token)
   {
-  case TOK_GE:
-    return TOK_LT;
-  case TOK_GT:
-    return TOK_LE;
   case TOK_LT:
-    return TOK_GE;
-  case TOK_LE:
-    return TOK_GT;
-  case TOK_EQ:
-    return TOK_NE;
-  case TOK_NE:
-    return TOK_EQ;
-  case TOK_UGE:
     return TOK_ULT;
-  case TOK_UGT:
-    return TOK_ULE;
-  case TOK_ULT:
+  case TOK_GE:
     return TOK_UGE;
-  case TOK_ULE:
+  case TOK_LE:
+    return TOK_ULE;
+  case TOK_GT:
     return TOK_UGT;
+  case TOK_EQ:
+  case TOK_NE:
+  case TOK_ULT:
+  case TOK_UGE:
+  case TOK_ULE:
+  case TOK_UGT:
+    return cond_token;
   default:
     return -1;
   }
@@ -255,15 +218,6 @@ int nan_compare_branch_result(int cond_token)
   }
 }
 
-static int cmp_operand_is_unsigned_int(IROperand op)
-{
-  int btype = irop_get_btype(op);
-  return op.is_unsigned &&
-         (irop_get_tag(op) == IROP_TAG_I64 ||
-          btype == IROP_BTYPE_INT8 || btype == IROP_BTYPE_INT16 ||
-          btype == IROP_BTYPE_INT32 || btype == IROP_BTYPE_INT64);
-}
-
 static int cmp_operands_unsigned_width(IROperand src1, IROperand src2)
 {
   /* Width is semantic (btype), never storage: IROP_TAG_I64 on a non-INT64
@@ -276,26 +230,6 @@ static int cmp_operands_unsigned_width(IROperand src1, IROperand src2)
              : 32;
 }
 
-static int unsigned_cond_for_cmp_operands(int cond, IROperand src1, IROperand src2)
-{
-  if (!cmp_operand_is_unsigned_int(src1) && !cmp_operand_is_unsigned_int(src2))
-    return cond;
-
-  switch (cond)
-  {
-  case TOK_LT:
-    return TOK_ULT;
-  case TOK_GE:
-    return TOK_UGE;
-  case TOK_LE:
-    return TOK_ULE;
-  case TOK_GT:
-    return TOK_UGT;
-  default:
-    return cond;
-  }
-}
-
 /* Like evaluate_compare_condition_cmp_operands, but honours a barrel-shift
  * annotation on the CMP: the real comparison is src1 vs (src2 SHIFT #n), so
  * the shift must be applied to val2 before evaluating (encoding: stype=bs>>5,
@@ -303,7 +237,7 @@ static int unsigned_cond_for_cmp_operands(int cond, IROperand src1, IROperand sr
  * CMP-fold site must use THIS entry point when it has the CMP quad in hand:
  * evaluating the raw operand values mis-folds (int)(short) narrowing compares
  * whose SHL16/ASR16 got fused into the CMP (fuzz seeds signed:840 in
- * branch.c, signed:8890 in const_prop_tmp/value_tracking; tests 386/393). */
+ * branch.c, signed:8890 in const_prop_tmp; tests 386/393). */
 int evaluate_compare_condition_cmp_annotated(const TCCIRState *ir, const IRQuadCompact *q,
                                              int64_t val1, int64_t val2, int cond,
                                              IROperand src1, IROperand src2)
@@ -331,7 +265,13 @@ int evaluate_compare_condition_cmp_annotated(const TCCIRState *ir, const IRQuadC
 int evaluate_compare_condition_cmp_operands(int64_t val1, int64_t val2, int cond,
                                             IROperand src1, IROperand src2)
 {
-  cond = unsigned_cond_for_cmp_operands(cond, src1, src2);
+  /* The condition token is authoritative for signedness: the front end
+   * emits TOK_ULT etc. for unsigned compares, and a cast such as
+   * `(int)a` changes the compare without changing the CMP operand's
+   * is_unsigned flag, which still describes `a`'s declared type.
+   * Upgrading a signed token on an unsigned-flagged operand folded
+   * `(int)0x80000000u < 1` as an unsigned compare.  Only the operand
+   * width (INT64 or not) still comes from the operands. */
   if (cmp_operands_unsigned_width(src1, src2) != 64)
   {
     int32_t s1 = (int32_t)(uint32_t)val1;

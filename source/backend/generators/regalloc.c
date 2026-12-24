@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  *
  * Split out from source/opt/function_pipeline.c: the optimization phases
  * stay in source/opt; the target-dependent RA + codegen preparation lives
@@ -30,7 +40,7 @@ TCC_SMALL_SEQUENCE_DEFINE(RaLiveVregBitset, uint8_t, 64)
 #include "source/ir/regalloc.h"
 #include "source/ir/ssa.h"
 #include "tccir.h"
-#include "source/backend/arch/arm/arm_regalloc.h"
+#include "source/ir/regalloc.h"
 
 #include "regalloc.h"
 
@@ -49,7 +59,7 @@ extern void tcc_bench_log_phase(TCCState *s1, const char *operation, const char 
  * register. */
 static int ir_tail_call_returns_hard_float(TCCIRState *ir, int call_idx)
 {
-  if (!tcc_state || tcc_state->float_abi != ARM_HARD_FLOAT)
+  if (!tcc_state || !TCC_FP_ARGS_IN_FP_REGS(tcc_state))
     return 0;
   IROperand call_dest = tcc_ir_op_get_dest(ir, &ir->compact_instructions[call_idx]);
   const int bt = irop_get_btype(call_dest);
@@ -173,6 +183,11 @@ void tcc_ir_backend_fold_pure_forward(TCCIRState *ir, Sym *sym)
 {
   if (!ir || !sym || !sym->type.ref || TCC_OPT(tcc_state, optimize) <= 0 || tcc_ir_opt_pass_disabled("pure_forward"))
     return;
+#ifdef TCC_TARGET_X86_64
+  /* The x86_64 backend has no tail branch: the forwarded call is a CALL,
+   * which must pass its stack arguments itself (test_pure_forward). */
+  return;
+#endif
   Sym *fref = sym->type.ref;
   if (fref->f.func_type != FUNC_NEW || ir->has_static_chain || ir->captured_count > 0 || ir->naked || ir->ssp ||
       tcc_state->do_debug || tcc_bounds_checking(tcc_state) || tcc_state->instrument_functions)
@@ -222,11 +237,13 @@ void tcc_ir_backend_fold_pure_forward(TCCIRState *ir, Sym *sym)
   if (call < 0 || (ret >= 0 && ret < call) || nparams != np)
     return;
   IRQuadCompact *cq = &ir->compact_instructions[call];
-  if (ret >= 0 && ir->compact_instructions[ret].op == TCCIR_OP_RETURNVALUE &&
-      (cq->op != TCCIR_OP_FUNCCALLVAL ||
-       irop_get_vreg(tcc_ir_op_get_src1(ir, &ir->compact_instructions[ret])) !=
-           irop_get_vreg(tcc_ir_op_get_dest(ir, cq))))
-    return;
+  if (ret >= 0 && ir->compact_instructions[ret].op == TCCIR_OP_RETURNVALUE)
+  {
+    const int32_t dv = irop_get_vreg(tcc_ir_op_get_dest(ir, cq));
+    IROperand rs = tcc_ir_op_get_src1(ir, &ir->compact_instructions[ret]);
+    if (cq->op != TCCIR_OP_FUNCCALLVAL || dv < 0 || irop_get_tag(rs) != IROP_TAG_VREG || irop_get_vreg(rs) != dv)
+      return;
+  }
 
   /* The callee: a direct function of an ABI-identical signature. */
   IROperand fn = tcc_ir_op_get_src1(ir, cq);
@@ -447,8 +464,9 @@ void tcc_ir_backend_analyze_leaf_and_tail_calls(TCCIRState *ir, int func_var)
 /*  Compute min stack offset from instruction operands                */
 /* ================================================================== */
 /* Frame bytes the frontend reserved that no IR operand names, so the
- * min-offset scans below cannot see them: the variadic save area and the
- * __builtin_apply_args block.  The block is written by the prologue and only
+ * min-offset scans below cannot see them: the variadic save area, the
+ * __builtin_apply_args block and the nested-function trampolines (written by
+ * INIT_CHAIN_SLOT, executed through the pointer it returns).  The block is written by the prologue and only
  * read through the pointer __builtin_apply_args returns; raising loc past it
  * left it below SP, where an exception frame stacked on the process stack
  * overwrote it (821_hazard_sandwich_apply -O2: r12/lr replayed as set_pv's
@@ -459,7 +477,22 @@ static int ra_reserved_frame_floor(int loc, int func_var)
     loc = -28;
   if (tcc_state->func_save_apply_args && loc > tcc_state->apply_args_offset)
     loc = tcc_state->apply_args_offset;
+  if (loc > tcc_state->nested_tramp_floor)
+    loc = tcc_state->nested_tramp_floor;
   return loc;
+}
+
+/* Widen a concrete frame offset to the start of its enclosing object (or the
+ * preceding object when pointing one past its end) so unreferenced low bytes
+ * are not cut below SP. */
+static int ra_widen_frame_off(TCCIRState *ir, int off)
+{
+  int lo, hi;
+  if (tcc_ir_frame_object_at(ir, off, &lo, &hi) && lo < off)
+    return lo;
+  if (off > INT32_MIN && tcc_ir_frame_object_at(ir, off - 1, &lo, &hi) && lo < off)
+    return lo;
+  return off;
 }
 
 static void compute_min_stack_ref(TCCIRState *ir, int func_var)
@@ -478,7 +511,7 @@ static void compute_min_stack_ref(TCCIRState *ir, int func_var)
     {
       if (ops[j].tag == IROP_TAG_STACKOFF)
       {
-        int off = irop_get_stack_offset(ops[j]);
+        int off = ra_widen_frame_off(ir, irop_get_stack_offset(ops[j]));
         if (off < min_stack_ref)
           min_stack_ref = off;
       }
@@ -487,8 +520,11 @@ static void compute_min_stack_ref(TCCIRState *ir, int func_var)
   /* Inline asm names some slots only in the SValues saved with it. */
   int asm_off;
   for (int k = 0; tcc_ir_asm_frame_ref(ir, k, &asm_off); k++)
+  {
+    asm_off = ra_widen_frame_off(ir, asm_off);
     if (asm_off < min_stack_ref)
       min_stack_ref = asm_off;
+  }
   if (min_stack_ref > loc)
   {
     loc = min_stack_ref;
@@ -518,37 +554,6 @@ static void setup_register_allocation(TCCIRState *ir, int func_var)
   }
   if (TCC_OPT(tcc_state, optimize) < 1 && tcc_state->registers_for_allocator > 12)
     tcc_state->registers_for_allocator = 12;
-
-  {
-    int has_setjmp = 0;
-    for (int i = 0; i < ir->next_instruction_index; i++)
-    {
-      int op = ir->compact_instructions[i].op;
-      if (op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP)
-      {
-        has_setjmp = 1;
-        break;
-      }
-    }
-    if (has_setjmp)
-    {
-      for (int i = 0; i < ir->next_instruction_index; i++)
-      {
-        IRQuadCompact *q = &ir->compact_instructions[i];
-        if (q->op == TCCIR_OP_NOP)
-          continue;
-        for (int k = 0; k < 3; k++)
-        {
-          IROperand op = (k == 0)   ? tcc_ir_op_get_dest(ir, q)
-                         : (k == 1) ? tcc_ir_op_get_src1(ir, q)
-                                    : tcc_ir_op_get_src2(ir, q);
-          int32_t vr = irop_get_vreg(op);
-          if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
-            tcc_ir_set_addrtaken(ir, vr);
-        }
-      }
-    }
-  }
 }
 
 /* ================================================================== */
@@ -573,15 +578,24 @@ static void run_post_ra_optimizations(TCCIRState *ir)
 /*  SSA register allocation + post-RA passes (phi hoist, diamond fwd, */
 /*  abort tail merge)                                                 */
 /* ================================================================== */
-static void run_ssa_and_post_ra_passes(TCCIRState *ir)
+void tcc_ir_backend_prepare_ssa(TCCIRState *ir)
 {
+  TCCPassTimer ra_pt;
+  tcc_pass_timing_begin(&ra_pt, "ra:post_ra");
+  run_post_ra_optimizations(ir);
+  tcc_pass_timing_end(&ra_pt, -1);
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:stack_param_promote"))
+    tcc_ir_promote_loop_stack_params(ir);
+}
+
+static void run_ssa_and_post_ra_passes(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa)
+{
+  if (cfg && ssa)
   {
-    const RegAllocTarget *ra_target = arm_get_regalloc_target();
-    if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:stack_param_promote"))
-      tcc_ir_promote_loop_stack_params(ir);
+    const RegAllocTarget *ra_target = tcc_gen_machine_regalloc_target();
     dbg_scan_imm_dest(ir, "before-ssa-regalloc");
     dbg_scan_overlap(ir, "before-ssa-regalloc");
-    tcc_ir_ssa_regalloc(ir, ra_target, loc);
+    tcc_ir_ssa_regalloc_ssa(ir, cfg, ssa, ra_target, loc);
     dbg_scan_imm_dest(ir, "after-ssa-regalloc");
   }
 
@@ -593,6 +607,8 @@ static void run_ssa_and_post_ra_passes(TCCIRState *ir)
    * still deletes the `mov`. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:cmp_imm_swap"))
     tcc_ir_opt_cmp_imm_swap(ir);
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:cmp_imm_adjust"))
+    tcc_ir_opt_cmp_imm_adjust(ir);
   tcc_ir_dump_after_pass(ir, "ra:cmp_imm_swap");
 
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:backedge_phi_hoist"))
@@ -600,11 +616,12 @@ static void run_ssa_and_post_ra_passes(TCCIRState *ir)
   tcc_ir_dump_after_pass(ir, "ra:backedge_phi_hoist");
   dbg_scan_imm_dest(ir, "after-backedge-phi-hoist");
 
-  if (TCC_OPT(tcc_state, optimize) > 0)
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:fwd_diamond"))
     tcc_ir_opt_post_ra_forward_diamond(ir);
+  tcc_ir_dump_after_pass(ir, "ra:fwd_diamond");
   dbg_scan_imm_dest(ir, "after-post-ra-fwd-diamond");
 
-  if (TCC_OPT(tcc_state, optimize) > 0)
+  if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("ra:abort_tail_merge"))
     tcc_ir_opt_abort_tail_merge(ir);
 }
 
@@ -667,6 +684,11 @@ static void run_register_coalescing(TCCIRState *ir)
       continue;
 
     int have_reg = hint_li->r0;
+    /* Only within one register file: a VAR in an xmm/VFP register whose
+     * incoming register is a GPR (a call's result hint) would hand the GPR
+     * holder the VFP register and itself the GPR. */
+    if (LS_IS_VFP_REG(wanted_reg) != LS_IS_VFP_REG(have_reg))
+      continue;
 
     LSLiveInterval *blocker = NULL;
     for (int bi = 0; bi < ir->ls.next_interval_index; bi++)
@@ -865,11 +887,7 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
           /* The offset may be inside a frontend object (`arr[7]`) or one past
              its end (`num + sizeof num`, the byte above num): keep the object
              holding it and the one ending at it, whole. */
-          int lo, hi;
-          if (tcc_ir_frame_object_at(ir, off, &lo, &hi) && lo < off)
-            off = lo;
-          if (tcc_ir_frame_object_at(ir, irop_get_stack_offset(ops[j]) - 1, &lo, &hi) && lo < off)
-            off = lo;
+          off = ra_widen_frame_off(ir, off);
           if (off < min_local_offset)
             min_local_offset = off;
         }
@@ -895,20 +913,34 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
     }
     if (min_capture_offset < loc)
       loc = min_capture_offset;
-    /* The incoming static chain is saved at frame offset -4, and that slot is
-     * not an IR operand — nothing in the scan above can see it.  A nested
-     * function that only forwards the chain to a child of its own (no locals,
-     * no spills) would otherwise have loc raised to 0 here, and its prologue
-     * would store the chain below its own SP, where the child's push lands on
-     * it.  gen_function already reserved these four bytes; keep them. */
-    if (ir->has_static_chain && loc > -4)
-      loc = -4;
+    /* The incoming static chain is saved at frame offset -PTR_SIZE, and that
+     * slot is not an IR operand — nothing in the scan above can see it.  A
+     * nested function that only forwards the chain to a child of its own (no
+     * locals, no spills) would otherwise have loc raised to 0 here, and its
+     * prologue would store the chain below its own SP, where the child's push
+     * lands on it.  gen_function already reserved the slot; keep it. */
+    if (ir->has_static_chain && loc > -PTR_SIZE)
+      loc = -PTR_SIZE;
     loc = ra_reserved_frame_floor(loc, func_var);
   }
 
   {
     uint32_t *weights = o0 ? tcc_mallocz(sizeof(uint32_t) * (size_t)(ir->next_local_variable + ir->next_temporary_variable + ir->next_parameter + 1)) : spill_slot_weights(ir);
-    tcc_ls_compact_stack_locations_weighted(&ir->ls, loc, weights);
+    int *min_sizes = NULL;
+    if (ir->nested_home_sizes)
+    {
+      const int n = ir->ls.next_interval_index;
+      min_sizes = tcc_mallocz(sizeof(int) * (size_t)(n > 0 ? n : 1));
+      for (int i = 0; i < n; ++i)
+      {
+        const LSLiveInterval *it = &ir->ls.intervals[i];
+        int sz = tcc_ir_nested_home_size(ir, (int)it->vreg);
+        if (sz > 0)
+          min_sizes[i] = sz;
+      }
+    }
+    tcc_ls_compact_stack_locations_weighted_ex(&ir->ls, loc, weights, min_sizes);
+    tcc_free(min_sizes);
     tcc_free(weights);
   }
 
@@ -1024,7 +1056,7 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
              * (it uses the allocation), so it must not size the frame. */
             continue;
           }
-          int off = (int)irop_get_stack_offset(*o);
+          int off = ra_widen_frame_off(ir, (int)irop_get_stack_offset(*o));
           if (off < min_op_offset)
             min_op_offset = off;
         }
@@ -1097,7 +1129,7 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
             }
             continue; /* a frontend watermark, never addressed (see above) */
           }
-          int off = (int)irop_get_stack_offset(*o);
+          int off = ra_widen_frame_off(ir, (int)irop_get_stack_offset(*o));
           if (off < post_min_op_offset)
             post_min_op_offset = off;
         }
@@ -1161,6 +1193,11 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
     uint8_t saved_need_fp = tcc_state->need_frame_pointer;
     uint8_t saved_force_fp = tcc_state->force_frame_pointer;
     uint8_t saved_force_lr = tcc_state->force_lr_save;
+    /* gen_function zeroes these for each nested function; the parent's
+     * prologue and __builtin_apply_args still need them afterwards. */
+    uint8_t saved_func_save_apply_args = tcc_state->func_save_apply_args;
+    int saved_apply_args_offset = tcc_state->apply_args_offset;
+    uint8_t saved_func_dynamic_sp = tcc_state->func_dynamic_sp;
     int can_omit_fp = (tcc_state->nb_nested_funcs > 0);
     for (int i = 0; i < tcc_state->nb_nested_funcs && can_omit_fp; i++) {
       NestedFunc *nf = tcc_state->nested_funcs[i];
@@ -1181,12 +1218,15 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
     compile_nested_functions(sym);
     tcc_state->force_frame_pointer = saved_force_fp;
     tcc_state->force_lr_save = saved_force_lr;
+    tcc_state->func_save_apply_args = saved_func_save_apply_args;
+    tcc_state->apply_args_offset = saved_apply_args_offset;
+    tcc_state->func_dynamic_sp = saved_func_dynamic_sp;
     tcc_state->need_frame_pointer = needs_fp_for_nested ? tcc_state->need_frame_pointer : saved_need_fp;
     if (chain_needs_fp)
       tcc_state->need_frame_pointer = 1;
 
     func_ind = ind;
-    put_extern_sym(sym, cur_text_section, ind + 1, 0);
+    put_extern_sym(sym, cur_text_section, ind + TCC_FUNC_ADDR_BIAS, 0);
   }
 }
 
@@ -1196,9 +1236,6 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
 static void run_post_alloc_passes(TCCIRState *ir, Sym *sym,
                                    Sym *global_label_stack_start)
 {
-  if (TCC_OPT(tcc_state, opt_dead_store))
-    tcc_ir_analyze_pure_via_sret(ir, sym);
-
   if (TCC_OPT(tcc_state, opt_dead_store))
     tcc_ir_compute_func_write_summary(ir, sym);
 
@@ -1385,6 +1422,7 @@ static void run_post_alloc_passes(TCCIRState *ir, Sym *sym,
 /*  Backend entry — register allocation + codegen prep                */
 /* ================================================================== */
 void tcc_ir_backend_regalloc_pipeline(TCCIRState *ir, Sym *sym, int func_var,
+                                      IRCFG *cfg, IRSSAState *ssa,
                                       unsigned *phase_start, const char *funcname,
                                       Sym *global_label_stack_start)
 {
@@ -1398,11 +1436,8 @@ void tcc_ir_backend_regalloc_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   setup_register_allocation(ir, func_var);
   tcc_pass_timing_end(&ra_pt, -1);
 
-  tcc_pass_timing_begin(&ra_pt, "ra:post_ra");
-  run_post_ra_optimizations(ir);
-  tcc_pass_timing_end(&ra_pt, -1);
   tcc_pass_timing_begin(&ra_pt, "ra:ssa_post_ra");
-  run_ssa_and_post_ra_passes(ir);
+  run_ssa_and_post_ra_passes(ir, cfg, ssa);
   tcc_pass_timing_end(&ra_pt, -1);
   tcc_pass_timing_begin(&ra_pt, "ra:jump_thread");
   run_jump_threading_loop(ir);

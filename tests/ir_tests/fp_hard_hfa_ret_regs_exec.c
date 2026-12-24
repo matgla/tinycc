@@ -9,6 +9,54 @@ typedef struct { float a, b, c, d; } F4;
 typedef struct { double a, b; } D2;
 typedef struct { double v[4]; } D4;
 
+#ifdef __x86_64__
+/* The same three helpers for x86_64, where SysV returns an F4 in xmm0 (a, b)
+ * and xmm1 (c, d), and the integer arguments arrive in rdi, rsi, rdx, rcx. */
+/* xmm0 = 1.5, 2.5 and xmm1 = 3.5, 4.5 by hand */
+__attribute__((naked, noinline)) F4 asm_f4(void)
+{
+  __asm__ volatile("movl $0x3fc00000, %eax\n"
+                   "movd %eax, %xmm0\n"
+                   "movl $0x40200000, %eax\n"
+                   "movd %eax, %xmm2\n"
+                   "unpcklps %xmm2, %xmm0\n"
+                   "movl $0x40600000, %eax\n"
+                   "movd %eax, %xmm1\n"
+                   "movl $0x40900000, %eax\n"
+                   "movd %eax, %xmm2\n"
+                   "unpcklps %xmm2, %xmm1\n"
+                   "ret\n");
+}
+
+/* a naked body reads its arguments where they arrive */
+__attribute__((naked, noinline)) F4 asm_bits(int a, int b, int c, int d)
+{
+  __asm__ volatile("movd %edi, %xmm0\n"
+                   "movd %esi, %xmm2\n"
+                   "unpcklps %xmm2, %xmm0\n"
+                   "movd %edx, %xmm1\n"
+                   "movd %ecx, %xmm2\n"
+                   "unpcklps %xmm2, %xmm1\n"
+                   "ret\n");
+}
+
+/* calls fn(k) and returns the sum of the four floats of its result: k must
+ * arrive in rdi and the value in xmm0/xmm1 */
+__attribute__((naked, noinline)) float asm_sum_f4(F4 (*fn)(int), int k)
+{
+  __asm__ volatile("pushq %rbx\n"
+                   "movq %rdi, %rax\n"
+                   "movl %esi, %edi\n"
+                   "call *%rax\n"
+                   "addps %xmm1, %xmm0\n"
+                   "movaps %xmm0, %xmm1\n"
+                   "shufps $0x55, %xmm1, %xmm1\n"
+                   "addss %xmm1, %xmm0\n"
+                   "popq %rbx\n"
+                   "ret\n");
+}
+
+#else
 /* s0-s3 = 1.5, 2.5, 3.5, 4.5 by hand, as any AAPCS-VFP callee leaves them */
 __attribute__((naked, noinline)) F4 asm_f4(void)
 {
@@ -47,6 +95,8 @@ __attribute__((naked, noinline)) float asm_sum_f4(F4 (*fn)(int), int k)
                    "vadd.f32 s0, s0, s2\n"
                    "pop {r4, pc}\n");
 }
+
+#endif
 
 __attribute__((noinline)) F4 mk4i(int k)
 {

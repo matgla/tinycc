@@ -30,12 +30,15 @@ void svalue_init(SValue *sv)
   sv->pr1_spilled = 0;
   sv->sso_reversed = 0;
   sv->packed_addr = 0;
+  sv->member_align = 0;
+  sv->type_align = 0;
   sv->r = 0;
   sv->vr = -1;
   sv->type.t = 0;
   sv->type.ref = NULL;
   sv->c.i = 0;
   sv->sym = NULL;
+  sv->not_lvalue = 0;
 }
 
 SValue svalue_const_i64(int64_t v)

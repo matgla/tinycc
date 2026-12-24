@@ -11,7 +11,7 @@ why the duplication exists.
 - SSA passes: driver in `source/opt/ssa/engine/`, implementations under
   `source/opt/ssa/{scalar,cfg,memory,string,dce,loop}/`, run after SSA
   construction on SSA-form IR with use-def chains.
-- Flat-IR loop transforms: defined inline in `ir/regalloc.c` before SSA
+- Flat-IR loop transforms: defined inline in `source/ir/regalloc_entry.c` before SSA
   construction, use engines from `source/opt/ssa/loop/` and `source/opt/flat/loop/`.
 
 ## True Duplicates (Same Goal, Different Implementation)
@@ -52,7 +52,7 @@ to reduce the IR before SSA construction.
 
 | Legacy | SSA |
 |--------|-----|
-| `tcc_ir_opt_sl_forward()` | `ssa_opt_load_cse()` |
+| `tcc_ir_opt_sl_forward()` (retired 2026-12-20) | `ssa_opt_load_cse()`, `ssa_opt_slot_const()` |
 | Flat IR, tracks stores per stack slot, forwards loads | SSA-form, uses use-def chains + address resolution |
 | Gated by `opt_store_load_fwd` | Always runs at -O1+ |
 | Trigger for the memory group | Part of main SSA driver |
@@ -80,7 +80,7 @@ construction, SSA refines after.
 
 | Legacy | SSA |
 |--------|-----|
-| `tcc_ir_opt_vrp()` in `ir/opt_branch.c` | `ssa_opt_cmp_eq_prop()` |
+| Retired legacy `tcc_ir_opt_vrp()` (formerly `ir/opt_branch.c`) | `ssa_opt_cmp_eq_prop()` (`source/opt/ssa/cfg/cmp_eq.c`), `ssa_opt_vrp()` (`source/opt/ssa/cfg/vrp.c`) |
 | Flat IR, folds branches based on known value ranges | SSA-form, pushes equality facts down dominance tree |
 | Gated by `opt_vrp` | Always runs at -O1+ |
 | Runs in: propagation group | Runs in: main SSA driver |
@@ -93,7 +93,7 @@ precise (handles nested conditionals better).
 
 | Legacy | SSA |
 |--------|-----|
-| `tcc_ir_opt_known_bits()` in `ir/opt_knownbits.c` | No direct equivalent |
+| `tcc_ir_opt_known_bits()` in `source/opt/flat/scalar/known_bits.c` | No direct equivalent |
 | Flat IR bitmask propagation | — |
 | Gated by `opt_const_prop` | Runs in: kb_cascade fixpoint |
 
@@ -187,7 +187,7 @@ the SSA-era loop transform documentation:
 
 | Legacy (tccgen-era) | SSA-Era Replacement | Status |
 |---------------------|---------------------|--------|
-| `tcc_ir_opt_loop_rotate` (Phase 4a) | `ssa_opt_loop_rotate()` | Ported, runs in regalloc.c before SSA |
+| `tcc_ir_opt_loop_rotate` (Phase 4a) | `ssa_opt_loop_rotate()` | Ported, runs in `source/ir/regalloc_entry.c` before SSA |
 | `tcc_ir_opt_loop_dead_first_iter` (Phase 4b) | `ssa_opt_first_iter_exit()` | Ported |
 | `tcc_ir_opt_loop_ptr_iv_exit_subst` (Phase 4c) | `ssa_opt_ptr_iv_exit_subst()` | Ported |
 | `tcc_ir_opt_loop_const_sim` (Phase 4d) | `ssa_opt_loop_const_sim()` | Ported |
@@ -202,8 +202,8 @@ the SSA-era loop transform documentation:
 | `tcc_ir_opt_loop_postinc_fusion` | Retired | — |
 | `tcc_ir_opt_loop_ssa_replacement` | Retired | — |
 
-**Verdict**: The loop transforms were migrated from tccgen.c to the
-regalloc.c pipeline. They operate on flat IR (before CFG/SSA) but use
+**Verdict**: The loop transforms were migrated from the `tccgen` era into the
+`source/ir/regalloc_entry.c` + `source/opt/` pipeline. They operate on flat IR (before CFG/SSA) but use
 the same engine code. No duplication — just relocation.
 
 ## Overlap Summary

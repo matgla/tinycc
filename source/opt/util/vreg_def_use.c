@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -68,7 +78,7 @@ static void vidx_account(TCCIRState *ir, IRVregIndex *x, int i, int sign)
   vidx_add(x, vidx_slot(x, v1), 1, sign);
   if (v2 != v1)
     vidx_add(x, vidx_slot(x, v2), 1, sign);
-  if (tcc_ir_op_is_mac(q->op))
+  if (tcc_ir_op_has_value_slot3(q->op))
     vidx_add(x, vidx_slot(x, irop_get_vreg(tcc_ir_op_get_accum(ir, q))), 2, sign);
 }
 
@@ -206,7 +216,7 @@ int tcc_ir_vreg_has_single_use(TCCIRState *ir, int32_t vreg, int exclude_idx)
     {
       IRQuadCompact *q = &ir->compact_instructions[exclude_idx];
       uses -= irop_get_vreg(tcc_ir_op_get_src1(ir, q)) == vreg || irop_get_vreg(tcc_ir_op_get_src2(ir, q)) == vreg;
-      accs -= tcc_ir_op_is_mac(q->op) && irop_get_vreg(tcc_ir_op_get_accum(ir, q)) == vreg;
+      accs -= tcc_ir_op_has_value_slot3(q->op) && irop_get_vreg(tcc_ir_op_get_accum(ir, q)) == vreg;
     }
     return accs == 0 && uses == 1;
   }
@@ -229,7 +239,7 @@ int tcc_ir_vreg_has_single_use(TCCIRState *ir, int32_t vreg, int exclude_idx)
      * counting it: counting would newly admit the accumulator-only case, which
      * today bails (use_count 0).  Same blind spot as the ssa:sccp phi
      * materialization fixed for fuzz seeds volatile:82433 / bitfield:88932. */
-    if (tcc_ir_op_is_mac(q->op) &&
+    if (tcc_ir_op_has_value_slot3(q->op) &&
         tcc_ir_op_accum_vreg(ir, q) == vreg)
       return 0;
 

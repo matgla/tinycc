@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* YasOS process stacks are 4 to 8 KB.  After each function is generated this
@@ -186,8 +196,8 @@ static void su_class(CString *cs, CType *t)
   int a;
   if (t->t & (VT_COMPLEX | VT_VECTOR))
   {
-    char b[16];
-    snprintf(b, sizeof b, "%c%d", t->t & VT_COMPLEX ? 'c' : 'x', type_size(t, &a));
+    char b[24];
+    snprintf(b, sizeof b, "%c%lld", t->t & VT_COMPLEX ? 'c' : 'x', (long long)type_size(t, &a));
     cstr_cat(cs, b, -1);
     return;
   }
@@ -208,8 +218,8 @@ static void su_class(CString *cs, CType *t)
     break;
   case VT_STRUCT:
   {
-    char b[16];
-    snprintf(b, sizeof b, "s%d", type_size(t, &a));
+    char b[24];
+    snprintf(b, sizeof b, "s%lld", (long long)type_size(t, &a));
     cstr_cat(cs, b, -1);
     break;
   }
@@ -526,8 +536,10 @@ ST_FUNC void tcc_stack_usage_unit_end(TCCState *s1)
 
 /* Write the unit's records next to OBJECT (its extension replaced by .su /
  * .ci) and forget them. */
-ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object)
+ST_FUNC int tcc_stack_usage_write(TCCState *s1, const char *object)
 {
+  const int errors = s1->nb_errors;
+  tcc_enter_state(s1); /* written after the compile: a diagnostic needs it */
   StackUsage *su = s1->su;
   const int n = su ? su->nb_recs : 0;
   if (s1->stack_usage)
@@ -569,4 +581,6 @@ ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object)
       fclose(fp);
   }
   tcc_stack_usage_free(s1);
+  tcc_exit_state(s1);
+  return errors != s1->nb_errors ? -1 : 0;
 }

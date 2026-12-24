@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -65,6 +75,53 @@ static int plf_op_writes_temp_value(const IRQuadCompact *q, IROperand dest)
   if (!irop_config[q->op].has_dest)
     return 0;
   return !dest.is_lval;
+}
+
+/* Copies a value into its dest.  Before the first SSA construction a write to a
+ * local is still a STORE to its slot. */
+static int plf_is_copy(TCCIRState *ir, const IRQuadCompact *q)
+{
+  return q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN ||
+         (q->op == TCCIR_OP_STORE && irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q)));
+}
+
+/* temp_lea[pos(T)]: V when the only def of T is `T <-- &V`, else PLF_UNKNOWN.
+ * An inlined call binds a `&V` argument as `T <-- &V; P <-- T`. */
+static int32_t *plf_collect_temp_leas(TCCIRState *ir, int n, int nvar, int ntemp)
+{
+  int32_t *temp_lea = tcc_malloc((ntemp + 1) * sizeof(int32_t));
+  for (int t = 0; t < ntemp; t++)
+    temp_lea[t] = PLF_UNKNOWN;
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    int postinc = q->op == TCCIR_OP_LOAD_POSTINC || q->op == TCCIR_OP_STORE_POSTINC;
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int k = 0; k < (postinc ? 3 : 1); k++)
+    {
+      IROperand d = tcc_ir_op_get_slot(ir, q, k);
+      int32_t dvr = irop_get_vreg(d);
+      if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP || TCCIR_DECODE_VREG_POSITION(dvr) >= ntemp ||
+          (!postinc && !plf_op_writes_temp_value(q, d)))
+        continue;
+      int32_t *slot = &temp_lea[TCCIR_DECODE_VREG_POSITION(dvr)];
+      int32_t v = PLF_CONFLICT;
+      if (*slot == PLF_UNKNOWN && q->op == TCCIR_OP_LEA && !irop_config[q->op].has_src2)
+      {
+        IROperand src = tcc_ir_op_get_src1(ir, q);
+        int32_t svr = irop_get_vreg(src);
+        if (svr >= 0 && TCCIR_DECODE_VREG_TYPE(svr) == TCCIR_VREG_TYPE_VAR && TCCIR_DECODE_VREG_POSITION(svr) < nvar &&
+            !src.is_lval && !plf_vreg_is_volatile(ir, svr))
+          v = svr;
+      }
+      *slot = v;
+    }
+  }
+  for (int t = 0; t < ntemp; t++)
+    if (temp_lea[t] == PLF_CONFLICT)
+      temp_lea[t] = PLF_UNKNOWN;
+  return temp_lea;
 }
 
 int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
@@ -256,6 +313,7 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
   }
   /* copy_res[p]: p was resolved here, so all its defs are pure copies/LEAs. */
   uint8_t *copy_res = tcc_mallocz(nvar);
+  int32_t *temp_lea = plf_collect_temp_leas(ir, n, nvar, ntemp);
   for (int round = 0; round < 8; round++) {
     int changed = 0;
     for (int p = 0; p < nvar; p++) {
@@ -277,13 +335,17 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
           if (tcc_ir_op_get_dest(ir, q).btype == IROP_BTYPE_INT32 && v >= 0 &&
               TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_VAR && !src.is_lval && !plf_vreg_is_volatile(ir, v))
             this_tgt = v;
-        } else if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN) {
+        } else if (plf_is_copy(ir, q)) {
           IROperand src = tcc_ir_op_get_src1(ir, q);
           int32_t v = irop_get_vreg(src);
           if (tcc_ir_op_get_dest(ir, q).btype == IROP_BTYPE_INT32 && irop_is_vreg_value(src) &&
-              src.btype == IROP_BTYPE_INT32 && v >= 0 && TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_VAR &&
-              TCCIR_DECODE_VREG_POSITION(v) < nvar && ptr_target[TCCIR_DECODE_VREG_POSITION(v)] >= 0)
-            this_tgt = ptr_target[TCCIR_DECODE_VREG_POSITION(v)];
+              src.btype == IROP_BTYPE_INT32 && v >= 0) {
+            int pos = TCCIR_DECODE_VREG_POSITION(v);
+            if (TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_VAR && pos < nvar && ptr_target[pos] >= 0)
+              this_tgt = ptr_target[pos];
+            else if (TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_TEMP && pos < ntemp)
+              this_tgt = temp_lea[pos];
+          }
         }
         /* Unresolved yet, or a def that is no copy of &V: wait / give up. */
         if (this_tgt < 0 || (tgt >= 0 && tgt != this_tgt)) {
@@ -301,6 +363,7 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
     if (!changed)
       break;
   }
+  tcc_free(temp_lea);
 
   /* Pointer VARs no flow-insensitive rule resolves are tracked per use: LEA
    * defs naming different locals (`p = &a; ...; p = &b`, or the Zig C
@@ -584,7 +647,7 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
   if (cfg)
     tcc_ir_cfg_free(cfg);
 
-  /* Template: first direct 32-bit lval access of V, cloned verbatim so the
+  /* Template: first direct 32-bit lval write of V's slot (not one through V), cloned verbatim so the
    * rewritten operand keeps IR-gen's exact encoding for that slot. */
   IROperand *tmpl = tcc_malloc(nvar * sizeof(IROperand));
   uint8_t *tmpl_ok = tcc_mallocz(nvar);
@@ -600,7 +663,7 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
     int pos = TCCIR_DECODE_VREG_POSITION(dvr);
     if (pos >= nvar || tmpl_ok[pos])
       continue;
-    if (!d.is_lval || irop_is_llocal(d) || irop_get_btype(d) != IROP_BTYPE_INT32)
+    if (!d.is_lval || !irop_dest_defines_vreg(d) || irop_get_btype(d) != IROP_BTYPE_INT32)
       continue;
     tmpl[pos] = d;
     tmpl_ok[pos] = 1;
@@ -622,7 +685,7 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
     int pos = TCCIR_DECODE_VREG_POSITION(dvr);
     if (pos >= nvar || tmpl_ok[pos])
       continue;
-    if (!d.is_lval || irop_is_llocal(d) || irop_get_btype(d) != IROP_BTYPE_INT64)
+    if (!d.is_lval || !irop_dest_defines_vreg(d) || irop_get_btype(d) != IROP_BTYPE_INT64)
       continue;
     tmpl[pos] = d;
     tmpl_ok[pos] = 3;
@@ -927,7 +990,7 @@ int tcc_ir_opt_ptr_local_fwd(TCCIRState *ir)
         }
         continue;
       }
-      if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD)
+      if (!plf_is_copy(ir, q))
         continue;
       /* Unread copy VAR whose defs are all pure copies/LEAs. */
       if (typ == TCCIR_VREG_TYPE_VAR && pos < nvar && (copy_res[pos] || tracked[pos]) && !var_used[pos]) {

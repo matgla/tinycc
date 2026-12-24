@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -55,21 +56,22 @@ static void tokfp_add(void)
   uint64_t v = (unsigned)tok + 1;
   if (TOK_HAS_VALUE(tok))
   {
-    if (tok <= TOK_CULONG)
+    if (tok <= TOK_CULONG || tok == TOK_CINT_I || (tok >= TOK_CUINT_I && tok <= TOK_CULLONG_I) ||
+        (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
       v ^= tokc.i * 0x9E3779B97F4A7C15ull;
-    else if (tok == TOK_CFLOAT)
+    else if (tok == TOK_CFLOAT || tok == TOK_CFLOAT_I || tok == TOK_CHALF || tok == TOK_CBF16)
     {
       uint32_t b;
       memcpy(&b, &tokc.f, 4);
       v ^= (uint64_t)b * 0x9E3779B97F4A7C15ull;
     }
-    else if (tok == TOK_CDOUBLE || tok == TOK_CLDOUBLE)
+    else if (tok == TOK_CDOUBLE || tok == TOK_CLDOUBLE || tok == TOK_CDOUBLE_I || tok == TOK_CLDOUBLE_I)
     {
       uint64_t b;
       memcpy(&b, &tokc.d, 8);
       v ^= b * 0x9E3779B97F4A7C15ull;
     }
-    else if (tok == TOK_STR || tok == TOK_LSTR)
+    else if (TOK_IS_STR(tok))
       for (int i = 0; i < tokc.str.size; i++)
         v = (v ^ (unsigned char)tokc.str.data[i]) * 0x100000001B3ull;
   }
@@ -86,6 +88,7 @@ ST_DATA int pp_pack_captures;           /* see tcc.h */
 ST_DATA int tok_ident;
 ST_DATA TokenSym **table_ident;
 ST_DATA int pp_expr;
+ST_DATA int yasc_lit_watch, yasc_lit_on;
 
 /* ------------------------------------------------------------------------- */
 
@@ -114,6 +117,8 @@ static int pp_debug_tok, pp_debug_symv;
 static int pp_counter;
 static void tok_print(const int *str, const char *msg, ...);
 static void next_nomacro(void);
+static int pp_constexpr_name_here(void);
+static void next_nomacro_raw(void);
 static void parse_number(const char *p);
 static void tcc_predef_try_materialize(TokenSym *ts, const char *str, int len);
 static void parse_string(const char *p, int len);
@@ -462,11 +467,11 @@ static int pp_sys_tok(int both)
   for (TokenString *m = macro_stack; m; pos = m->prev_ptr, m = m->prev)
   {
     int cur, before;
-    if (m->alloc >= 2)
+    if (m->alloc >= 1)
     {
       /* a replay decides by its string's ranges (the token read last: the
          toggles before its end; the one before it needs its start) */
-      const SysRanges *r = m->src ? sys_ranges_find(m->src) : NULL;
+      const SysRanges *r = sys_ranges_find(m->src ? m->src : m);
       if (!r || !pos || !sys_ranges_at(r, (int)(pos - tok_str_buf(m))))
         return 0;
       if (!both)
@@ -1476,9 +1481,43 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
     snprintf(p, cstr_buf.size_allocated, "%llu", (unsigned long long)cv->i);
 #endif
     break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+    snprintf(p, cstr_buf.size_allocated, "%llu%s", (unsigned long long)cv->i,
+             v == TOK_CBITINT ? "wb" : "uwb");
+    break;
+  case TOK_DG_LBRACKET:
+    return strcpy(p, "<:");
+  case TOK_DG_RBRACKET:
+    return strcpy(p, ":>");
+  case TOK_DG_LBRACE:
+    return strcpy(p, "<%");
+  case TOK_DG_RBRACE:
+    return strcpy(p, "%>");
+  case TOK_DG_HASH:
+    return strcpy(p, "%:");
+  case TOK_DG_PASTE:
+    return strcpy(p, "%:%:");
+  case TOK_STR16:
+  case TOK_STR32:
+  {
+    const int wide = v == TOK_STR32;
+    cstr_ccat(&cstr_buf, wide ? 'U' : 'u');
+    cstr_ccat(&cstr_buf, '\"');
+    len = cv->str.size / (wide ? 4 : 2) - 1;
+    for (i = 0; i < len; i++)
+      add_char(&cstr_buf, wide ? ((const uint32_t *)cv->str.data)[i] : ((const uint16_t *)cv->str.data)[i]);
+    cstr_ccat(&cstr_buf, '\"');
+    cstr_ccat(&cstr_buf, '\0');
+    break;
+  }
+  case TOK_CCHAR16:
+    cstr_ccat(&cstr_buf, 'u');
+    goto quoted_char;
   case TOK_LCHAR:
     cstr_ccat(&cstr_buf, 'L');
   case TOK_CCHAR:
+  quoted_char:
     cstr_ccat(&cstr_buf, '\'');
     add_char(&cstr_buf, cv->i);
     cstr_ccat(&cstr_buf, '\'');
@@ -1509,6 +1548,9 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
 
   case TOK_CFLOAT:
     return strcpy(p, "<float>");
+  case TOK_CHALF:
+  case TOK_CBF16:
+    return strcpy(p, v == TOK_CHALF ? "<_Float16>" : "<__bf16>");
   case TOK_CDOUBLE:
     return strcpy(p, "<double>");
   case TOK_CLDOUBLE:
@@ -1520,6 +1562,9 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
   case TOK_CLDOUBLE_I:
     return strcpy(p, "<imaginary long double>");
   case TOK_CINT_I:
+  case TOK_CUINT_I:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
     return strcpy(p, "<imaginary int>");
   case TOK_LINENUM:
     return strcpy(p, "<linenumber>");
@@ -1578,7 +1623,7 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
          ONLY for the reserved builtin range.  A NULL slot outside it means a
          bogus token id, and indexing kw_off[] with it reads past the array
          and hands back whatever follows: on the RP2350 that surfaced as a
-         HardFault inside tcc_ir_opt_const_aggregate_fold, whose callee-name
+         HardFault inside a pass whose callee-name
          strcmp walked the garbage pointer (device -O1; benign on the host,
          where the bytes after kw_off[] happen to be readable).  tok_ensure()
          guards the same array for the same reason. */
@@ -1612,9 +1657,22 @@ static const uint8_t *ft_carry_end; /* where the old buffer ended */
 static unsigned ft_refills;
 /* a fall-through comment's blanks reached the end of the buffer: the label
    may be at the start of the next one */
-static unsigned char ft_pending, ft_partial_len;
+static unsigned char ft_pending, ft_partial_len, ft_in_comment;
 static uint8_t ft_partial[8]; /* the start of `case` / `default` it ended in */
 static int ft_label_after(const uint8_t *q, const uint8_t *e, int *lines);
+
+/* A CR no LF follows ends the line, as GCC and clang have it: rewrite it in
+   the `len` bytes just read.  A CR that ends them needs the next byte. */
+static int pp_lone_cr_to_lf(BufferedFile *bf, int len)
+{
+  if (bf->buffer[len - 1] == '\r' && read(bf->fd, bf->buffer + len, 1) == 1)
+    len++;
+  for (int i = 0; i < len; i++)
+    if (bf->buffer[i] == '\r' && (i + 1 == len || bf->buffer[i + 1] != '\n') &&
+        !(i + 1 == len && len > 1 && bf->buffer[len - 2] == '\r'))
+      bf->buffer[i] = '\n';
+  return len;
+}
 
 static int handle_eob(void)
 {
@@ -1649,9 +1707,22 @@ static int handle_eob(void)
 #else
       len = IO_BUF_SIZE;
 #endif
-      len = read(bf->fd, bf->buffer, len);
+      /* one byte short: room for what follows a CR at the end */
+      len = read(bf->fd, bf->buffer, len > 1 ? len - 1 : len);
       if (len < 0)
         len = 0;
+      if (len > 0 && memchr(bf->buffer, '\r', len))
+        len = pp_lone_cr_to_lf(bf, len);
+      if (bf->fd == 0 && len > 0)
+      {
+        /* stdin cannot be opened again: keep what it gave (pp_file_lines) */
+        if (!bf->src_copy)
+        {
+          bf->src_copy = tcc_malloc(sizeof(CString));
+          cstr_new(bf->src_copy);
+        }
+        cstr_cat(bf->src_copy, (const char *)bf->buffer, len);
+      }
     }
     else
     {
@@ -1659,6 +1730,12 @@ static int handle_eob(void)
     }
     total_bytes += len;
     bf->buf_ptr = bf->buffer;
+    if (bf->fd >= 0 && !bf->bom_checked)
+    {
+      bf->bom_checked = 1;
+      if (len >= 3 && bf->buffer[0] == 0xEF && bf->buffer[1] == 0xBB && bf->buffer[2] == 0xBF)
+        bf->buf_ptr = bf->buffer + 3;
+    }
     bf->buf_end = bf->buffer + len;
     *bf->buf_end = CH_EOB;
     if (ft_pending)
@@ -1666,7 +1743,66 @@ static int handle_eob(void)
       /* the label after a fall-through comment the last buffer ended in */
       int lines = 0;
       ft_pending = 0;
-      if (ft_partial_len)
+      if (ft_in_comment)
+      {
+        const uint8_t *q = bf->buffer, *e = bf->buf_end;
+        unsigned char kind = ft_in_comment;
+        ft_in_comment = 0;
+        if (kind == 3)
+        {
+          if (q < e && *q == '*')
+          {
+            kind = 1;
+            q++;
+          }
+          else if (q < e && *q == '/')
+          {
+            kind = 2;
+            q++;
+          }
+          else
+            q = e; /* lone '/' followed by something else: not a label */
+        }
+        if (kind == 1 || kind == 4)
+        {
+          if (kind == 4 && q < e && *q == '/')
+            q++;
+          else
+          {
+            for (; q + 1 < e && !(q[0] == '*' && q[1] == '/'); q++)
+              lines += *q == '\n';
+            if (q + 1 >= e)
+            {
+              ft_in_comment = (q < e && *q == '*') ? 4 : 1;
+              if (bf->fd >= 0)
+                ft_pending = 1;
+              q = e;
+            }
+            else
+              q += 2;
+          }
+        }
+        else if (kind == 2)
+        {
+          while (q < e && *q != '\n')
+            q++;
+          if (q >= e)
+          {
+            ft_in_comment = 2;
+            if (bf->fd >= 0)
+              ft_pending = 1;
+          }
+        }
+        if (!ft_pending && q < e)
+        {
+          int r = ft_label_after(q, e, &lines);
+          if (r > 0)
+            tcc_diag_first(tcc_state, bf->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
+          else if (r < 0 && bf->fd >= 0)
+            ft_pending = 1;
+        }
+      }
+      else if (ft_partial_len)
       {
         /* `ca` + `se ...`: the word across the two buffers */
         uint8_t w[24];
@@ -1677,9 +1813,16 @@ static int handle_eob(void)
         if (ft_label_after(w, w + ft_partial_len + n + 1, &lines) > 0)
           tcc_diag_first(tcc_state, bf->line_num, DIAG_KEY_FALLTHROUGH_COMMENT);
         ft_partial_len = 0;
+  ft_in_comment = 0;
       }
-      else if (ft_label_after(bf->buffer, bf->buf_end, &lines) > 0)
-        tcc_diag_first(tcc_state, bf->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
+      else
+      {
+        int r = ft_label_after(bf->buffer, bf->buf_end, &lines);
+        if (r > 0)
+          tcc_diag_first(tcc_state, bf->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
+        else if (r < 0 && bf->fd >= 0)
+          ft_pending = 1;
+      }
     }
   }
   if (bf->buf_ptr < bf->buf_end)
@@ -1721,7 +1864,8 @@ static int handle_stray_noerror(int err)
           goto newl;
         *--file->buf_ptr = '\r';
       }
-      if (err)
+      /* `\uXXXX` may spell an identifier character: the lexer decides */
+      if (err && !((ch == 'u' || ch == 'U') && !(parse_flags & PARSE_FLAG_ASM_FILE)))
         tcc_error("stray '\\' in program");
       /* may take advantage of 'BufferedFile.unget[4}' */
       return *--file->buf_ptr = '\\';
@@ -1760,6 +1904,39 @@ static int handle_stray(uint8_t **p)
     if (c == '\\')                                                                                                     \
       c = handle_stray(&p);                                                                                            \
   }
+
+/* A universal character name in an identifier (C99 6.4.3): *pp is at its
+   backslash.  Append its UTF-8 spelling to tokcstr, so it names what the
+   character written out does, leave *pp at its last digit and return 1; 0
+   when no `u` or `U` follows. */
+static int pp_identifier_ucn(uint8_t **pp)
+{
+  uint8_t *p = *pp + 1;
+  int c = handle_bs(&p);
+  unsigned n = 0;
+
+  if (c != 'u' && c != 'U')
+    return 0;
+  for (int i = c == 'u' ? 4 : 8; i; i--)
+  {
+    p++;
+    c = handle_bs(&p);
+    if (c >= '0' && c <= '9')
+      c -= '0';
+    else if (c >= 'a' && c <= 'f')
+      c -= 'a' - 10;
+    else if (c >= 'A' && c <= 'F')
+      c -= 'A' - 10;
+    else
+      tcc_error("incomplete universal character name");
+    n = n * 16 + c;
+  }
+  if (n < 0xA0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF))
+    tcc_error("universal character name \\u%04x is not valid in an identifier", n);
+  cstr_u8cat(&tokcstr, n);
+  *pp = p;
+  return 1;
+}
 
 static int skip_spaces(void)
 {
@@ -1977,14 +2154,27 @@ static int ft_label_after(const uint8_t *q, const uint8_t *e, int *lines)
       for (q += 2; q + 1 < e && !(q[0] == '*' && q[1] == '/'); q++)
         *lines += *q == '\n';
       if (q + 1 >= e)
-        return 0;
+      {
+        ft_in_comment = (q < e && *q == '*') ? 4 : 1;
+        return -1;
+      }
       q++;
     }
     else if (*q == '/' && q + 1 < e && q[1] == '/')
     {
       while (q < e && *q != '\n')
         q++;
+      if (q >= e)
+      {
+        ft_in_comment = 2;
+        return -1;
+      }
       q--;
+    }
+    else if (*q == '/' && q + 1 == e)
+    {
+      ft_in_comment = 3;
+      return -1;
     }
     else if (!(*q == ' ' || *q == '\t' || *q == '\r' || *q == '\f' || *q == '\v'))
       break;
@@ -2013,6 +2203,7 @@ static void fallthrough_comment(const uint8_t *text, const uint8_t *text_end, co
   if (!fallthrough_comment_text(text, text_end))
     return;
   ft_partial_len = 0;
+  ft_in_comment = 0;
   r = ft_label_after(q, file->buf_end, &lines);
   if (r > 0)
     tcc_diag_first(tcc_state, file->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
@@ -2151,7 +2342,10 @@ redo_start:
       if (c == CH_EOF)
         expect("#endif");
       if (c == '\\')
+      {
         ++p;
+        start_of_line = 0; /* a stray backslash is a token, not a line splice */
+      }
       continue;
     /* skip strings */
     case '\"':
@@ -2163,8 +2357,6 @@ redo_start:
       break;
     /* skip comments */
     case '/':
-      if (in_warn_or_error)
-        goto _default;
       ++p;
       c = handle_bs(&p);
       if (c == '*')
@@ -2175,7 +2367,18 @@ redo_start:
       {
         p = parse_line_comment(p);
       }
+      else
+        start_of_line = 0; /* a lone '/' is a token; only a comment is blank */
       continue;
+    case '%':
+      ++p;
+      c = handle_bs(&p);
+      if (c != ':' || !start_of_line)
+      {
+        start_of_line = 0;
+        continue;
+      }
+      /* fall through: `%:` is `#` */
     case '#':
       p++;
       if (start_of_line)
@@ -2183,7 +2386,7 @@ redo_start:
         file->buf_ptr = p;
         next_nomacro();
         p = file->buf_ptr;
-        if (a == 0 && (tok == TOK_ELSE || tok == TOK_ELIF || tok == TOK_ENDIF))
+        if (a == 0 && (tok == TOK_ELSE || tok == TOK_ELIF || tok == TOK_ELIFDEF || tok == TOK_ELIFNDEF || tok == TOK_ENDIF))
           goto the_end;
         if (tok == TOK_IF || tok == TOK_IFDEF || tok == TOK_IFNDEF)
           a++;
@@ -2225,11 +2428,14 @@ static inline int tok_size(const int *p)
     case TOK_CUINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_CFLOAT:
     case TOK_LINENUM:
         return 1 + 1;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
         return 1 + 1 + (p[1] + 3) / 4;
@@ -2440,6 +2646,7 @@ static int nb_tok_spill_loaded, cap_tok_spill_loaded;
 static int tok_spill_fd = -1;
 static int tok_spill_off; /* the file could not be made or written: spill no more this TU */
 static char *tok_spill_path;
+static int tok_spill_unlinked; /* the name is gone already (Unix host) */
 
 /* Writes collect here and reach the file only when it fills, so a small
  * compilation -- all its records in the buffer -- never creates the file, and
@@ -2490,6 +2697,17 @@ static int tok_spill_open(void)
     tok_spill_off = 1;
     return -1;
   }
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__yasos__)
+  /* A Unix host keeps the open file without its name: a compile killed
+   * midway (an editor restarting its -fsyntax-only run) leaves nothing
+   * behind.  YasOS keeps the name until tok_str_spill_close. */
+  if (unlink(tok_spill_path) == 0)
+  {
+    tcc_free(tok_spill_path);
+    tok_spill_path = tcc_strdup("<internal spill>");
+    tok_spill_unlinked = 1;
+  }
+#endif
   spill_flushed = 0;
   return 0;
 }
@@ -2709,8 +2927,10 @@ ST_FUNC void tok_str_spill_close(void)
   if (tok_spill_fd >= 0)
   {
     close(tok_spill_fd);
-    unlink(tok_spill_path);
+    if (!tok_spill_unlinked)
+      unlink(tok_spill_path);
   }
+  tok_spill_unlinked = 0;
   tok_spill_fd = -1;
   tok_spill_off = 0;
   tcc_free(tok_spill_path);
@@ -2739,7 +2959,9 @@ static int tok_str_word_count(const int *p)
   case TOK_CINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -2748,9 +2970,13 @@ static int tok_str_word_count(const int *p)
   case TOK_CUINT:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
     return 2;
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
   case TOK_PPNUM:
   case TOK_PPSTR:
     return 2 + (p[1] + sizeof(int) - 1) / sizeof(int);
@@ -2758,6 +2984,10 @@ static int tok_str_word_count(const int *p)
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -2957,9 +3187,13 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CUINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -2968,10 +3202,16 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
 #endif
     nb_words = 2;
     break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+    nb_words = 5; /* token plus four 32-bit limbs */
+    break;
   case TOK_CDOUBLE:
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -2994,6 +3234,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_PPSTR:
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
     nb_words = 1 + (1 + (cv->str.size + sizeof(int) - 1) / sizeof(int));
     break;
   default:
@@ -3010,9 +3252,13 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CUINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -3025,6 +3271,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_PPSTR:
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
   {
     /* Insert the string into the int array. */
     size_t str_words = 1 + (cv->str.size + sizeof(int) - 1) / sizeof(int);
@@ -3037,10 +3285,21 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
     len += str_words;
   }
   break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+  {
+    uint32_t words[4];
+    memcpy(words, &cv->cplx, sizeof words);
+    for (int i = 0; i < 4; i++)
+      str[len++] = words[i];
+    break;
+  }
   case TOK_CDOUBLE:
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3146,7 +3405,9 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
   case TOK_CINT:
   case TOK_CCHAR:
   case TOK_LCHAR:
+  case TOK_CCHAR16:
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   case TOK_LINENUM:
   case TOK_PACK_REPLAY:
     cv->i = *p++;
@@ -3159,20 +3420,35 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
     break;
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
     tab[0] = *p++;
     break;
   case TOK_STR:
   case TOK_LSTR:
+  case TOK_STR16:
+  case TOK_STR32:
   case TOK_PPNUM:
   case TOK_PPSTR:
     cv->str.size = *p++;
     cv->str.data = (char *)p;
     p += (cv->str.size + sizeof(int) - 1) / sizeof(int);
     break;
+  case TOK_CBITINT:
+  case TOK_CUBITINT:
+  {
+    uint32_t words[4];
+    for (int i = 0; i < 4; i++)
+      words[i] = *p++;
+    memcpy(&cv->cplx, words, sizeof words);
+    break;
+  }
   case TOK_CDOUBLE:
   case TOK_CDOUBLE_I:
   case TOK_CLLONG:
   case TOK_CULLONG:
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
 #if LONG_SIZE == 8
   case TOK_CLONG:
   case TOK_CULONG:
@@ -3241,16 +3517,20 @@ ST_FUNC void pp_apply_pack_replay(TCCState *s1, int code)
     s1->pack_stack_ptr--;
     break;
   case TCC_PCH_REPLAY_YASC:
-    s1->yasc = value;
+    s1->yasc = value & 1;
     break;
   case TCC_PCH_REPLAY_ERROR:
     tcc_error_stash_raise(s1, value);
+    break;
+  case TCC_PCH_REPLAY_FP_CONTRACT:
+    s1->fp_contract_on = value == 2 ? s1->fp_contract != 0 : value;
     break;
   }
 }
 
 /* Apply every deferred #pragma pack action in the saved tokens [P, END) to the
-   live pack state. */
+   live pack state.  Not a c_begin / c_end (value bit 2): it took effect where it
+   was read (pp_yasc_pragma), and the parse may be in another file by now. */
 ST_FUNC void pp_apply_pack_replays(TCCState *s1, const int *p, const int *end)
 {
   while (p < end)
@@ -3258,7 +3538,8 @@ ST_FUNC void pp_apply_pack_replays(TCCState *s1, const int *p, const int *end)
     int t;
     CValue cv;
     tok_get(&t, &p, &cv);
-    if (t == TOK_PACK_REPLAY && (cv.i >> 16) != TCC_PCH_REPLAY_ERROR)
+    if (t == TOK_PACK_REPLAY && (cv.i >> 16) != TCC_PCH_REPLAY_ERROR &&
+        !((cv.i >> 16) == TCC_PCH_REPLAY_YASC && (cv.i & 2)))
       pp_apply_pack_replay(s1, cv.i);
   }
 }
@@ -3307,6 +3588,151 @@ ST_FUNC void pp_pack_leave(TCCState *s1, const int *saved)
   pp_pack_install(s1, saved);
 }
 
+/* The option state of a saved body, as OptSnap (tcc.h): every field a
+ * #pragma comment(option) can change that a function body's parse or its
+ * optimization reads.  opt_snap_enter saves the live state into SAVED and
+ * installs SNAP (a no-op for an invalid snapshot), opt_snap_leave puts
+ * SAVED back -- the same shape as pp_pack_enter / pp_pack_leave. */
+#define OPT_SNAP_FIELD(field) (dst)->field = (src)->field
+ST_FUNC void opt_snap_take(TCCState *s1, OptSnap *snap)
+{
+  OptSnap *dst = snap;
+  TCCState *src = s1;
+  dst->valid = 1;
+  OPT_SNAP_FIELD(char_is_unsigned);
+  OPT_SNAP_FIELD(no_strict_aliasing);
+  OPT_SNAP_FIELD(leading_underscore);
+  OPT_SNAP_FIELD(ms_extensions);
+  OPT_SNAP_FIELD(dollars_in_identifiers);
+  OPT_SNAP_FIELD(ms_bitfields);
+  OPT_SNAP_FIELD(inline_atomics);
+  OPT_SNAP_FIELD(reverse_funcargs);
+  OPT_SNAP_FIELD(gnu89_inline);
+  OPT_SNAP_FIELD(ccompat);
+  OPT_SNAP_FIELD(fortify);
+  OPT_SNAP_FIELD(cast_checks_off);
+  OPT_SNAP_FIELD(stack_protector);
+  OPT_SNAP_FIELD(fp_contract);
+  OPT_SNAP_FIELD(fp_contract_on);
+  OPT_SNAP_FIELD(optimize);
+  OPT_SNAP_FIELD(optimize_size);
+  OPT_SNAP_FIELD(opt_dce);
+  OPT_SNAP_FIELD(opt_const_prop);
+  OPT_SNAP_FIELD(opt_copy_prop);
+  OPT_SNAP_FIELD(opt_cse);
+  OPT_SNAP_FIELD(opt_bool_idempotent);
+  OPT_SNAP_FIELD(opt_bool_simplify);
+  OPT_SNAP_FIELD(opt_store_load_fwd);
+  OPT_SNAP_FIELD(opt_redundant_store);
+  OPT_SNAP_FIELD(opt_dead_store);
+  OPT_SNAP_FIELD(opt_fp_offset_cache);
+  OPT_SNAP_FIELD(opt_indexed_memory);
+  OPT_SNAP_FIELD(opt_disp_fusion);
+  OPT_SNAP_FIELD(opt_lea_fold);
+  OPT_SNAP_FIELD(opt_mla_fusion);
+  OPT_SNAP_FIELD(opt_stack_addr_cse);
+  OPT_SNAP_FIELD(opt_licm);
+  OPT_SNAP_FIELD(opt_strength_red);
+  OPT_SNAP_FIELD(opt_iv_strength_red);
+  OPT_SNAP_FIELD(opt_loop_unroll);
+  OPT_SNAP_FIELD(opt_reroll);
+  OPT_SNAP_FIELD(opt_unroll_loops);
+  OPT_SNAP_FIELD(opt_vrp);
+  OPT_SNAP_FIELD(opt_wrapv);
+  OPT_SNAP_FIELD(opt_float_narrow);
+  OPT_SNAP_FIELD(opt_peephole);
+  OPT_SNAP_FIELD(opt_jump_threading);
+  OPT_SNAP_FIELD(opt_inline_functions);
+  OPT_SNAP_FIELD(opt_inline_small);
+  OPT_SNAP_FIELD(opt_inline_called_once);
+  OPT_SNAP_FIELD(opt_drop_unused_statics);
+  OPT_SNAP_FIELD(opt_ipc);
+  OPT_SNAP_FIELD(opt_inline_limit_user);
+  OPT_SNAP_FIELD(instrument_functions);
+  OPT_SNAP_FIELD(cversion);
+  OPT_SNAP_FIELD(no_builtin_funcs);
+  OPT_SNAP_FIELD(sanitize);
+  OPT_SNAP_FIELD(sanitize_handler);
+  OPT_SNAP_FIELD(sanitize_trap);
+  OPT_SNAP_FIELD(sanitize_abort);
+  OPT_SNAP_FIELD(opt_inline_limit);
+}
+#undef OPT_SNAP_FIELD
+
+static void opt_snap_install(TCCState *s1, const OptSnap *snap)
+{
+  s1->char_is_unsigned = snap->char_is_unsigned;
+  s1->no_strict_aliasing = snap->no_strict_aliasing;
+  s1->leading_underscore = snap->leading_underscore;
+  s1->ms_extensions = snap->ms_extensions;
+  s1->dollars_in_identifiers = snap->dollars_in_identifiers;
+  s1->ms_bitfields = snap->ms_bitfields;
+  s1->inline_atomics = snap->inline_atomics;
+  s1->reverse_funcargs = snap->reverse_funcargs;
+  s1->gnu89_inline = snap->gnu89_inline;
+  s1->ccompat = snap->ccompat;
+  s1->fortify = snap->fortify;
+  s1->cast_checks_off = snap->cast_checks_off;
+  s1->stack_protector = snap->stack_protector;
+  s1->fp_contract = snap->fp_contract;
+  s1->fp_contract_on = snap->fp_contract_on;
+  s1->optimize = snap->optimize;
+  s1->optimize_size = snap->optimize_size;
+  s1->opt_dce = snap->opt_dce;
+  s1->opt_const_prop = snap->opt_const_prop;
+  s1->opt_copy_prop = snap->opt_copy_prop;
+  s1->opt_cse = snap->opt_cse;
+  s1->opt_bool_idempotent = snap->opt_bool_idempotent;
+  s1->opt_bool_simplify = snap->opt_bool_simplify;
+  s1->opt_store_load_fwd = snap->opt_store_load_fwd;
+  s1->opt_redundant_store = snap->opt_redundant_store;
+  s1->opt_dead_store = snap->opt_dead_store;
+  s1->opt_fp_offset_cache = snap->opt_fp_offset_cache;
+  s1->opt_indexed_memory = snap->opt_indexed_memory;
+  s1->opt_disp_fusion = snap->opt_disp_fusion;
+  s1->opt_lea_fold = snap->opt_lea_fold;
+  s1->opt_mla_fusion = snap->opt_mla_fusion;
+  s1->opt_stack_addr_cse = snap->opt_stack_addr_cse;
+  s1->opt_licm = snap->opt_licm;
+  s1->opt_strength_red = snap->opt_strength_red;
+  s1->opt_iv_strength_red = snap->opt_iv_strength_red;
+  s1->opt_loop_unroll = snap->opt_loop_unroll;
+  s1->opt_reroll = snap->opt_reroll;
+  s1->opt_unroll_loops = snap->opt_unroll_loops;
+  s1->opt_vrp = snap->opt_vrp;
+  s1->opt_wrapv = snap->opt_wrapv;
+  s1->opt_float_narrow = snap->opt_float_narrow;
+  s1->opt_peephole = snap->opt_peephole;
+  s1->opt_jump_threading = snap->opt_jump_threading;
+  s1->opt_inline_functions = snap->opt_inline_functions;
+  s1->opt_inline_small = snap->opt_inline_small;
+  s1->opt_inline_called_once = snap->opt_inline_called_once;
+  s1->opt_drop_unused_statics = snap->opt_drop_unused_statics;
+  s1->opt_ipc = snap->opt_ipc;
+  s1->opt_inline_limit_user = snap->opt_inline_limit_user;
+  s1->instrument_functions = snap->instrument_functions;
+  s1->cversion = snap->cversion;
+  s1->no_builtin_funcs = snap->no_builtin_funcs;
+  s1->sanitize = snap->sanitize;
+  s1->sanitize_handler = snap->sanitize_handler;
+  s1->sanitize_trap = snap->sanitize_trap;
+  s1->sanitize_abort = snap->sanitize_abort;
+  s1->opt_inline_limit = snap->opt_inline_limit;
+}
+
+ST_FUNC void opt_snap_enter(TCCState *s1, const OptSnap *snap, OptSnap *saved)
+{
+  opt_snap_take(s1, saved);
+  if (snap && snap->valid)
+    opt_snap_install(s1, snap);
+}
+
+ST_FUNC void opt_snap_leave(TCCState *s1, const OptSnap *saved)
+{
+  if (saved && saved->valid)
+    opt_snap_install(s1, saved);
+}
+
 #if 0
 #define TOK_GET(t, p, c) tok_get(t, p, c)
 #else
@@ -3339,6 +3765,20 @@ static int macro_is_equal(const int *a, const int *b)
       return 0;
   }
   return !(*a || *b);
+}
+
+/* C11 6.10.3p2: a redefinition must also keep the kind (object-like or
+   function-like) and the number, spelling and variadic-ness of the parameters. */
+static int macro_params_equal(const Sym *a, const Sym *b)
+{
+  const Sym *pa, *pb;
+
+  if ((a->type.t & MACRO_FUNC) != (b->type.t & MACRO_FUNC))
+    return 0;
+  for (pa = a->next, pb = b->next; pa && pb; pa = pa->next, pb = pb->next)
+    if (pa->v != pb->v || pa->type.t != pb->type.t)
+      return 0;
+  return !pa && !pb;
 }
 
 /* defines handling */
@@ -3398,6 +3838,17 @@ static void define_set(TokenSym *ts, Sym *s)
   ts->has_define = s != NULL;
 }
 
+/* Is the unit being compiled yasc?  Its main file, not the file at hand: an
+   import's exported constants arrive through an included buffer, and a C
+   header read by a yasc source is still part of a yasc unit. */
+static int pp_unit_is_yasc(void)
+{
+  BufferedFile *f = file;
+  while (f && f->prev)
+    f = f->prev;
+  return f ? f->yasc : tcc_state->yasc;
+}
+
 ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg)
 {
   Sym *s, *o;
@@ -3419,8 +3870,15 @@ ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg)
      __LINE__ etc., or a #define of a builtin name) — ensure its slot. */
   define_set(tok_ensure(v), s);
 
-  if (o && !macro_is_equal(o->d, s->d))
-    tcc_warning("%s redefined", get_tok_str(v, NULL));
+  if (o && !(macro_is_equal(o->d, s->d) && macro_params_equal(o, s)))
+  {
+    if ((o->type.t & MACRO_CONSTEXPR) && pp_unit_is_yasc()) /* C: C's warning (see TOK_UNDEF) */
+      tcc_error("'%s' is a 'constexpr' constant: it cannot be redefined with a different value (or spelling: "
+                "the macros must be the same, as C's #define rule says)",
+                get_tok_str(v, NULL));
+    else
+      tcc_warning("%s redefined", get_tok_str(v, NULL));
+  }
 }
 
 /* undefined a define symbol. Its name is just set to zero */
@@ -3433,6 +3891,12 @@ ST_FUNC void define_undef(Sym *s)
     if (ts) /* lazy builtin never materialized => was never a macro */
       define_set(ts, NULL);
   }
+}
+
+/* a macro define_undef hid, defined again */
+ST_FUNC void define_restore(Sym *s)
+{
+  define_set(table_ident[s->v - TOK_IDENT], s);
 }
 
 ST_INLN Sym *define_find(int v)
@@ -3596,6 +4060,8 @@ static int inc_dir_may_hold(TCCState *s1, const char *dir, const char *name)
 #define inc_dir_may_hold(s1, dir, name) 1
 #endif
 
+static void pp_next_nosubst(void);
+
 /* The header name of #include, #embed, __has_include or __has_embed: "name",
  * <name>, or tokens that expand to one.  Returns the opening delimiter, with
  * tok the token after the name. */
@@ -3604,7 +4070,8 @@ static int pp_header_name(char *name, int size, const char *directive)
   int c, i;
   char *p;
 
-  c = skip_spaces();
+  /* from a macro's expansion the name is not in the file: the computed form */
+  c = macro_ptr ? 0 : skip_spaces();
   if (c == '<' || c == '\"')
   {
     cstr_reset(&tokcstr);
@@ -3659,6 +4126,8 @@ static void pp_note_main_include(TCCState *s1, int c, const char *name, const ch
       libc_free(real);
   }
   dynarray_add(&s1->yasc_includes, &s1->nb_yasc_includes, note);
+  s1->yasc_cur_include = s1->nb_yasc_includes - 1;
+  yasc_note_main_include(s1->yasc_cur_include); /* in an export block: re-exported */
 }
 
 static void pp_yasc_file(TCCState *s1);
@@ -3686,16 +4155,27 @@ static int parse_include(TCCState *s1, int do_next, int test)
     skip_to_eol(1);
 
   const int first = do_next ? file->include_next_index : -1;
-  int skipped = 0, filter = 1;
+  int skipped = 0, filter = 1, abs_tried = 0;
   i = first;
   for (;;)
   {
     ++i;
+    if (i > 0 && abs_tried)
+    {
+      /* an absolute path names one file: when it did not open, no directory
+         is searched for it ("/stdio.h" found <sysinclude>/stdio.h) */
+      if (test)
+        return 0;
+      if (yasc_header_module(s1, name, c == '<'))
+        return 1;
+      tcc_error("include file '%s' not found", name);
+    }
     if (i == 0)
     {
       /* check absolute include path */
       if (!IS_ABSPATH(name))
         continue;
+      abs_tried = 1;
       buf[0] = '\0';
     }
     else if (i == 1)
@@ -3723,6 +4203,9 @@ static int parse_include(TCCState *s1, int do_next, int test)
       }
       else if (test)
         return 0;
+      /* a module's C header not written yet (decl/module.c) */
+      else if (yasc_header_module(s1, name, c == '<'))
+        return 1;
       else
         tcc_error("include file '%s' not found", name);
       if (filter && !inc_dir_may_hold(s1, p, name))
@@ -3786,6 +4269,7 @@ static int parse_include(TCCState *s1, int do_next, int test)
       if (s1->include_sys_deps || i - 2 < s1->nb_include_paths)
         dynarray_add(&s1->target_deps, &s1->nb_target_deps, tcc_strdup(buf));
     }
+    tcc_diag_include_edge(s1, file->filename, 1);
     /* add include file debug info */
     tcc_debug_bincl(s1);
   }
@@ -3845,19 +4329,19 @@ static void embed_params(TCCState *s1, EmbedParams *ep, int end)
     if (tok < TOK_IDENT)
       tcc_error("#embed parameter expected, got '%s'", get_tok_str(tok, &tokc));
     pstrcpy(name, sizeof name, get_tok_str(tok, NULL));
-    next_nomacro();
+    pp_next_nosubst();
     if (tok == ':')
     {
       /* vendor::name: none is supported */
-      next_nomacro();
+      pp_next_nosubst();
       if (tok != ':')
         expect("'::' in #embed parameter");
-      next_nomacro();
+      pp_next_nosubst();
       if (tok < TOK_IDENT)
         expect("#embed parameter name");
       pstrcat(name, sizeof name, "::");
       pstrcat(name, sizeof name, get_tok_str(tok, NULL));
-      next_nomacro();
+      pp_next_nosubst();
       vendor = 1;
     }
     slot = vendor ? NULL : embed_param_slot(ep, name, &is_limit);
@@ -3878,7 +4362,7 @@ static void embed_params(TCCState *s1, EmbedParams *ep, int end)
       ep->limit = expr_preprocess(s1, 1);
       if (ep->limit < 0)
         tcc_error("negative #embed limit");
-      next_nomacro();
+      pp_next_nosubst();
       continue;
     }
     /* a balanced token sequence, kept for prefix / suffix / if_empty */
@@ -3902,7 +4386,7 @@ static void embed_params(TCCState *s1, EmbedParams *ep, int end)
         tok_str_free(*slot);
       *slot = str;
     }
-    next_nomacro();
+    pp_next_nosubst();
   }
 }
 
@@ -4034,33 +4518,8 @@ static int has_embed(TCCState *s1)
   return n > 0 ? 1 : 2;
 }
 
-static int pp_assertion_macro_defined(const char *name)
-{
-  int tok;
-  char buf[256];
-  int len;
-
-  len = strlen(name);
-  tok = tok_alloc(name, len)->tok;
-  if (define_find(tok))
-    return 1;
-
-  if (len + 4 >= sizeof(buf))
-    return 0;
-
-  buf[0] = '_';
-  buf[1] = '_';
-  memcpy(buf + 2, name, len);
-  memcpy(buf + 2 + len, "__", 3);
-  tok = tok_alloc(buf, len + 4)->tok;
-  if (define_find(tok))
-    return 1;
-
-  buf[2 + len] = '\0';
-  tok = tok_alloc(buf, len + 2)->tok;
-  return define_find(tok) != NULL;
-}
-
+/* Evaluate built-in GCC preprocessor assertions (#cpu, #machine, #system)
+ * against fixed target tables so user macros cannot spoof or break them. */
 static int pp_assertion_value(int kind_tok, int value_tok)
 {
   const char *kind;
@@ -4072,31 +4531,59 @@ static int pp_assertion_value(int kind_tok, int value_tok)
   kind = tok_name(table_ident[kind_tok - TOK_IDENT]);
   value = tok_name(table_ident[value_tok - TOK_IDENT]);
 
-  if (!strcmp(kind, "cpu") || !strcmp(kind, "machine") || !strcmp(kind, "system"))
-    return pp_assertion_macro_defined(value);
+  if (!strcmp(kind, "cpu") || !strcmp(kind, "machine"))
+  {
+#if defined TCC_TARGET_ARM
+    return !strcmp(value, "arm");
+#elif defined TCC_TARGET_X86_64
+    return !strcmp(value, "x86_64");
+#elif defined TCC_TARGET_I386
+    return !strcmp(value, "i386");
+#elif defined TCC_TARGET_ARM64
+    return !strcmp(value, "aarch64");
+#elif defined TCC_TARGET_RISCV64
+    return !strcmp(value, "riscv");
+#else
+    return 0;
+#endif
+  }
+  if (!strcmp(kind, "system"))
+  {
+#ifdef TCC_TARGET_PE
+    return !strcmp(value, "winnt") || !strcmp(value, "windows");
+#elif defined TCC_TARGET_MACHO
+    return !strcmp(value, "darwin") || !strcmp(value, "bsd") || !strcmp(value, "unix") || !strcmp(value, "posix");
+#elif TARGETOS_FreeBSD || TARGETOS_NetBSD || TARGETOS_OpenBSD
+    return !strcmp(value, "bsd") || !strcmp(value, "unix") || !strcmp(value, "posix");
+#else
+    return !strcmp(value, "linux") || !strcmp(value, "unix") || !strcmp(value, "posix");
+#endif
+  }
 
   return 0;
 }
+
+static void pp_next_nosubst(void);
 
 static void pp_parse_assertion(void)
 {
   int kind_tok, value_tok;
 
-  next();
+  pp_next_nosubst();
   kind_tok = tok;
   if (kind_tok < TOK_IDENT)
     expect("identifier after '#'");
 
-  next();
+  pp_next_nosubst();
   if (tok != '(')
     expect("'(' after preprocessor assertion");
 
-  next();
+  pp_next_nosubst();
   value_tok = tok;
   if (value_tok < TOK_IDENT)
     expect("identifier in preprocessor assertion");
 
-  next();
+  pp_next_nosubst();
   if (tok != ')')
     expect("')'");
 
@@ -4114,6 +4601,19 @@ static void pp_next_nosubst(void)
     next_nomacro();
 }
 
+/* The expressions expr_preprocess is reading (a limit() nests in an #if's). */
+static TokenString *pp_expr_open;
+
+static void pp_expr_open_drop(void)
+{
+  while (pp_expr_open)
+  {
+    TokenString *s = pp_expr_open;
+    pp_expr_open = s->prev;
+    tok_str_free(s);
+  }
+}
+
 /* eval an expression for #if/#elif (its truth), or with CLOSE_PAREN the
    value of #embed limit( ... ) up to its ')' */
 static int64_t expr_preprocess(TCCState *s1, int close_paren)
@@ -4127,6 +4627,8 @@ static int64_t expr_preprocess(TCCState *s1, int close_paren)
   TokenString *str;
 
   str = tok_str_alloc();
+  str->prev = pp_expr_open; /* no macro string yet: an error leaves it in this chain */
+  pp_expr_open = str;
   pp_expr = 1;
   while (1)
   {
@@ -4214,6 +4716,8 @@ static int64_t expr_preprocess(TCCState *s1, int close_paren)
       tok = TOK_CINT;
       tokc.i = c;
     }
+    else if (s1->yasc && yasc_cfn_pp(str))
+      continue; /* a constexpr function's call, as C's #if expands its macro */
     else
     {
       /* if undefined macro, replace with zero */
@@ -4227,6 +4731,7 @@ static int64_t expr_preprocess(TCCState *s1, int close_paren)
   tok_str_add(str, TOK_EOF); /* simulate end of file */
   pp_expr = t0;              /* redirect pre-processor expression error messages */
   t = tok;
+  pp_expr_open = str->prev;
   /* now evaluate C constant expression */
   begin_macro(str, 1);
   next();
@@ -4258,7 +4763,7 @@ static const char *TCC_RODATA_REL const tcc_builtins_supported[] = {
     "__builtin_memcpy", "__builtin_memmove", "__builtin_memset", "__builtin_memcmp", "__builtin_strlen",
     "__builtin_abs", "__builtin_labs", "__builtin_llabs", "__builtin_alloca", "__builtin_offsetof",
     "__builtin_va_start", "__builtin_va_end", "__builtin_va_arg", "__builtin_va_copy",
-    "__builtin_object_size", "__builtin_dynamic_object_size",
+    "__builtin_object_size", "__builtin_dynamic_object_size", "__builtin_complex",
     /* _FORTIFY_SOURCE headers ask for these (builtin/chk.c) */
     "__builtin___memcpy_chk", "__builtin___memmove_chk", "__builtin___memset_chk", "__builtin___mempcpy_chk",
     "__builtin___strcpy_chk", "__builtin___stpcpy_chk", "__builtin___strcat_chk", "__builtin___strncpy_chk",
@@ -4360,6 +4865,10 @@ ST_FUNC void parse_define(void)
     }
     else
     {
+      if (tok == TOK_DG_PASTE)
+        tok = TOK_TWOSHARPS;
+      else if (tok == TOK_DG_HASH && (t & MACRO_FUNC))
+        tok = '#';
       if (TOK_TWOSHARPS == tok)
       {
         if (0 == t0)
@@ -4379,6 +4888,18 @@ ST_FUNC void parse_define(void)
   bad_twosharp:
     tcc_error("'##' cannot appear at either end of macro");
   define_push(v, t, tok_str_ensure_heap(&str), first);
+#ifdef TCC_TARGET_X86_64
+  /* Older glibc (2.39, Ubuntu 24.04): <sys/cdefs.h> defines __attribute__(xyz)
+     away for every compiler but gcc and clang, and after any libc header
+     packed, weak, alias and vector_size were silently ignored. */
+  if (v == TOK_ATTRIBUTE2 && t == MACRO_FUNC)
+  {
+    const char *fn = file->filename;
+    size_t n = strlen(fn);
+    if (n >= 11 && !strcmp(fn + n - 11, "sys/cdefs.h"))
+      define_undef(define_find(v));
+  }
+#endif
   // tok_print(str.str, "#define (%d) %s %d:", t | is_vaargs * 4, get_tok_str(v,
   // 0));
 }
@@ -4557,15 +5078,209 @@ static void pp_yasc_marks_flush(TCCState *s1, int lead)
 static void pp_yasc_pragma(TCCState *s1, int on)
 {
   CValue cv;
-  cv.i = (TCC_PCH_REPLAY_YASC << 16) | on;
+  cv.i = (TCC_PCH_REPLAY_YASC << 16) | 2 | on;
   if (pp_pragma_capture)
     tok_str_add2(pp_pragma_capture, TOK_PACK_REPLAY, &cv); /* a body saved: at its replay */
-  else
-  {
-    pp_apply_pack_replay(s1, cv.i);
-    pp_yasc_pragma_set = on;
-  }
+  /* now too: it may come in the lookahead past a saved body, before an #include */
+  pp_apply_pack_replay(s1, cv.i);
+  pp_yasc_pragma_set = on;
+  if (file)
+    file->yasc = on; /* an #include in between returns to it */
 }
+
+/* The text of lines FIRST..LAST (1-based, numbered as BF's line_num: a
+   #line moved them by line_delta) of BF's source, appended to OUT.  0 when
+   the file cannot be read or is shorter.  stdin is read from the copy kept
+   of what it gave (src_copy): an editor's buffer has no file to reopen. */
+static int pp_file_lines(BufferedFile *bf, int first, int last, CString *out)
+{
+  FILE *f = NULL;
+  const char *p = NULL, *end = NULL;
+  int line = 1, c, ok;
+  first += bf->line_delta;
+  last += bf->line_delta;
+  if (bf->fd == 0)
+  {
+    if (!bf->src_copy)
+      return 0;
+    p = bf->src_copy->data;
+    end = p + bf->src_copy->size;
+  }
+  else if (!bf->true_filename || !(f = fopen(bf->true_filename, "rb")))
+    return 0;
+  while (line <= last)
+  {
+    if (f)
+    {
+      if ((c = getc(f)) == EOF)
+        break;
+    }
+    else if (p < end)
+      c = (unsigned char)*p++;
+    else
+      break;
+    if (line >= first && c != '\r')
+      cstr_ccat(out, c);
+    if (c == '\n')
+      line++;
+  }
+  ok = line > last;
+  if (f)
+    fclose(f);
+  return ok;
+}
+
+/* the line LINE of BF has `c_header` and WORD in it */
+static int pp_file_line_has(BufferedFile *bf, int line, const char *word)
+{
+  CString cs;
+  int ok;
+  cstr_new(&cs);
+  ok = pp_file_lines(bf, line, line, &cs);
+  cstr_ccat(&cs, 0);
+  ok = ok && strstr(cs.data, "c_header") && strstr(cs.data, word);
+  cstr_free(&cs);
+  return ok;
+}
+
+/* one more c_header block: LINE its first line, SIZE its bytes, PLACE where the
+   C header puts it */
+static void pp_yasc_c_header_add(TCCState *s1, int line, int size, int place)
+{
+  if (s1->nb_yasc_c_headers == s1->yasc_c_header_cap)
+  {
+    s1->yasc_c_header_cap = s1->yasc_c_header_cap ? 2 * s1->yasc_c_header_cap : 8;
+    s1->yasc_c_header_lines = tcc_realloc(s1->yasc_c_header_lines, s1->yasc_c_header_cap * sizeof(int));
+    s1->yasc_c_header_sizes = tcc_realloc(s1->yasc_c_header_sizes, s1->yasc_c_header_cap * sizeof(int));
+    s1->yasc_c_header_place = tcc_realloc(s1->yasc_c_header_place, s1->yasc_c_header_cap);
+  }
+  s1->yasc_c_header_lines[s1->nb_yasc_c_headers] = line;
+  s1->yasc_c_header_place[s1->nb_yasc_c_headers] = place;
+  s1->yasc_c_header_sizes[s1->nb_yasc_c_headers++] = size;
+}
+
+/* #pragma yasc c_header begin / end (tok is `c_header`): the main file's lines
+   in between are compiled as any others and also go, as they are written, into
+   the module's C header (-fmodule-header=): its macros, which a module cannot
+   export, and text for other compilers and targets.  The lines are read from
+   the file again at `end`: the preprocessor keeps no source text.
+   `begin after` puts the block after the declarations (macros that rename
+   them), `begin unguarded` after the include guard (read at every #include,
+   as <assert.h>'s assert). */
+static void pp_yasc_c_header(TCCState *s1)
+{
+  int begin, at;
+  next_nomacro();
+  if (tok < TOK_IDENT || (strcmp(get_tok_str(tok, NULL), "begin") && strcmp(get_tok_str(tok, NULL), "end")))
+    tcc_error("'#pragma yasc c_header' takes 'begin' or 'end'");
+  begin = !strcmp(get_tok_str(tok, NULL), "begin");
+  if (s1->include_stack_ptr != s1->include_stack)
+    tcc_error("'#pragma yasc c_header' belongs in the module's own file, not in an #include'd one");
+  if (begin)
+  {
+    if (s1->yasc_c_header_line)
+      tcc_error("'#pragma yasc c_header begin' inside another (begun on line %d)", s1->yasc_c_header_line);
+    /* an interface built from the export section alone (-fmodule-interface)
+       would leave it out */
+    if (s1->yasc_module && yasc_section_is_closed())
+      tcc_error("'#pragma yasc c_header' after the module's export section: it is part of the interface, so it "
+                "goes above the export block");
+    s1->yasc_c_header_line = file->line_num; /* before the newline is read */
+    s1->yasc_c_header_open_place = YASC_CH_BEFORE;
+    next_nomacro();
+    if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "after"))
+      s1->yasc_c_header_open_place = YASC_CH_AFTER;
+    else if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "unguarded"))
+      s1->yasc_c_header_open_place = YASC_CH_UNGUARDED;
+    else if (tok != TOK_LINEFEED)
+      tcc_error("'#pragma yasc c_header begin' takes nothing, 'after' or 'unguarded'");
+    return;
+  }
+  if (!s1->yasc_c_header_line)
+    tcc_error("'#pragma yasc c_header end' without a begin");
+  begin = s1->yasc_c_header_line;
+  s1->yasc_c_header_line = 0;
+  /* the text goes into the module's interface (its importers get the
+     macros) and its C header; -fsyntax-only and -E write neither */
+  if ((!s1->module_header_dir && !s1->yasc_module) || s1->syntax_only || s1->output_type == TCC_OUTPUT_PREPROCESS)
+    return;
+  if (!pp_file_line_has(file, begin, "begin") ||
+      !pp_file_line_has(file, file->line_num, "end"))
+  {
+    /* an editor's stdin buffer has no file: only a C header needs the text */
+    if (!s1->module_header_dir)
+      return;
+    tcc_error("the lines of this '#pragma yasc c_header' block cannot be read back from '%s' (a #line moved them?)",
+              file->true_filename);
+  }
+  /* the block's lines and where they start in the file: an importer replays
+     this text in a buffer of its own, so it needs these to number them back
+     as the module's (`#line` before each block, module.c yasc_import) */
+  at = s1->yasc_c_header_text.size;
+  pp_file_lines(file, begin + 1, file->line_num - 1, &s1->yasc_c_header_text);
+  if (s1->yasc_c_header_text.size > at)
+    pp_yasc_c_header_add(s1, begin + 1, s1->yasc_c_header_text.size - at, s1->yasc_c_header_open_place);
+}
+
+/* #pragma yasc import NAME (tok is `import`): the module's C header says it
+   for yasc code (-fmodule-header=, docs/yasc/modules.md): an #include of the
+   header imports the module, as `import NAME *;` -- its declarations with
+   their yasc qualifiers, by their plain names.  The parser does the import at
+   file scope: the pragma hands it TOK___yasc_pragma_import "NAME" ';', read
+   after the directive as #embed's list is. */
+/* `import NAME *;` from here: what `#pragma yasc import NAME` does, and an
+   #include of a module's C header that is not written yet (decl/module.c
+   yasc_header_module) */
+ST_FUNC void pp_yasc_import_inject(TCCState *s1, const char *name, int line)
+{
+  TokenString *ts;
+  CValue cv;
+
+  ts = tok_str_alloc();
+  tok_str_add(ts, TOK___yasc_pragma_import);
+  cv.str.data = (char *)name;
+  cv.str.size = strlen(name) + 1;
+  tok_str_add2(ts, TOK_STR, &cv);
+  /* LINE: the main file's #include line when it included the header itself,
+     else 0 (-Wimplicit-module-import names that line, decl/module.c) */
+  cv.i = line;
+  tok_str_add2(ts, TOK_CINT, &cv);
+  tok_str_add(ts, ';');
+  tok_str_add(ts, 0);
+  begin_macro(ts, 1);
+  pp_embed_pending = 1;
+}
+
+static void pp_yasc_import(TCCState *s1)
+{
+  CString name;
+
+  cstr_new(&name);
+  for (;;)
+  {
+    next_nomacro();
+    if (tok < TOK_IDENT)
+      tcc_error("'#pragma yasc import' takes a module name");
+    cstr_cat(&name, get_tok_str(tok, NULL), -1);
+    next_nomacro();
+    if (tok != '.')
+      break;
+    cstr_ccat(&name, '.');
+  }
+  cstr_ccat(&name, 0);
+  if (tok != TOK_LINEFEED)
+    tcc_error("'#pragma yasc import %s' takes nothing after the module name", (char *)name.data);
+  /* the header itself is regular C; the unit it is included in is yasc */
+  if (!define_find(tok_alloc("__YASC__", 8)->tok))
+    tcc_error("'#pragma yasc import %s' in regular C: only yasc code imports a module", (char *)name.data);
+  /* an #include has read its newline */
+  pp_yasc_import_inject(s1, name.data,
+                        s1->include_stack_ptr == s1->include_stack + 1 ? s1->include_stack[0]->line_num - 1 : 0);
+  cstr_free(&name);
+}
+
+/* <iso646.h>'s words, as tokens (`#pragma tcc iso646`) */
+static int pp_iso646_tok[11];
 
 static int pragma_parse(TCCState *s1)
 {
@@ -4586,14 +5301,20 @@ static int pragma_parse(TCCState *s1)
     {
       while (NULL == (s = define_find(v)))
         define_push(v, 0, NULL, NULL);
-      s->type.ref = s; /* set push boundary */
+      /* one entry per push: two pushes of an unchanged definition are two levels */
+      dynarray_add(&s1->macro_pushes, &s1->nb_macro_pushes, s);
     }
     else
     {
-      for (s = define_stack; s; s = s->prev)
-        if (s->v == v && s->type.ref == s)
+      int i;
+
+      s = NULL;
+      for (i = s1->nb_macro_pushes - 1; i >= 0; i--)
+        if (s1->macro_pushes[i]->v == v)
         {
-          s->type.ref = NULL;
+          s = s1->macro_pushes[i];
+          memmove(&s1->macro_pushes[i], &s1->macro_pushes[i + 1], (s1->nb_macro_pushes - i - 1) * sizeof(Sym *));
+          s1->nb_macro_pushes--;
           break;
         }
     }
@@ -4609,17 +5330,39 @@ static int pragma_parse(TCCState *s1)
   }
   else if (tok == TOK_yasc)
   {
+    next_nomacro();
+    if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "c_header"))
+    {
+      pp_yasc_c_header(s1);
+      return 0; /* tcc -E too: the lines in between are there, preprocessed */
+    }
+    if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "import"))
+    {
+      if (s1->output_type == TCC_OUTPUT_PREPROCESS)
+      {
+        /* tcc -E: keep the line for the compile of the output */
+        unget_tok(' ');
+        unget_tok(TOK_yasc);
+        unget_tok(' ');
+        unget_tok(TOK_PRAGMA);
+        unget_tok('#');
+        unget_tok(TOK_LINEFEED);
+        return 1;
+      }
+      pp_yasc_import(s1);
+      return 1;
+    }
+    /* `#pragma yasc` alone: the file is yasc */
     pp_yasc_file(s1);
     if (s1->output_type == TCC_OUTPUT_PREPROCESS)
     {
       /* tcc -E: keep it for the compile of the output */
+      unget_tok(TOK_yasc);
       unget_tok(' ');
       unget_tok(TOK_PRAGMA);
       unget_tok('#');
       unget_tok(TOK_LINEFEED);
     }
-    else
-      next_nomacro();
     return 1;
   }
   else if (tok == TOK_once)
@@ -4738,10 +5481,67 @@ static int pragma_parse(TCCState *s1)
     {
       if (t == TOK_option)
       {
-        tcc_set_options(s1, p);
+        int prev_uns = s1->char_is_unsigned;
+        tcc_set_options_midfile(s1, p);
+        if (s1->char_is_unsigned != prev_uns)
+        {
+          int tok_cu = tok_alloc("__CHAR_UNSIGNED__", 17)->tok;
+          Sym *ms = define_find(tok_cu);
+          if (s1->char_is_unsigned)
+          {
+            if (!ms)
+            {
+              TokenString str;
+              CValue cv;
+              tok_str_new(&str);
+              cv.str.size = 2;
+              cv.str.data = "1";
+              tok_str_add2(&str, TOK_PPNUM, &cv);
+              tok_str_add(&str, 0);
+              tok_str_fit(&str);
+              define_push(tok_cu, MACRO_OBJ, tok_str_ensure_heap(&str), NULL);
+            }
+          }
+          else if (ms)
+          {
+            define_undef(ms);
+          }
+        }
       }
       tcc_free(p);
     }
+  }
+  else if (tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "STDC"))
+  {
+    /* #pragma STDC FP_CONTRACT ON|OFF|DEFAULT (C 7.12.2): may a float product
+     * fuse into the add that uses it (ra:fma).  It holds from here to the end
+     * of the file -- not only to the end of the enclosing block as the
+     * standard has it.  -ffp-contract=off and =fast are not changed by it.
+     * In a body saved for later, it takes effect where the body is parsed,
+     * like #pragma pack; and once a file says it, a saved body starts with the
+     * state it was saved under (skip_or_save_block): -O1 parses function
+     * bodies at the end of the file. */
+    /* #pragma STDC ... directives are not macro-expanded (C11 6.10.6). */
+    next_nomacro();
+    if (tok < TOK_IDENT || strcmp(get_tok_str(tok, NULL), "FP_CONTRACT"))
+    {
+      tcc_warning_c(warn_all)("#pragma STDC %s ignored", get_tok_str(tok, &tokc));
+      return 0;
+    }
+    next_nomacro();
+    const char *w = tok >= TOK_IDENT ? get_tok_str(tok, NULL) : "";
+    int v = !strcmp(w, "ON") ? 1 : !strcmp(w, "OFF") ? 0 : !strcmp(w, "DEFAULT") ? 2 : -1;
+    if (v < 0)
+      tcc_error("'#pragma STDC FP_CONTRACT' takes ON, OFF or DEFAULT");
+    s1->fp_contract_pragma_seen = 1;
+    if (pp_pragma_capture)
+    {
+      CValue cv;
+      cv.i = ((unsigned)TCC_PCH_REPLAY_FP_CONTRACT << 16) | (unsigned)v;
+      tok_str_add2(pp_pragma_capture, TOK_PACK_REPLAY, &cv);
+    }
+    else
+      s1->fp_contract_on = v == 2 ? s1->fp_contract != 0 : v;
   }
   else if (tok >= TOK_IDENT && (!strcmp(get_tok_str(tok, NULL), "GCC") || !strcmp(get_tok_str(tok, NULL), "tcc") ||
                                  !strcmp(get_tok_str(tok, NULL), "clang")))
@@ -4760,6 +5560,46 @@ static int pragma_parse(TCCState *s1)
       pp_yasc_pragma(s1, get_tok_str(tok, NULL)[2] == 'e');
       if (s1->output_type == TCC_OUTPUT_PREPROCESS)
         return 0;
+      next();
+      return 1;
+    }
+    if (tccw && tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "iso646"))
+    {
+      /* `#pragma tcc iso646` (<iso646.h> in yasc): and, or, not ... are
+         operators from here on, as C++ has them -- words, not macros */
+      static const char *const words[] = {"and", "and_eq", "bitand", "bitor",  "compl", "not",
+                                          "not_eq", "or",   "or_eq",  "xor",    "xor_eq"};
+      for (int k = 0; k < 11; k++)
+        pp_iso646_tok[k] = tok_alloc_const(words[k]); /* the asm's `and` may own the word */
+      s1->yasc_iso646 = 1;
+      if (s1->output_type == TCC_OUTPUT_PREPROCESS)
+        return 0;
+      next();
+      return 1;
+    }
+    if (tccw && tok >= TOK_IDENT && !strcmp(get_tok_str(tok, NULL), "yasc_constexpr"))
+    {
+      /* `#pragma tcc yasc_constexpr NAME`: marks the macro NAME as one that
+         came from a yasc `constexpr` (yasc_const_define writes this line
+         after each `#define` it synthesizes for an exported module constant).
+         Wherever this text is compiled - an importer's replay, a generated
+         C header read by tcc - the name keeps its meaning: redefining it
+         with a different value or #undef-ing it is an error (define_push
+         and define_undef check the bit). The word is not a keyword: the
+         handler reads tokens, and `constexpr` would be converted. */
+      Sym *ms;
+      int nv;
+      next_nomacro(); /* the name: reading it plainly - the macro expands */
+      nv = tok;
+      ms = nv >= TOK_IDENT ? define_find(nv) : NULL;
+      /* a name only some target defines (a `constexpr if` group's): nothing
+         to mark on the others */
+      if (nv < TOK_IDENT)
+        tcc_error("'#pragma tcc yasc_constexpr' wants a macro's name");
+      else if (ms)
+        ms->type.t |= MACRO_CONSTEXPR;
+      if (s1->output_type == TCC_OUTPUT_PREPROCESS)
+        return 0; /* -E: keep the line, its re-compile marks it again */
       next();
       return 1;
     }
@@ -4827,6 +5667,8 @@ pragma_err:
   tcc_error("malformed #pragma directive");
 }
 
+static void parse_escape_string(CString *outstr, const uint8_t *buf, int len, int is_long);
+
 /* Set the reported filename to one already resolved -- a name saved from
  * file->filename, as the deferred/inline body replays do.  Going through
  * tccpp_putfile would prepend the directory again on every replay. */
@@ -4890,6 +5732,8 @@ static void pp_line_marker(TCCState *s1, int line)
   file->sys = !!(flags & 8);
   if (file->sys)
     tcc_sys_mark_file(s1, file->filename, line);
+  else
+    tcc_sys_unmark_file(s1, file->filename, line);
   if (flags & 2)
   {
     if (s1->pp_marker_depth < 32)
@@ -4937,6 +5781,13 @@ redo:
     next_nomacro();
     pp_debug_symv = tok;
     s = define_find(tok);
+    /* a `constexpr` constant made this macro: taking it away would leave the
+       declaration and disagree with every reader (decl.c keeps no symbol).
+       A C unit keeps C's #undef: gnulib's regex.h takes <limits.h>'s
+       RE_DUP_MAX away to define its own, and the module-generated header
+       marks that one constexpr. */
+    if (s && (s->type.t & MACRO_CONSTEXPR) && pp_unit_is_yasc())
+      tcc_error("'constexpr' constant '%s' cannot be undefined", get_tok_str(tok, NULL));
     /* undefine symbol by putting an invalid name */
     if (s)
       define_undef(s);
@@ -5005,6 +5856,35 @@ redo:
       c = expr_preprocess(s1, 0);
       s1->ifdef_stack_ptr[-1] = c;
     }
+    goto test_else;
+  case TOK_ELIFDEF:
+  case TOK_ELIFNDEF:
+  {
+    int neg = (tok == TOK_ELIFNDEF);
+    if (s1->ifdef_stack_ptr == s1->ifdef_stack)
+      tcc_error("#elif%sdef without matching #if", neg ? "n" : "");
+    c = s1->ifdef_stack_ptr[-1];
+    if (c > 1)
+      tcc_error("#elif%sdef after #else", neg ? "n" : "");
+    if (c == 1)
+    {
+      skip_to_eol(0);
+      c = 0;
+    }
+    else
+    {
+      next_nomacro();
+      if (tok < TOK_IDENT)
+        tcc_error("invalid argument for '#elif%sdef'", neg ? "n" : "");
+      c = (define_find(tok) || tok == TOK___HAS_INCLUDE || tok == TOK___HAS_INCLUDE_NEXT || tok == TOK___HAS_EMBED ||
+           tok == TOK___HAS_ATTRIBUTE)
+              ? 1
+              : 0;
+      c ^= neg;
+      next_nomacro();
+      s1->ifdef_stack_ptr[-1] = c;
+    }
+  }
   test_else:
     if (s1->ifdef_stack_ptr == file->ifdef_stack_ptr + 1)
       file->ifndef_macro = 0;
@@ -5060,21 +5940,38 @@ redo:
     parse_flags |= PARSE_FLAG_TOK_STR;
     if (tok == TOK_PPSTR && tokc.str.data[0] == '"')
     {
-      tokc.str.data[tokc.str.size - 2] = 0;
-      tccpp_putfile(tokc.str.data + 1);
+      if (tokc.str.size >= 3)
+      {
+        CString fname;
+        cstr_new(&fname);
+        parse_escape_string(&fname, (const uint8_t *)tokc.str.data + 1, tokc.str.size - 3, 0);
+        cstr_ccat(&fname, '\0');
+        tccpp_setfile((const char *)fname.data);
+        cstr_free(&fname);
+      }
+      else
+      {
+        tccpp_setfile("");
+      }
       if (linemarker)
         pp_line_marker(s1, n);
+      /* Pop exhausted macros before skip_to_eol advances past '\n', so
+       * end_macro() cannot later restore an older save_line_num. */
+      while (macro_ptr && *macro_ptr == 0)
+        end_macro();
       if (tok != TOK_LINEFEED)
         n--; /* the line feed ending the directive is still to come */
-      if (macro_ptr && *macro_ptr == 0)
-        macro_stack->save_line_num = n;
     }
     else if (tok != TOK_LINEFEED)
       goto _line_err;
     if (file->fd > 0)
       total_lines += file->line_num - n;
     file->line_ref += file->line_num - n;
+    file->line_delta += file->line_num - n;
     file->line_num = n;
+    /* A #line directive can move line_num backwards or rename the file;
+       carry the active #pragma diagnostic state into the new coordinates. */
+    tcc_diag_include_edge(s1, file->filename, n);
     goto ignore; /* skip optional level number */
 
   case TOK_ERROR:
@@ -5132,16 +6029,17 @@ the_end:
 }
 
 /* evaluate escape codes in a string. */
-static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long)
+static void parse_escape_string(CString *outstr, const uint8_t *buf, int len, int is_long)
 {
   int c, n, i;
-  const uint8_t *p;
+  const uint8_t *p, *end;
 
   p = buf;
+  end = buf + len; /* a raw NUL byte inside the literal is data; buf[len] is the sentinel */
   for (;;)
   {
     c = *p;
-    if (c == '\0')
+    if (p >= end)
       break;
     if (c == '\\')
     {
@@ -5212,7 +6110,12 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
         cstr_u8cat(outstr, n);
         continue;
       case 'a':
-        c = '\a';
+        /* GAS assembler strings have no \a (bell): an unrecognised escape
+         * drops its backslash, so \a is the letter 'a' there.  A default
+         * value inserted into a string by a macro expansion (`b=\a`) reaches
+         * this parser as that text, and must give 'a' as GNU as does. */
+        if (!(parse_flags & PARSE_FLAG_ASM_FILE))
+          c = '\a';
         break;
       case 'b':
         c = '\b';
@@ -5233,6 +6136,10 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
         c = '\v';
         break;
       case 'e':
+        /* likewise \e (ESC) is a C extension only: in an assembler string
+         * the backslash is dropped and 'e' stands for itself */
+        if (parse_flags & PARSE_FLAG_ASM_FILE)
+          break;
         if (!gnu_ext)
           goto invalid_escape;
         c = 27;
@@ -5337,6 +6244,19 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
   add_char_nonext:
     if (!is_long)
       cstr_ccat(outstr, c);
+    else if (is_long == 2)
+    {
+      /* char16_t: UTF-16, a code point past the BMP as a surrogate pair */
+      uint16_t u[2];
+      int nu = 0;
+      if ((unsigned)c >= 0x10000 && (unsigned)c <= 0x10FFFF)
+      {
+        u[nu++] = 0xD800 + (((unsigned)c - 0x10000) >> 10);
+        c = 0xDC00 + (c & 0x3FF);
+      }
+      u[nu++] = c;
+      cstr_cat(outstr, (const char *)u, nu * 2);
+    }
     else
     {
 #ifdef TCC_TARGET_PE
@@ -5359,6 +6279,11 @@ static void parse_escape_string(CString *outstr, const uint8_t *buf, int is_long
   /* add a trailing '\0' */
   if (!is_long)
     cstr_ccat(outstr, '\0');
+  else if (is_long == 2)
+  {
+    cstr_ccat(outstr, '\0');
+    cstr_ccat(outstr, '\0');
+  }
   else
     cstr_wccat(outstr, '\0');
 }
@@ -5371,7 +6296,11 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   uint8_t buf[128], *p = buf;
   int is_long, sep;
 
-  if ((is_long = *s == 'L'))
+  /* 0: char (and u8), 1: wchar_t, 2: char16_t, 3: char32_t */
+  is_long = *s == 'L' ? 1 : *s == 'u' ? 2 : *s == 'U' ? 3 : 0;
+  if (*s == 'u' && s[1] == '8')
+    is_long = 0, s += 2, len -= 2;
+  else if (is_long)
     ++s, --len;
   sep = *s++;
   len -= 2;
@@ -5381,9 +6310,22 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   p[len] = 0;
 
   cstr_reset(&tokcstr);
-  parse_escape_string(&tokcstr, p, is_long);
+  parse_escape_string(&tokcstr, p, len, is_long == 2 ? 2 : is_long != 0);
   if (p != buf)
     tcc_free(p);
+
+  if (sep == '\'' && is_long >= 2)
+  {
+    const int size = is_long == 2 ? 2 : 4;
+    const int n = tokcstr.size / size - 1;
+    if (n < 1)
+      tcc_lex_error_deferred("empty character constant");
+    if (n > 1)
+      tcc_warning_c(warn_all)("multi-character character constant");
+    tokc.i = n < 1 ? 0 : size == 2 ? ((const uint16_t *)tokcstr.data)[n - 1] : ((const uint32_t *)tokcstr.data)[n - 1];
+    tok = is_long == 2 ? TOK_CCHAR16 : TOK_CUINT;
+    return;
+  }
 
   if (sep == '\'')
   {
@@ -5415,11 +6357,15 @@ __attribute__((noinline)) static void parse_string(const char *s, int len)
   {
     tokc.str.size = tokcstr.size;
     tokc.str.data = tokcstr.data;
-    if (!is_long)
-      tok = TOK_STR;
-    else
-      tok = TOK_LSTR;
+    tok = !is_long ? TOK_STR : is_long == 1 ? TOK_LSTR : is_long == 2 ? TOK_STR16 : TOK_STR32;
   }
+}
+
+/* Report the errors of a string literal's escapes, at the current line.  The
+ * current token is left undefined. */
+ST_FUNC void tok_check_string_escapes(const char *s, int len)
+{
+  parse_string(s, len);
 }
 
 /* we use 64 bit numbers */
@@ -5478,6 +6424,47 @@ static void hexfloat_digit(unsigned int *bn, int shift, int t, int is_frac, int 
     *sticky = 1;
 }
 
+/* m * 2^e (plus something below m's last bit when `sticky`), rounded once to
+   `prec` significant bits and no finer than 2^emin, ties to even.  A double
+   holds the result exactly. */
+static double hexfloat_round(uint64_t m, int sticky, int e, int prec, int emin)
+{
+  int lsb, drop;
+  if (!m)
+    return 0.0;
+  lsb = e + 64 - __builtin_clzll(m) - prec;
+  if (lsb < emin)
+    lsb = emin;
+  drop = lsb - e;
+  if (drop > 0)
+  {
+    const uint64_t half = drop <= 64 ? (m >> (drop - 1)) & 1 : 0;
+    const uint64_t below = drop <= 64 ? m & ((1ULL << (drop - 1)) - 1) : m;
+    m = drop < 64 ? m >> drop : 0;
+    if (half && (below || sticky || (m & 1)))
+      m++;
+    e = lsb;
+  }
+  return ldexp((double)m, e);
+}
+
+/* The hex constant m * 2^e in the format its suffix names (`suffix` is its
+   first letter, `rest` what follows). */
+static double hexfloat_value(uint64_t m, int sticky, int e, int suffix, const char *rest)
+{
+  int prec = 53, emin = -1074;
+  if (suffix == 'F')
+  {
+    if (rest[0] == '1' && rest[1] == '6')
+      prec = 11, emin = -24;
+    else if (!(rest[0] == '6' && rest[1] == '4') && !(rest[0] == '3' && rest[1] == '2' && toup(rest[2]) == 'X'))
+      prec = 24, emin = -149;
+  }
+  else if (suffix == 'B')
+    prec = 8, emin = -133;
+  return hexfloat_round(m, sticky, e, prec, emin);
+}
+
 /* parse number in null terminated string 'p' and return it in the
    current token */
 /* A number's error: in a body being saved, a marker said where the parse
@@ -5492,6 +6479,24 @@ static void hexfloat_digit(unsigned int *bn, int shift, int t, int is_frac, int 
       return;                                                                                                          \
     }                                                                                                                  \
   } while (0)
+
+/* Skip a C23 digit separator '\'' when preceded by a digit and followed by a
+ * valid digit for `base`, returning the next character or '\'' if invalid. */
+static inline int pp_skip_digit_sep(const char **pp, int ch, int has_digit, int base)
+{
+  int nc;
+  if (ch != '\'' || !has_digit || !TCC_C23(tcc_state))
+    return ch;
+  nc = **pp;
+  if (base == 2 ? (nc == '0' || nc == '1')
+      : base == 10 ? (nc >= '0' && nc <= '9')
+      : ((nc >= '0' && nc <= '9') || (nc >= 'a' && nc <= 'f') || (nc >= 'A' && nc <= 'F')))
+  {
+    (*pp)++;
+    return nc;
+  }
+  return ch;
+}
 
 static void parse_number(const char *p)
 {
@@ -5530,6 +6535,7 @@ static void parse_number(const char *p)
      because of floating point constants */
   while (1)
   {
+    ch = pp_skip_digit_sep(&p, ch, q > token_buf, b);
     if (ch >= 'a' && ch <= 'f')
       t = ch - 'a' + 10;
     else if (ch >= 'A' && ch <= 'F')
@@ -5589,9 +6595,11 @@ static void parse_number(const char *p)
       }
       if (ch == '.')
       {
+        int has_frac = 0;
         ch = *p++;
         while (1)
         {
+          ch = pp_skip_digit_sep(&p, ch, has_frac, b);
           t = ch;
           if (t >= 'a' && t <= 'f')
           {
@@ -5612,6 +6620,7 @@ static void parse_number(const char *p)
           if (t >= b)
             NUM_ERROR("invalid digit");
           hexfloat_digit(bn, shift, t, 1, &frac_bits, &exp_extra, &sticky);
+          has_frac = 1;
           ch = *p++;
         }
       }
@@ -5629,30 +6638,75 @@ static void parse_number(const char *p)
         s = -1;
         ch = *p++;
       }
+      ch = pp_skip_digit_sep(&p, ch, 0, 10);
       if (ch < '0' || ch > '9')
         NUM_ERROR("%s expected", "exponent digits");
-      while (ch >= '0' && ch <= '9')
+      while (1)
       {
-        exp_val = exp_val * 10 + ch - '0';
+        ch = pp_skip_digit_sep(&p, ch, 1, 10);
+        if (ch < '0' || ch > '9')
+          break;
+        if (exp_val < 1000000) /* beyond that it is inf or 0 anyway */
+          exp_val = exp_val * 10 + ch - '0';
         ch = *p++;
       }
       exp_val = exp_val * s;
 
       /* now we can generate the number */
       /* XXX: should patch directly float number */
-      /* dropped digits sit far below the double's last bit (the mantissa
-         is full), so a sticky low bit is enough to round them correctly */
-      if (sticky)
-        bn[0] |= 1;
-      d = (double)bn[1] * 4294967296.0 + (double)bn[0];
-      d = ldexp(d, exp_val + exp_extra - frac_bits);
       t = toup(ch);
+      d = hexfloat_value((uint64_t)bn[1] << 32 | bn[0], sticky, exp_val + exp_extra - frac_bits, t, p);
       if (t == 'F')
       {
         ch = *p++;
-        tok = TOK_CFLOAT;
-        /* float : should handle overflow */
-        tokc.f = (float)d;
+        /* C23 Annex X suffixes: f32 is float, f64 and f32x are double
+           (the same formats on Arm) */
+        if (ch == '1' && p[0] == '6')
+        {
+          /* _Float16 literal: the value rounded to binary16 */
+          p++;
+          ch = *p++;
+          tok = TOK_CHALF;
+          tokc.f = tcc_half_bits_to_float(tcc_double_to_half_bits(d));
+        }
+        else if (ch == '3' && p[0] == '2')
+        {
+          p++;
+          ch = *p++;
+          if (toup(ch) == 'X')
+          {
+            ch = *p++;
+            tok = TOK_CDOUBLE;
+            tokc.d = d;
+          }
+          else
+          {
+            tok = TOK_CFLOAT;
+            /* float : should handle overflow */
+            tokc.f = (float)d;
+          }
+        }
+        else if (ch == '6' && p[0] == '4')
+        {
+          p++;
+          ch = *p++;
+          tok = TOK_CDOUBLE;
+          tokc.d = d;
+        }
+        else
+        {
+          tok = TOK_CFLOAT;
+          /* float : should handle overflow */
+          tokc.f = (float)d;
+        }
+      }
+      else if (t == 'B' && toup(p[0]) == 'F' && p[1] == '1' && p[2] == '6')
+      {
+        /* __bf16 literal: the value rounded to bfloat16 */
+        p += 3;
+        ch = *p++;
+        tok = TOK_CBF16;
+        tokc.f = tcc_bf16_bits_to_float(tcc_double_to_bf16_bits(d));
       }
       else if (t == 'L')
       {
@@ -5711,13 +6765,20 @@ static void parse_number(const char *p)
         *q++ = ch;
         ch = *p++;
       float_frac_parse:
-        while (ch >= '0' && ch <= '9')
+      {
+        int has_frac = (q > token_buf && q[-1] != '.');
+        while (1)
         {
+          ch = pp_skip_digit_sep(&p, ch, has_frac, 10);
+          if (ch < '0' || ch > '9')
+            break;
           if (q >= token_buf + STRING_MAX_SIZE)
             goto num_too_long;
           *q++ = ch;
+          has_frac = 1;
           ch = *p++;
         }
+      }
       }
       if (ch == 'e' || ch == 'E')
       {
@@ -5734,12 +6795,19 @@ static void parse_number(const char *p)
         }
         if (ch < '0' || ch > '9')
           NUM_ERROR("%s expected", "exponent digits");
-        while (ch >= '0' && ch <= '9')
         {
-          if (q >= token_buf + STRING_MAX_SIZE)
-            goto num_too_long;
-          *q++ = ch;
-          ch = *p++;
+          int has_exp = 0;
+          while (1)
+          {
+            ch = pp_skip_digit_sep(&p, ch, has_exp, 10);
+            if (ch < '0' || ch > '9')
+              break;
+            if (q >= token_buf + STRING_MAX_SIZE)
+              goto num_too_long;
+            *q++ = ch;
+            has_exp = 1;
+            ch = *p++;
+          }
         }
       }
       *q = '\0';
@@ -5748,8 +6816,44 @@ static void parse_number(const char *p)
       if (t == 'F')
       {
         ch = *p++;
-        tok = TOK_CFLOAT;
-        tokc.f = strtof(token_buf, NULL);
+        /* C23 Annex X suffixes: f32 is float, f64 and f32x are double
+           (the same formats on Arm) */
+        if (ch == '1' && p[0] == '6')
+        {
+          /* _Float16 literal: the value rounded to binary16 */
+          p++;
+          ch = *p++;
+          tok = TOK_CHALF;
+          tokc.f = tcc_half_bits_to_float(tcc_double_to_half_bits(strtod(token_buf, NULL)));
+        }
+        else if (ch == '3' && p[0] == '2')
+        {
+          p++;
+          ch = *p++;
+          if (toup(ch) == 'X')
+          {
+            ch = *p++;
+            tok = TOK_CDOUBLE;
+            tokc.d = strtod(token_buf, NULL);
+          }
+          else
+          {
+            tok = TOK_CFLOAT;
+            tokc.f = strtof(token_buf, NULL);
+          }
+        }
+        else if (ch == '6' && p[0] == '4')
+        {
+          p++;
+          ch = *p++;
+          tok = TOK_CDOUBLE;
+          tokc.d = strtod(token_buf, NULL);
+        }
+        else
+        {
+          tok = TOK_CFLOAT;
+          tokc.f = strtof(token_buf, NULL);
+        }
       }
       else if (t == 'L')
       {
@@ -5791,6 +6895,14 @@ static void parse_number(const char *p)
           tokc.d = strtod(token_buf, NULL);
         }
       }
+      else if (t == 'B' && toup(p[0]) == 'F' && p[1] == '1' && p[2] == '6')
+      {
+        /* __bf16 literal: the value rounded to bfloat16 */
+        p += 3;
+        ch = *p++;
+        tok = TOK_CBF16;
+        tokc.f = tcc_bf16_bits_to_float(tcc_double_to_bf16_bits(strtod(token_buf, NULL)));
+      }
       else
       {
         tok = TOK_CDOUBLE;
@@ -5811,7 +6923,14 @@ static void parse_number(const char *p)
           {
             ch = *p++;
             tok = TOK_CFLOAT_I;
-            tokc.f = strtof(token_buf, NULL);
+            if (ch == '1' && p[0] == '6')
+            {
+              p++;
+              ch = *p++;
+              tokc.f = tcc_half_bits_to_float(tcc_double_to_half_bits(strtod(token_buf, NULL)));
+            }
+            else
+              tokc.f = strtof(token_buf, NULL);
           }
           else if (t2 == 'L')
           {
@@ -5828,7 +6947,7 @@ static void parse_number(const char *p)
             tok = TOK_CDOUBLE_I;
           }
         }
-        else if (tok == TOK_CFLOAT)
+        else if (tok == TOK_CFLOAT || tok == TOK_CHALF || tok == TOK_CBF16)
           tok = TOK_CFLOAT_I;
         else if (tok == TOK_CLDOUBLE)
           tok = TOK_CLDOUBLE_I;
@@ -5840,7 +6959,9 @@ static void parse_number(const char *p)
   else
   {
     unsigned long long n, n1;
-    int lcount, ucount, ov = 0;
+    int lcount, ucount, bcount, wb_uns, ov = 0;
+    int wide_ov = 0, wide_bits = 0, wide_needs = 0;
+    uint32_t wide[4] = {0, 0, 0, 0};
     const char *p1;
 
     /* integer number */
@@ -5871,11 +6992,24 @@ static void parse_number(const char *p)
       /* detect overflow */
       if (n1 >= 0x1000000000000000ULL && n / b != n1)
         ov = 1;
+      /* Keep a second, 128-bit accumulation for wb literals.  The suffix is
+       * not known until after the digits, so do this for every integer. */
+      {
+        uint64_t carry = (uint32_t)t;
+        for (int i = 0; i < 4; i++)
+        {
+          uint64_t x = (uint64_t)wide[i] * b + carry;
+          wide[i] = (uint32_t)x;
+          carry = x >> 32;
+        }
+        if (carry)
+          wide_ov = 1;
+      }
     }
 
     /* Determine the characteristics (unsigned and/or 64bit) the type of
        the constant must have according to the constant suffix(es) */
-    lcount = ucount = 0;
+    lcount = ucount = bcount = 0;
     p1 = p;
     for (;;)
     {
@@ -5896,10 +7030,38 @@ static void parse_number(const char *p)
         ucount++;
         ch = *p++;
       }
+      else if (t == 'W')
+      {
+        /* C23 6.4.4.1: the wb suffix makes the constant a bit-precise integer
+           of the smallest width holding its value.  `u` may stand before or
+           after it (`uwb`, `wbU`); no `l` belongs to a wb suffix. */
+        if (bcount)
+          NUM_ERROR("two 'w's in integer constant");
+        if (lcount)
+          NUM_ERROR("incorrect integer suffix: %s", p1);
+        if (p[0] != 'b' && p[0] != 'B')
+          NUM_ERROR("invalid suffix on integer constant: %s", p1);
+        p++;
+        bcount = 1;
+        ch = *p++;
+      }
       else
       {
         break;
       }
+    }
+    /* what the suffixes said, before the value's own size adds to it */
+    wb_uns = ucount;
+
+    if (yasc_lit_on)
+    {
+      /* a constexpr function's `literal` argument: its parameter's type */
+      if (bcount)
+        NUM_ERROR("invalid number");
+      yasc_lit_read(n, ov, lcount || ucount);
+      if (ch)
+        NUM_ERROR("invalid number");
+      return;
     }
 
     /* Determine if it needs 64 bits and/or unsigned in order to fit */
@@ -5926,7 +7088,27 @@ static void parse_number(const char *p)
         ucount = 1;
     }
 
-    if (ov)
+    if (bcount)
+    {
+      for (int i = 3; i >= 0; i--)
+      {
+        uint32_t x = wide[i];
+        if (x)
+        {
+          wide_bits = i * 32;
+          while (x)
+          {
+            wide_bits++;
+            x >>= 1;
+          }
+          break;
+        }
+      }
+      wide_needs = wide_bits + (wb_uns ? 0 : 1);
+      if (wide_ov || wide_needs > TCC_BITINT_MAXWIDTH)
+        NUM_ERROR("bit-precise integer constant wider than %d", TCC_BITINT_MAXWIDTH);
+    }
+    if (ov && !bcount)
       tcc_warning("integer constant overflow");
 
     if (pp_expr)
@@ -5935,7 +7117,13 @@ static void parse_number(const char *p)
          semantics, not the target's narrower int/long widths.  Keep
          only signedness from the suffix and evaluate everything as
          64-bit signed/unsigned integers. */
-      tok = ucount ? TOK_CULLONG : TOK_CLLONG;
+      tok = (wb_uns || n >= 0x8000000000000000ULL) ? TOK_CULLONG : TOK_CLLONG;
+    }
+    else if (bcount)
+    {
+      /* A wb constant has no standard type: primary() gives it the smallest
+         _BitInt holding its value, from tokc.i (C23 6.4.4.1p5). */
+      tok = wb_uns ? TOK_CUBITINT : TOK_CBITINT;
     }
     else
     {
@@ -5950,6 +7138,11 @@ static void parse_number(const char *p)
         ++tok; /* TOK_CU... */
     }
     tokc.i = n;
+    if (bcount && !pp_expr)
+    {
+      tokc.i = (uint64_t)wide[0] | ((uint64_t)wide[1] << 32);
+      memcpy(tokc.cplx, wide, sizeof wide);
+    }
 
     /* GNU imaginary suffix: i, I, j, J on integer constants */
     t = toup(ch);
@@ -5957,8 +7150,16 @@ static void parse_number(const char *p)
     {
       ch = *p++;
       /* Integer imaginary: keep the integer value, mark as imaginary.
-       * The value is the magnitude of the imaginary part. */
-      tok = TOK_CINT_I;
+       * The value is the magnitude of the imaginary part, of the type the
+       * integer constant has (long as int or long long, by its size). */
+      if (tok == TOK_CLONG)
+        tok = LONG_SIZE == 8 ? TOK_CLLONG : TOK_CINT;
+      else if (tok == TOK_CULONG)
+        tok = LONG_SIZE == 8 ? TOK_CULLONG : TOK_CUINT;
+      tok = tok == TOK_CUINT      ? TOK_CUINT_I
+            : tok == TOK_CLLONG   ? TOK_CLLONG_I
+            : tok == TOK_CULLONG  ? TOK_CULLONG_I
+                                  : TOK_CINT_I;
       tokc.i = n;
     }
   }
@@ -5980,22 +7181,49 @@ static void parse_number(const char *p)
     }                                                                                                                  \
     break;
 
+#if defined(TCC_TARGET_ARM)
+/* GAS's macro bodies write the invocation counter as \@: the '\' escapes the
+ * '@', so that '@' is not the ARM line comment.  An odd run of backslashes
+ * right before the '@' escapes it (as in C); an even run is escaped
+ * backslashes and leaves a plain '@'.  file->buffer is the buffer's first
+ * byte: an '@' there follows no backslash of this buffer. */
+static int lex_at_escaped(uint8_t *p)
+{
+  uint8_t *q = p;
+  int n = 0;
+  while (q > file->buffer && q[-1] == '\\') {
+    q--;
+    n++;
+  }
+  return n & 1;
+}
+#endif
+
+/* where the token next_nomacro_raw read last starts (yasc_glue) */
+static uint8_t *lex_tok_start;
+/* where it would start if nothing stood before it: the buffer's start when a
+   refill came between */
+static uint8_t *lex_from;
+
 /* return next token without macro substitution */
-static void next_nomacro(void)
+static void next_nomacro_raw(void)
 {
   int t, c, is_long, len;
   TokenSym *ts;
-  uint8_t *p, *p1;
+  uint8_t *p, *p1, *q, *r;
   unsigned int h;
 
   p = file->buf_ptr;
 redo_no_start:
+  lex_tok_start = p;
   c = *p;
   switch (c)
   {
   case ' ':
   case '\t':
-    tok = c;
+  case '\f':
+  case '\v':
+    tok = ' ';
     p++;
   maybe_space:
     if (parse_flags & PARSE_FLAG_SPACES)
@@ -6003,16 +7231,27 @@ redo_no_start:
     while (isidnum_table[*p - CH_EOF] & IS_SPC)
       ++p;
     goto redo_no_start;
-  case '\f':
-  case '\v':
   case '\r':
     p++;
+    if (*p == '\n')
+    {
+      tok = ' ';
+      goto maybe_space;
+    }
     goto redo_no_start;
   case '\\':
     /* first look if it is in fact an end of buffer */
     c = handle_stray(&p);
     if (c == '\\')
+    {
+      cstr_reset(&tokcstr);
+      if (!(parse_flags & PARSE_FLAG_ASM_FILE) && pp_identifier_ucn(&p))
+      {
+        PEEKC(c, p);
+        goto parse_ident_slow;
+      }
       goto parse_simple;
+    }
     if (c == CH_EOF)
     {
       TCCState *s1 = tcc_state;
@@ -6032,6 +7271,12 @@ redo_no_start:
       else if (s1->include_stack_ptr == s1->include_stack)
       {
         /* no include left : end of file. */
+        if (s1->yasc_c_header_line)
+        {
+          int line = s1->yasc_c_header_line;
+          s1->yasc_c_header_line = 0;
+          tcc_error("'#pragma yasc c_header begin' (line %d) has no '#pragma yasc c_header end'", line);
+        }
         tok = TOK_EOF;
       }
       else
@@ -6054,12 +7299,14 @@ redo_no_start:
         /* pop include stack */
         tcc_close();
         s1->include_stack_ptr--;
+        tcc_diag_include_edge(s1, file->filename, file->line_num);
         p = file->buf_ptr;
         goto maybe_newline;
       }
     }
     else
     {
+      lex_from = lex_tok_start == lex_from ? p : NULL;
       goto redo_no_start;
     }
     break;
@@ -6079,6 +7326,7 @@ redo_no_start:
     PEEKC(c, p);
     if ((tok_flags & TOK_FLAG_BOL) && (parse_flags & PARSE_FLAG_PREPROCESS))
     {
+    directive:
       tok_flags &= ~TOK_FLAG_BOL;
       file->buf_ptr = p;
       preprocess(tok_flags & TOK_FLAG_BOF);
@@ -6146,7 +7394,6 @@ redo_no_start:
   case 'r':
   case 's':
   case 't':
-  case 'u':
   case 'v':
   case 'w':
   case 'x':
@@ -6171,7 +7418,6 @@ redo_no_start:
   case 'R':
   case 'S':
   case 'T':
-  case 'U':
   case 'V':
   case 'W':
   case 'X':
@@ -6224,15 +7470,43 @@ redo_no_start:
       p--;
       PEEKC(c, p);
     parse_ident_slow:
-      while (isidnum_table[c - CH_EOF] & (IS_ID | IS_NUM))
+      for (;;)
       {
-        cstr_ccat(&tokcstr, c);
+        while (isidnum_table[c - CH_EOF] & (IS_ID | IS_NUM))
+        {
+          cstr_ccat(&tokcstr, c);
+          PEEKC(c, p);
+        }
+        if (c != '\\' || (parse_flags & PARSE_FLAG_ASM_FILE) || !pp_identifier_ucn(&p))
+          break;
         PEEKC(c, p);
       }
       ts = tok_alloc(tokcstr.data, tokcstr.size);
     }
     tok = ts->tok;
     break;
+  case 'u':
+  case 'U':
+    t = p[1];
+    if (t != '\\' && t != '\'' && t != '\"' && !(c == 'u' && t == '8'))
+      goto parse_ident_fast;
+    {
+      const int first = c;
+      PEEKC(c, p);
+      cstr_reset(&tokcstr);
+      cstr_ccat(&tokcstr, first);
+      if (first == 'u' && c == '8')
+      {
+        cstr_ccat(&tokcstr, '8');
+        PEEKC(c, p);
+      }
+      if ((c == '\'' || c == '\"') && !(parse_flags & PARSE_FLAG_ASM_FILE))
+      {
+        is_long = 0;
+        goto prefixed_str_const;
+      }
+      goto parse_ident_slow;
+    }
   case 'L':
     t = p[1];
     if (t != '\\' && t != '\'' && t != '\"')
@@ -6276,6 +7550,20 @@ redo_no_start:
     for (;;)
     {
       cstr_ccat(&tokcstr, t);
+      if (c == '\'' && !(parse_flags & PARSE_FLAG_ASM_FILE) && TCC_C23(tcc_state))
+      {
+        int nc;
+        PEEKC(nc, p);
+        if (isidnum_table[nc - CH_EOF] & (IS_ID | IS_NUM))
+        {
+          cstr_ccat(&tokcstr, '\'');
+          t = nc;
+          PEEKC(c, p);
+          continue;
+        }
+        *--p = '\'';
+        break;
+      }
       if (!((isidnum_table[c - CH_EOF] & (IS_ID | IS_NUM)) || c == '.' ||
             ((c == '+' || c == '-') && (((t == 'e' || t == 'E') && !(parse_flags & PARSE_FLAG_ASM_FILE
                                                                      /* 0xe+1 is 3 tokens in asm */
@@ -6298,6 +7586,28 @@ redo_no_start:
     PEEKC(c, p);
     if (isnum(c))
     {
+      /* GAS spells some directives with a leading digit (`.2byte`, `.4byte`).
+         In asm mode '.' is an identifier character, so read the whole
+         `.digits...` run and use it when it names a known directive; a run that
+         names nothing is what it looks like, a number (`.equ x, .5`). */
+      if (parse_flags & PARSE_FLAG_ASM_FILE)
+      {
+        for (ts = NULL, q = p; isidnum_table[*q - CH_EOF] & (IS_ID | IS_NUM); q++)
+          ;
+        if (q > p)
+        {
+          h = TOK_HASH_FUNC(TOK_HASH_INIT, '.');
+          for (r = p; r < q; r++)
+            h = TOK_HASH_FUNC(h, *r);
+          ts = kw_lookup_materialize(h, (const char *)(p - 1), (int)(q - p) + 1);
+        }
+        if (ts)
+        {
+          p = q;
+          tok = ts->tok;
+          break;
+        }
+      }
       t = '.';
       goto parse_num;
     }
@@ -6332,6 +7642,7 @@ redo_no_start:
     cstr_reset(&tokcstr);
     if (is_long)
       cstr_ccat(&tokcstr, 'L');
+  prefixed_str_const: /* tokcstr holds the prefix */
     cstr_ccat(&tokcstr, c);
     p = parse_pp_string(p, c, &tokcstr);
     cstr_ccat(&tokcstr, c);
@@ -6343,7 +7654,12 @@ redo_no_start:
 
   case '<':
     PEEKC(c, p);
-    if (c == '=')
+    if ((c == ':' || c == '%') && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      p++;
+      tok = c == ':' ? TOK_DG_LBRACKET : TOK_DG_LBRACE;
+    }
+    else if (c == '=')
     {
       p++;
       tok = TOK_LE;
@@ -6472,13 +7788,57 @@ redo_no_start:
     PARSE2('!', '!', '=', TOK_NE)
     PARSE2('=', '=', '=', TOK_EQ)
     PARSE2('*', '*', '=', TOK_A_MUL)
-    PARSE2('%', '%', '=', TOK_A_MOD)
+  case ':':
+    PEEKC(c, p);
+    if (c == '>' && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      p++;
+      tok = TOK_DG_RBRACKET;
+    }
+    else
+      tok = ':';
+    break;
+
+  case '%':
+    PEEKC(c, p);
+    if (c == '=')
+    {
+      p++;
+      tok = TOK_A_MOD;
+    }
+    else if (c == '>' && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      p++;
+      tok = TOK_DG_RBRACE;
+    }
+    else if (c == ':' && !(parse_flags & PARSE_FLAG_ASM_FILE))
+    {
+      PEEKC(c, p);
+      if ((tok_flags & TOK_FLAG_BOL) && (parse_flags & PARSE_FLAG_PREPROCESS))
+        goto directive;
+      tok = TOK_DG_HASH;
+      if (c == '%')
+      {
+        PEEKC(c, p);
+        if (c == ':')
+        {
+          p++;
+          tok = TOK_DG_PASTE;
+        }
+        else
+          *--p = '%'; /* may underflow into file->unget[] */
+      }
+    }
+    else
+      tok = '%';
+    break;
+
     PARSE2('^', '^', '=', TOK_A_XOR)
 
     /* comments or operator */
   case '/':
     PEEKC(c, p);
-    if (c == '*')
+    if (c == '*' && !(parse_flags & PARSE_FLAG_NO_COMMENTS))
     {
       uint8_t *start = p + 1;
       unsigned int read_before = total_bytes, refills = ft_refills;
@@ -6494,7 +7854,7 @@ redo_no_start:
       tok = ' ';
       goto maybe_space;
     }
-    else if (c == '/')
+    else if (c == '/' && !(parse_flags & PARSE_FLAG_NO_COMMENTS))
     {
       uint8_t *start = p + 1;
       unsigned int read_before = total_bytes, refills = ft_refills;
@@ -6528,7 +7888,6 @@ redo_no_start:
   case '}':
   case ',':
   case ';':
-  case ':':
   case '?':
   case '~':
   parse_simple:
@@ -6538,13 +7897,18 @@ redo_no_start:
   case '@': /* only used in assembler */
 #if defined(TCC_TARGET_ARM)
     /* GAS for ARM reads '@' as a line comment ('#' is the immediate prefix
-       there, and types are spelled %function). */
-    if (parse_flags & PARSE_FLAG_ASM_FILE)
+       there, and types are spelled %function).  '\@' is the macro
+       invocation counter, not a comment: the backslash escapes it. */
+    if ((parse_flags & PARSE_FLAG_ASM_FILE) && !lex_at_escaped(p))
     {
       p = parse_line_comment(p);
       goto redo_no_start;
     }
 #endif
+    goto parse_simple;
+  case '`':
+    /* a preprocessing token (C 6.4p1, in C23's basic source characters): only
+       an error if it reaches the parser, not while it is stringized or skipped */
     goto parse_simple;
   default:
     if (c >= 0x80 && c <= 0xFF) /* utf8 identifiers */
@@ -6565,6 +7929,271 @@ keep_tok_flags:
 #if defined(PARSE_DEBUG)
   printf("token = %d %s\n", tok, get_tok_str(tok, &tokc));
 #endif
+}
+
+/* yasc: a pointer's words go against their '*', one per '*' -- `*owned`,
+   `*?borrows(s)`, `*@(const, owned)` -- and `?` is what `maybe` was
+   (docs/yasc/cheatsheet.md).  Read here, as the file is lexed, so the parser
+   and everything that keeps tokens (saved bodies, macros, interfaces) sees
+   the words as before: `?` after a '*' or a '[', or against an int handle's
+   owned / view (`int ?owned(close) fd`), is TOK_maybe (spelled "?");
+   `*@(a, b)` is `* a b`.  Whitespace between a '*' and its first word, or a
+   second word outside @( ), is an error.  Not for tcc -E: it writes what it
+   reads. */
+enum
+{
+  YG_IDLE,
+  YG_STAR,  /* after a '*' */
+  YG_MAYBE, /* after a '*?' (or a handle's '?') */
+  YG_CQUAL, /* after a '*' and C qualifiers written as C writes them: `* const` */
+  YG_WORD,  /* after a '*''s word (or its group) */
+  YG_ARGS,  /* in that word's ( ) */
+  YG_GROUP  /* in *@( ) */
+};
+static int yg_state, yg_depth, yg_word, yg_space, yg_prev;
+static BufferedFile *yg_file;
+
+static int yg_is_cqual(int t)
+{
+  return (t >= TOK_CONST1 && t <= TOK_CONST3) || (t >= TOK_VOLATILE1 && t <= TOK_VOLATILE3) ||
+         (t >= TOK_RESTRICT1 && t <= TOK_RESTRICT3) || t == TOK__Atomic;
+}
+
+static int yg_is_word(int t)
+{
+  return t == TOK_owned || t == TOK_view || t == TOK_borrows || t == TOK_takes || t == TOK_c_api || yg_is_cqual(t);
+}
+
+/* Make the next bytes of the source readable at file->buf_ptr when the buffer
+   ends in them: what is left of it goes before the next one (unget[]). */
+static void yg_fill(void)
+{
+  uint8_t left[sizeof file->unget];
+  int n = file->buf_end - file->buf_ptr;
+  if (n > 5 /* "owned" */ || n < 0 || file->fd < 0)
+    return;
+  memcpy(left, file->buf_ptr, n);
+  file->buf_ptr = file->buf_end;
+  handle_eob();
+  file->buf_ptr -= n;
+  memcpy(file->buf_ptr, left, n);
+}
+
+/* a `\` at a line's end joins the next line: taken out before the bytes that
+   follow are looked at (after yg_fill) */
+static void yg_skip_splices(void)
+{
+  while (file->buf_ptr[0] == '\\' &&
+         (file->buf_ptr[1] == '\n' || (file->buf_ptr[1] == '\r' && file->buf_ptr[2] == '\n')))
+  {
+    file->buf_ptr += file->buf_ptr[1] == '\r' ? 3 : 2;
+    file->line_num++;
+  }
+}
+
+/* the source goes on with WORD, a whole identifier */
+static int yg_at_word(const char *word)
+{
+  size_t n = strlen(word);
+  yg_fill();
+  yg_skip_splices();
+  const uint8_t *p = file->buf_ptr;
+  return !memcmp(p, word, n) && !(isidnum_table[p[n] - CH_EOF] & (IS_ID | IS_NUM));
+}
+
+/* 1: the token just read is left out (a group's '@(', ',' or ')') */
+/* a macro's body (read with its spaces) is not held to the spacing: its
+   expansion is not, either */
+#define YG_ERROR(...) ((parse_flags & PARSE_FLAG_SPACES) ? 0 : tcc_lex_error_deferred(__VA_ARGS__))
+
+static int yasc_glue(int glued)
+{
+  const int t = tok;
+  int prev;
+  if (t == ' ' || t == TOK_LINEFEED)
+  {
+    yg_space = 1; /* -E's spaces, a directive's end: what follows is not against it */
+    if (t == TOK_LINEFEED)
+      yg_state = YG_IDLE;
+    return 0;
+  }
+  glued = glued && !yg_space;
+  yg_space = 0;
+  prev = yg_prev;
+  yg_prev = t;
+  switch (yg_state)
+  {
+  case YG_GROUP:
+    if (t == '(')
+      yg_depth++;
+    else if (t == ')' && --yg_depth == 0)
+    {
+      yg_state = YG_WORD, yg_word = 0;
+      return 1;
+    }
+    else if (t == ',' && yg_depth == 1)
+      return 1;
+    /* `*?@(buf ? borrows(buf) : owned(free))`: the result chosen by
+       whether the parameter is null (the parser reads `buf ? ... :`) */
+    else if (t == '?' && !(yg_depth == 1 && prev >= TOK_UIDENT && !yg_is_word(prev)))
+      YG_ERROR("'?' in *@( ): write it against the '*', before the '@': '*?@(...)'");
+    return 0;
+  case YG_ARGS:
+    if (t == '(')
+      yg_depth++;
+    else if (t == ')' && --yg_depth == 0)
+      yg_state = YG_WORD;
+    return 0;
+  }
+  if (yg_is_word(t))
+  {
+    /* C's own qualifiers may stand as C writes them (`char * const p`, a C
+       file read in the default dialect); a yasc word after them goes in the
+       group with them */
+    if (yg_is_cqual(t) && !glued && (yg_state == YG_STAR || yg_state == YG_CQUAL))
+    {
+      yg_state = YG_CQUAL, yg_word = t;
+      return 0;
+    }
+    if (yg_state == YG_CQUAL)
+    {
+      if (!yg_is_cqual(t))
+        YG_ERROR("a pointer's words go in @( ) with its C qualifiers: write '*@(%s, %s)'", get_tok_str(yg_word, NULL),
+                 get_tok_str(t, NULL));
+      yg_state = YG_WORD, yg_word = t;
+      return 0;
+    }
+    if (yg_state == YG_STAR || yg_state == YG_MAYBE)
+    {
+      if (!glued)
+        YG_ERROR("a pointer's word goes against its '%s': write '%s%s'", yg_state == YG_STAR ? "*" : "*?",
+                               yg_state == YG_STAR ? "*" : "*?", get_tok_str(t, NULL));
+      yg_state = YG_WORD, yg_word = t;
+      return 0;
+    }
+    if (yg_state == YG_WORD)
+    {
+      if (yg_is_cqual(t) && yg_is_cqual(yg_word))
+        return 0; /* `char *const volatile p`: C's qualifier list */
+      if (yg_word)
+        YG_ERROR("one word against a '*': write '*@(%s, %s)'", get_tok_str(yg_word, NULL),
+                               get_tok_str(t, NULL));
+      else
+        YG_ERROR("one word against a '*': write '%s' in its @( )", get_tok_str(t, NULL));
+      yg_word = t;
+      return 0;
+    }
+    yg_state = YG_IDLE;
+    return 0;
+  }
+  switch (t)
+  {
+  case '*':
+    yg_state = YG_STAR;
+    return 0;
+  case '?':
+    if (yg_state == YG_STAR)
+    {
+      if (!glued)
+        YG_ERROR("'?' goes against its '*': write '*?'");
+      tok = TOK_maybe;
+      yg_prev = TOK_maybe;
+      yg_state = YG_MAYBE;
+      return 0;
+    }
+    if (prev == '[' && glued)
+    {
+      tok = yg_prev = TOK_maybe; /* `int a[?4]`: the pointer the array becomes */
+      yg_state = YG_IDLE;
+      return 0;
+    }
+    /* `(?out T *p`, `, ?out T *p`: an out parameter some returns leave
+       unwritten -- a '?' cannot follow '(' or ',' in an expression */
+    if ((prev == '(' || prev == ',') && yg_at_word("out"))
+    {
+      file->buf_ptr += 3;
+      tok = yg_prev = TOK_maybe_out;
+      yg_state = YG_IDLE;
+      return 0;
+    }
+    if (yg_at_word("owned") || yg_at_word("view"))
+    {
+      tok = yg_prev = TOK_maybe; /* `int ?owned(close) fd`: never a ?: in yasc */
+      yg_state = YG_MAYBE;
+      return 0;
+    }
+    break;
+  case '@':
+    if (yg_state == YG_STAR || yg_state == YG_MAYBE)
+    {
+      yg_fill();
+      yg_skip_splices();
+    }
+    if ((yg_state == YG_STAR || yg_state == YG_MAYBE) && *file->buf_ptr == '(')
+    {
+      if (!glued)
+        YG_ERROR("a pointer's words go against its '*': write '%s@('", yg_state == YG_STAR ? "*" : "*?");
+      file->buf_ptr++;
+      yg_state = YG_GROUP, yg_depth = 1;
+      return 1;
+    }
+    if (yg_state == YG_STAR || yg_state == YG_MAYBE)
+    {
+      /* `a * @min(x, y)` is a builtin's call */
+      const uint8_t *q = file->buf_ptr;
+      while (*q == ' ' || *q == '\t')
+        q++;
+      if (*q == '(')
+        YG_ERROR("a pointer's words: '%s@(a, b)', the '(' against the '@'",
+                               yg_state == YG_STAR ? "*" : "*?");
+    }
+    break;
+  case '(':
+    if (yg_state == YG_WORD && glued &&
+        (yg_word == TOK_owned || yg_word == TOK_borrows || yg_word == TOK_takes || yg_word == TOK_c_api))
+    {
+      yg_state = YG_ARGS, yg_depth = 1;
+      return 0;
+    }
+    break;
+  }
+  yg_state = YG_IDLE;
+  return 0;
+}
+
+/* noinline: next() sits on the parser's recursive paths and the compiler
+   would take this into it (tests/selfhost/test_parser_stack_frames.py) */
+__attribute__((noinline)) static void next_nomacro_yasc(void)
+{
+  TCCState *s1 = tcc_state;
+  do
+  {
+    BufferedFile *f = file;
+    lex_from = file->buf_ptr;
+    next_nomacro_raw();
+    if (pp_in_c() || !s1->yasc)
+    {
+      yg_state = YG_IDLE;
+      return;
+    }
+    if (file != yg_file)
+      yg_file = file, yg_state = YG_IDLE;
+    if (yasc_glue(f == file && lex_tok_start == lex_from))
+      continue;
+    return;
+  } while (1);
+}
+
+static void next_nomacro(void)
+{
+  TCCState *s1 = tcc_state;
+  if (s1->yasc && s1->output_type != TCC_OUTPUT_PREPROCESS && !(parse_flags & PARSE_FLAG_ASM_FILE))
+  {
+    next_nomacro_yasc();
+    return;
+  }
+  yg_state = YG_IDLE;
+  next_nomacro_raw();
 }
 
 #ifdef PP_DEBUG
@@ -6620,6 +8249,9 @@ static MacroArg *macro_arg_find(MacroArg *args, int nb_args, int tok)
 /* substitute arguments in replacement lists in macro_str by the values in
    args (field d) and return allocated string */
 static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro_str, const PPSys *in);
+
+/* > 0 while an argument is expanded ahead of its substitution */
+static int pp_arg_prescan;
 
 static int *macro_arg_subst(Sym **nested_list, const int *macro_str, MacroArg *args, int nb_args, int body_sys,
                             PPSys **out)
@@ -6743,7 +8375,9 @@ static int *macro_arg_subst(Sym **nested_list, const int *macro_str, MacroArg *a
                contains the __COUNTER__ macro.  */
             TokenString str2;
             tok_str_new(&str2);
+            pp_arg_prescan++; /* its _Pragma acts at the rescan */
             macro_subst(&str2, nested_list, st, arg->dx);
+            pp_arg_prescan--;
             tok_str_add(&str2, TOK_EOF);
             arg->e = tok_str_ensure_heap(&str2);
             arg->ex = str2.xs;
@@ -6821,13 +8455,18 @@ static inline int *macro_twosharps(const int *ptr0, const PPSys *in, PPSys **out
     }
     if (tokcstr.size)
     {
+      int saved_pf = parse_flags;
       cstr_ccat(&tokcstr, 0);
       tcc_open_bf(tcc_state, ":paste:", tokcstr.size);
       memcpy(file->buffer, tokcstr.data, tokcstr.size);
+      parse_flags |= PARSE_FLAG_NO_COMMENTS;
       tok_flags = 0; /* don't interpret '#' */
       for (n = 0;; n = l)
       {
+        uint8_t *prev_ptr = file->buf_ptr;
         next_nomacro();
+        if (tok == TOK_EOF || file->buf_ptr == prev_ptr)
+          break;
         if (sys || macro_str1.xs)
           xs_mark(&macro_str1, sys);
         tok_str_add2(&macro_str1, tok, &tokc);
@@ -6839,6 +8478,7 @@ static inline int *macro_twosharps(const int *ptr0, const PPSys *in, PPSys **out
                     " preprocessing token",
                     l - n, file->buffer + n, file->buf_ptr);
       }
+      parse_flags = saved_pf;
       tcc_close();
       cstr_reset(&tokcstr);
     }
@@ -6966,6 +8606,17 @@ static int yasc_tok_matters(int t)
   return t == '*' || (t >= TOK_owned && t <= TOK_error_name);
 }
 
+/* T, after a '(': a type starts there -- a C cast, which yasc spells
+   cast<...>(x): the macro's own is regular C */
+static int yasc_tok_type_start(int t)
+{
+  Sym *s;
+  /* (void)x is yasc too */
+  if ((t >= TOK_UNSIGNED && t <= TOK_SIGNED3) || (t > TOK_VOID && t <= TOK_ENUM))
+    return 1;
+  return t >= TOK_UIDENT && (s = sym_find(t)) && (s->type.t & VT_TYPEDEF);
+}
+
 /* do macro substitution of current token with macro 's' and add
    result to (tok_str,tok_len). 'nested_list' is the list of all
    macros we got inside to avoid recursing. Return non zero if no
@@ -6997,13 +8648,15 @@ static int macro_subst_tok(TokenString *tok_str, Sym **nested_list, Sym *s)
   if (outer && tok_str->len > start)
   {
     const int *p = tok_str_buf(tok_str) + start, *end = tok_str_buf(tok_str) + tok_str->len;
-    int matters = 0;
+    int matters = 0, prev = 0;
     while (p < end && !matters)
     {
       int t;
       CValue cv;
       tok_get(&t, &p, &cv);
-      matters = yasc_tok_matters(t & ~SYM_FIELD);
+      t &= ~SYM_FIELD;
+      matters = yasc_tok_matters(t) || (prev == '(' && yasc_tok_type_start(t));
+      prev = t;
     }
     if (matters)
     {
@@ -7297,6 +8950,54 @@ static int macro_subst_tok_1(TokenString *tok_str, Sym **nested_list, Sym *s)
 /* do macro substitution of macro_str and add result to
    (tok_str,tok_len). 'nested_list' is the list of all macros we got
    inside to avoid recursing. */
+static void pp_run_pragma_text(TCCState *s1, const char *text, int len);
+
+/* `_Pragma("push_macro(...)")` or pop_macro in a replacement list changes what
+   the tokens after it expand to, so it is carried out as the list is read, not
+   when next() reaches the finished expansion.  P is past `_Pragma`: the
+   operand's end, or NULL for any other pragma. */
+static const int *pp_macro_stack_pragma(const int *p)
+{
+  CValue cv, str;
+  CString text;
+  int t;
+
+  do
+    TOK_GET(&t, &p, &cv);
+  while (t == ' ');
+  if (t != '(')
+    return NULL;
+  do
+    TOK_GET(&t, &p, &str);
+  while (t == ' ');
+  if (t != TOK_PPSTR || str.str.data[0] != '"')
+    return NULL;
+  const char *q = str.str.data + 1, *const end = str.str.data + str.str.size - 2;
+  while (q < end && is_space(*q))
+    q++;
+  if (strncmp(q, "push_macro", 10) && strncmp(q, "pop_macro", 9))
+    return NULL;
+  cstr_new(&text);
+  for (; q < end; q++)
+  {
+    if (*q == '\\' && (q[1] == '"' || q[1] == '\\'))
+      q++;
+    cstr_ccat(&text, *q);
+  }
+  do
+    TOK_GET(&t, &p, &cv);
+  while (t == ' ');
+  if (t != ')')
+  {
+    cstr_free(&text);
+    return NULL;
+  }
+  cstr_ccat(&text, '\0');
+  pp_run_pragma_text(tcc_state, text.data, text.size - 1);
+  cstr_free(&text);
+  return p;
+}
+
 static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro_str, const PPSys *in)
 {
   Sym *s;
@@ -7305,6 +9006,7 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
   TokenString macro_view;
   const int *const base = macro_str, *at;
   int xk = 0; /* in's toggles up to the token read now */
+  int after = 0; /* 1: t follows a name; 2: a name and '.' (yasc `M.NAME`) */
 
 #ifdef PP_DEBUG
   int tlen = tok_str->len;
@@ -7320,10 +9022,24 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
     if (in)
       while (xk < in->n && in->b[xk] <= (int)(at - base))
         xk++;
+    if (t == TOK__Pragma && !pp_expr && !nosubst && !pp_arg_prescan)
+    {
+      const int *rest = pp_macro_stack_pragma(macro_str);
+      if (rest)
+      {
+        macro_str = rest;
+        continue;
+      }
+    }
     if (t >= TOK_IDENT)
     {
       s = define_find(t);
       if (s == NULL || nosubst)
+        goto no_subst;
+      /* yasc `M.NAME`, NAME a module's constexpr: the parser reads the name
+         (decl/module.c yasc_ns_qualify), as it does outside an expansion */
+      if (after == 2 && (s->type.t & MACRO_CONSTEXPR) && yasc_ns_active &&
+          tcc_state->yasc)
         goto no_subst;
       /* if nested substitution, do nothing */
       if (sym_find2(*nested_list, t))
@@ -7347,6 +9063,7 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
       }
       macro_str = macro_ptr;
       end_macro();
+      after = 0;
     }
     else if (t == ' ')
     {
@@ -7359,6 +9076,7 @@ static int macro_subst(TokenString *tok_str, Sym **nested_list, const int *macro
       if (in || tok_str->xs)
         xs_mark(tok_str, xk & 1);
       tok_str_add2_spc(tok_str, t, &cval);
+      after = (t & ~SYM_FIELD) >= TOK_IDENT ? 1 : t == '.' && after == 1 ? 2 : 0;
       if (nosubst && t != '(')
         nosubst = 0;
       /* GCC supports 'defined' as result of a macro substitution; the
@@ -7402,6 +9120,43 @@ static void pp_lex_into(TCCState *s1, TokenString *out, const char *text, int le
       break;
   }
   tcc_close(); /* also restores tok_flags */
+  parse_flags = saved_parse_flags;
+}
+
+/* Feed `<text>\n' through the #pragma parser: pushed as its own input
+   buffer, any active macro expansion set aside so the directive is read from
+   that buffer alone. */
+static void pp_run_pragma_text(TCCState *s1, const char *text, int len)
+{
+  const int saved_parse_flags = parse_flags;
+  const int *saved_macro_ptr = macro_ptr;
+  TokenString *saved_macro_stack = macro_stack;
+  TokenString saved_tokstr_buf = tokstr_buf;
+
+  macro_ptr = NULL;
+  macro_stack = NULL;
+  tok_str_new(&tokstr_buf);
+  parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_TOK_NUM | PARSE_FLAG_TOK_STR | PARSE_FLAG_LINEFEED;
+  /* the buffer's open and close set the dialect to the file's: inside a
+     regular-C macro's expansion it is not (the markers), so it is kept --
+     unless the pragma is one of those markers (pp_yasc_pragma) */
+  const int saved_yasc = s1->yasc;
+  pp_yasc_pragma_set = -1;
+  tcc_open_bf(s1, ":pragma:", len + 1);
+  memcpy(file->buffer, text, len);
+  file->buffer[len] = '\n';
+  tok_flags = 0;
+  s1->yasc = saved_yasc;
+  pragma_parse(s1);
+  while (macro_stack)
+    end_macro();
+  tcc_close(); /* also restores tok_flags */
+  if (tokstr_buf.allocated_len > 0)
+    tok_str_free_str(tokstr_buf.data.str);
+  tokstr_buf = saved_tokstr_buf;
+  s1->yasc = pp_yasc_pragma_set >= 0 ? pp_yasc_pragma_set : saved_yasc;
+  macro_ptr = saved_macro_ptr;
+  macro_stack = saved_macro_stack;
   parse_flags = saved_parse_flags;
 }
 
@@ -7470,33 +9225,7 @@ static void handle_pragma_operator(TCCState *s1)
     return;
   }
 
-  /* Real compile: feed `<text>\n' through the existing #pragma parser.  Push it
-     as its own input buffer and isolate any active macro expansion so the
-     directive body is read purely from that buffer, then restore. */
-  {
-    const int *saved_macro_ptr = macro_ptr;
-    TokenString *saved_macro_stack = macro_stack;
-
-    macro_ptr = NULL;
-    macro_stack = NULL;
-    parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_TOK_NUM | PARSE_FLAG_TOK_STR | PARSE_FLAG_LINEFEED;
-    /* the buffer's open and close set the dialect to the file's: inside a
-       regular-C macro's expansion it is not (the markers), so it is kept --
-       unless the pragma is one of those markers (pp_yasc_pragma) */
-    const int saved_yasc = s1->yasc;
-    pp_yasc_pragma_set = -1;
-    tcc_open_bf(s1, ":pragma:", len + 1);
-    memcpy(file->buffer, text.data, len);
-    file->buffer[len] = '\n';
-    tok_flags = 0;
-    s1->yasc = saved_yasc;
-    pragma_parse(s1);
-    tcc_close(); /* also restores tok_flags */
-    s1->yasc = pp_yasc_pragma_set >= 0 ? pp_yasc_pragma_set : saved_yasc;
-    macro_ptr = saved_macro_ptr;
-    macro_stack = saved_macro_stack;
-    parse_flags = saved_parse_flags;
-  }
+  pp_run_pragma_text(s1, text.data, len);
   cstr_free(&text);
   return;
 
@@ -7594,6 +9323,14 @@ restart:
   {
     /* if reading from file, try to substitute macros */
     Sym *s = define_find(t);
+    /* `constexpr int NAME` where NAME already is a constexpr's macro (a C
+       header's, another module's, a constexpr if's other arm): the name, not
+       its value (btype.c arms it at the word) */
+    if (s && yasc_constexpr_name && ((s->type.t & MACRO_CONSTEXPR) || pp_constexpr_name_here()))
+    {
+      yasc_constexpr_name = 0;
+      s = NULL;
+    }
     if (s)
     {
       Sym *nested_list = NULL;
@@ -7612,6 +9349,9 @@ restart:
     }
     goto check_pragma;
   }
+  /* past a constexpr's name (it was no macro): its size and value expand */
+  if (yasc_constexpr_name && (t == '[' || t == '=' || t == ';' || t == ','))
+    yasc_constexpr_name = 0;
   goto convert;
 
 check_pragma:
@@ -7619,13 +9359,26 @@ check_pragma:
      C11 tokens (a macro of that name, stdalign.h's, has been expanded
      already), in C23 (as static_assert and bool); constexpr objects are const (not
      usable in constant expressions yet).  Not in #if, and not for tcc -E,
-     which keeps the spelling. */
+     which keeps the spelling.  yasc keeps `constexpr` as its own word: a
+     compile-time constant with no storage, whose name becomes a macro (btype/decl.c). */
   if ((unsigned)(tok - TOK_alignas) <= TOK_constexpr - TOK_alignas && TCC_C23(s1) && !pp_expr &&
       s1->output_type != TCC_OUTPUT_PREPROCESS)
     tok = tok == TOK_alignas      ? TOK_ALIGNAS
           : tok == TOK_alignof    ? TOK_ALIGNOF3
           : tok == TOK_thread_local ? TOK_THREAD_LOCAL
-                                  : TOK_CONST1;
+                                  : s1->yasc ? tok : TOK_CONST1;
+  /* <iso646.h>'s words in yasc (`#pragma tcc iso646`): the operators */
+  /* also in a C macro's arguments (regular C): the unit said it wants them */
+  if (s1->yasc_iso646 && tok >= TOK_UIDENT && !pp_expr && s1->output_type != TCC_OUTPUT_PREPROCESS)
+  {
+    static const short iso_ops[] = {TOK_LAND, TOK_A_AND, '&', '|', '~', '!', TOK_NE, TOK_LOR, TOK_A_OR, '^', TOK_A_XOR};
+    for (int k = 0; k < 11; k++)
+      if (tok == pp_iso646_tok[k])
+      {
+        tok = iso_ops[k];
+        break;
+      }
+  }
   /* The C11 _Pragma operator is recognized here, after macro expansion, so
      that it also works when produced by a macro (e.g. DO_PRAGMA(x)). */
   if (tok == TOK__Pragma && (parse_flags & PARSE_FLAG_PREPROCESS))
@@ -7633,11 +9386,22 @@ check_pragma:
     handle_pragma_operator(s1);
     goto restart; /* fetch the token after the (now-processed) _Pragma */
   }
+  /* yasc `import M;`: `M.name` is one name (decl/module.c) */
+  if (yasc_ns_active)
+    yasc_ns_next();
+  if (yasc_lit_watch)
+    yasc_lit_track();
   if (fe_tokfp_on)
     tokfp_add();
   return;
 
 convert:
+  /* -E keeps a digraph's spelling; the parser sees the primary token */
+  if (t >= TOK_DG_LBRACKET && t <= TOK_DG_PASTE && tcc_state->output_type != TCC_OUTPUT_PREPROCESS)
+  {
+    static const unsigned char primary[] = {'[', ']', '{', '}', '#', TOK_TWOSHARPS};
+    tok = primary[t - TOK_DG_LBRACKET];
+  }
   /* convert preprocessor tokens into C tokens */
   if (t == TOK_PPNUM)
   {
@@ -7653,6 +9417,10 @@ convert:
   {
     goto restart; /* the #embed list is on the macro stack */
   }
+  if (yasc_ns_active)
+    yasc_ns_next(); /* sees the '.' and '->' before a name */
+  if (yasc_lit_watch)
+    yasc_lit_track();
   if (fe_tokfp_on)
     tokfp_add();
 }
@@ -7710,6 +9478,25 @@ ST_FUNC long long pp_error_name(void)
     return tokc.i;
   if (tok >= TOK_IDENT)
     return macro_number(define_find(tok));
+  if (tok == '(')
+  {
+    /* a saved body's: `#define EZZTOP (250)` came expanded */
+    int depth = 0;
+    long long v;
+    for (; tok == '('; depth++)
+      next();
+    if (tok != TOK_CINT && tok != TOK_CUINT && tok != TOK_CLONG && tok != TOK_CULONG && tok != TOK_CLLONG &&
+        tok != TOK_CULLONG)
+      return -1;
+    v = tokc.i;
+    for (; depth; depth--)
+    {
+      next();
+      if (tok != ')')
+        return -1;
+    }
+    return v;
+  }
   return -1;
 }
 
@@ -7740,6 +9527,286 @@ ST_FUNC void pp_errno_macros(void (*cb)(int tok, int value))
   }
 }
 
+/* The macro of a `constexpr` constant NAME (decl.c yasc_const_decl): object-like,
+   its body one number spelled SPELLING (with the declared type's suffix), as if
+   the source had written `#define NAME SPELLING`. MACRO_CONSTEXPR marks it: an
+   `#undef` or a redefinition of it is an error, not a silent divergence.
+
+   REPLAY: the name was exported by a module, so its `#define` line goes into
+   the module's c_header blocks - the interface carries those, an importer
+   compiles them and gets the same macro, and -fmodule-header= writes them into
+   the C header for C callers (module.c). LINE is the declaration's line: the
+   replay numbers its text with it, so an error there names the declaration. */
+/* line LINE of the main file's source, as written (a constexpr's spelling,
+   decl.c); 0 when it cannot be read */
+int yasc_constexpr_name; /* after `constexpr`: its name is read, not expanded (next) */
+
+/* After `constexpr`, a plain macro's name was just read from the file: is it
+   the declarator's name - '=' or '[' next - rather than a type the name
+   follows (`constexpr bool X`)?  Then it is the name, not its expansion
+   (yasc_const_define_body accepts the macro when the constant spells it
+   the same).  Looks at the file's next characters past blanks. */
+static int pp_constexpr_name_here(void)
+{
+  const uint8_t *p;
+  if (macro_ptr || !file || !file->buf_ptr)
+    return 0;
+  for (p = file->buf_ptr; *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'; p++)
+    ;
+  return (p[0] == '=' && p[1] != '=') || p[0] == '[';
+}
+
+ST_FUNC int yasc_source_line(int line, CString *out)
+{
+  return file && pp_file_lines(file, line, line, out);
+}
+
+/* lines LINE.. LINE+N-1 of the main file's source (fewer at its end); 0
+   when nothing can be read (a constexpr string's spelling, decl.c) */
+ST_FUNC int yasc_source_lines(int line, int n, CString *out)
+{
+  if (!file)
+    return 0;
+  pp_file_lines(file, line, line + n - 1, out);
+  return out->size > 0;
+}
+
+ST_FUNC void yasc_const_define(int v, const char *spelling, int line, int replay)
+{
+  yasc_const_define_c(v, spelling, spelling, line, replay);
+}
+
+/* yasc_const_define, the C header writing C_TEXT for the value SPELLING
+   (the source's own spelling of the same constant: `(1 << 0)`, `0040000`) */
+ST_FUNC void yasc_const_define_c(int v, const char *spelling, const char *c_text, int line, int replay)
+{
+  TokenString str;
+  CValue cval;
+  const char *full = spelling; /* the whole text: a '-' is split below, not here */
+
+  tok_str_new(&str);
+  if (c_text != spelling)
+  {
+    /* the macro is the source's spelling too, token for token: the same
+       constant read from a C header (its #define of this text) is then the
+       same macro (macro_is_equal compares spellings).  The text is numbers,
+       parentheses and operators only, or one character constant (decl.c
+       checked), which a #define's body keeps as written (TOK_PPSTR). */
+    const char *p = c_text;
+    while (*p)
+    {
+      static const struct
+      {
+        char s[3];
+        short t;
+      } two[] = {{"<<", TOK_SHL}, {">>", TOK_SAR}, {"&&", TOK_LAND}, {"||", TOK_LOR},
+                 {"<=", TOK_LE},  {">=", TOK_GE},  {"==", TOK_EQ},   {"!=", TOK_NE}};
+      size_t k;
+      if (*p == ' ' || *p == '\t')
+      {
+        /* as a #define's body has it: one space token between tokens that
+           whitespace separates (macro_is_equal compares those too) */
+        while (*p == ' ' || *p == '\t')
+          p++;
+        if (str.len && *p)
+          tok_str_add(&str, ' ');
+        continue;
+      }
+      if (*p == '\'')
+      {
+        const char *q = p + 1;
+        CString chr;
+        while (*q && *q != '\'')
+          q += q[0] == '\\' && q[1] ? 2 : 1;
+        if (*q)
+          q++;
+        cstr_new(&chr);
+        cstr_cat(&chr, p, q - p);
+        cstr_ccat(&chr, 0);
+        cval.str.size = chr.size;
+        cval.str.data = chr.data;
+        tok_str_add2_spc(&str, TOK_PPSTR, &cval);
+        cstr_free(&chr);
+        p = q;
+        continue;
+      }
+      if (isnum(*p) || (*p == '.' && isnum(p[1])))
+      {
+        /* a pp-number: `1.5`, `.5`, `2.5e-1`, `0x1p+3` */
+        const char *q = p;
+        CString num;
+        while (isnum(*q) || isid(*q) || *q == '.' || ((*q == '+' || *q == '-') && q > p && strchr("eEpP", q[-1])))
+          q++;
+        cstr_new(&num);
+        cstr_cat(&num, p, q - p);
+        cstr_ccat(&num, 0);
+        cval.str.size = num.size;
+        cval.str.data = num.data;
+        tok_str_add2_spc(&str, TOK_PPNUM, &cval);
+        cstr_free(&num);
+        p = q;
+        continue;
+      }
+      if (isid(*p))
+      {
+        /* another constant's name (decl.c checked it is a macro) */
+        const char *q = p;
+        while (isid(*q) || isnum(*q))
+          q++;
+        tok_str_add(&str, tok_alloc(p, q - p)->tok);
+        p = q;
+        continue;
+      }
+      for (k = 0; k < sizeof two / sizeof two[0]; k++)
+        if (p[0] == two[k].s[0] && p[1] == two[k].s[1])
+          break;
+      if (k < sizeof two / sizeof two[0])
+      {
+        tok_str_add(&str, two[k].t);
+        p += 2;
+      }
+      else
+        tok_str_add(&str, (unsigned char)*p++);
+    }
+    yasc_const_define_body(v, &str, c_text, line, replay);
+    return;
+  }
+  if (spelling[0] == '-')
+  {
+    /* '-' and the digits as two tokens: a PPNUM does not start with a sign,
+       and the expansion stays valid in every context (`#if X < 0`, case) */
+    tok_str_add(&str, '-');
+    spelling++;
+  }
+  cval.str.size = strlen(spelling) + 1;
+  cval.str.data = (char *)spelling;
+  tok_str_add2_spc(&str, TOK_PPNUM, &cval);
+  yasc_const_define_body(v, &str, c_text, line, replay);
+  (void)full;
+}
+
+/* The macro of any `constexpr` (decl.c yasc_const_decl): BODY its tokens (0
+   not yet added; consumed), C_TEXT the body as a C header writes it.  That
+   text is C for every reader: a macro of C header text expands as regular C
+   in yasc code too (a pointer constant's C cast is fine there), while the
+   module itself keeps BODY, as written.  REPLAY and LINE as for
+   yasc_const_define. */
+ST_FUNC void yasc_const_define_body(int v, TokenString *body, const char *c_text, int line, int replay)
+{
+  const char *name = get_tok_str(v, NULL);
+  int *str;
+  tok_str_add(body, 0);
+  tok_str_fit(body);
+  str = tok_str_ensure_heap(body);
+  /* a plain #define of the name came first (a C header): the constant is
+     that macro when it spells it the same, an error when it does not */
+  if (!yasc_cif_skip)
+  {
+    Sym *o = define_find(v);
+    if (o && !(o->type.t & MACRO_CONSTEXPR) && !macro_is_equal(o->d, str))
+      tcc_error("'%s' is already a macro with another body: the 'constexpr' would make another one", name);
+  }
+  /* in a file-scope `constexpr if` (decl/module.c): another target's arm
+     only writes its text; this target's is hidden from the arms after it,
+     so a later arm's declaration of the name does not meet the macro */
+  if (yasc_cif_skip)
+    tok_str_free_str(str);
+  else if (yasc_cif_open)
+    yasc_cif_define(v, str);
+  else
+    define_push(v, MACRO_OBJ | MACRO_CONSTEXPR, str, NULL);
+  if (replay)
+  {
+    TCCState *s1 = tcc_state;
+    int at = s1->yasc_c_header_text.size;
+
+    /* the pragma marks the macro in whoever compiles this text (an importer's
+       replay, a C header read by tcc): a redefinition or an #undef of it is
+       an error there too, as it was here. Other compilers ignore it. */
+    cstr_printf(&s1->yasc_c_header_text, "#define %s %s\n", name, c_text);
+    cstr_printf(&s1->yasc_c_header_text, "#pragma tcc yasc_constexpr %s\n", name);
+    if (yasc_cif_open)
+      yasc_cif_any = 1; /* the group's block holds it */
+    else
+      yasc_c_header_block(s1, at, line);
+  }
+}
+
+/* yasc `alias NAME(P) = __attribute__((...));` (decl/module.c): TEXT is
+   `NAME(P) BODY`, defined as `#define TEXT` would, and marked as a
+   constexpr's macro (one meaning: no redefinition with another body).  Read
+   from a buffer of its own; the stream being parsed is left as it was. */
+ST_FUNC void yasc_define_text(const char *text)
+{
+  TCCState *s1 = tcc_state;
+  const int *saved_macro = macro_ptr;
+  const int saved_tok = tok, saved_flags = parse_flags, saved_tok_flags = tok_flags;
+  const CValue saved_tokc = tokc;
+  const size_t len = strlen(text);
+  Sym *m;
+  int v;
+
+  macro_ptr = NULL;
+  parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_LINEFEED;
+  tcc_open_bf(s1, ":alias:", len + 1);
+  memcpy(file->buffer, text, len);
+  file->buffer[len] = '\n'; /* the #define's line ends: no NUL in the buffer */
+  tok_flags = 0;
+  next_nomacro();
+  v = tok;
+  parse_define();
+  tcc_close();
+  macro_ptr = saved_macro;
+  tok = saved_tok;
+  tokc = saved_tokc;
+  parse_flags = saved_flags;
+  tok_flags = saved_tok_flags;
+  if (v >= TOK_IDENT && (m = define_find(v)))
+    m->type.t |= MACRO_CONSTEXPR;
+}
+
+/* RAW (0-terminated) with its macros expanded, into a new string */
+ST_FUNC TokenString *yasc_expand_tokens(const int *raw)
+{
+  TokenString *out = tok_str_alloc();
+  Sym *nested = NULL;
+  macro_subst(out, &nested, raw, NULL);
+  return out;
+}
+
+/* tok is '(': the tokens up to its ')' as written, macros not expanded (a
+   file-scope `constexpr if`'s condition, decl/module.c); tok is the ')' */
+ST_FUNC TokenString *yasc_read_raw_parens(void)
+{
+  TokenString *str = tok_str_alloc();
+  int level = 0;
+  for (;;)
+  {
+    next_nomacro();
+    if (tok == TOK_EOF || tok == TOK_LINEFEED)
+    {
+      if (tok == TOK_EOF)
+        tcc_error("unexpected end of file in a 'constexpr if' condition");
+      continue;
+    }
+    if (tok == '(')
+      level++;
+    else if (tok == ')' && level-- == 0)
+      break;
+    tok_str_add2(str, tok, &tokc);
+  }
+  return str;
+}
+
+/* The c_header text from AT on is one more block, numbered from LINE: as
+   pp_yasc_c_header adds the file's own */
+ST_FUNC void yasc_c_header_block(TCCState *s1, int at, int line)
+{
+  if (s1->yasc_c_header_text.size <= at)
+    return;
+  pp_yasc_c_header_add(s1, line, s1->yasc_c_header_text.size - at, YASC_CH_BEFORE);
+}
+
 /* push back current token and set current token to 'last_tok'. Only
    identifier case handled for labels. */
 ST_INLN void unget_tok(int last_tok)
@@ -7753,6 +9820,136 @@ ST_INLN void unget_tok(int last_tok)
   tok_str_add(str, 0);
   begin_macro(str, alloc);
   tok = last_tok;
+  if (yasc_lit_watch)
+    yasc_lit_unget(); /* the token next() reads again: tracked again */
+}
+
+/* yasc `M.NAME`, NAME the constexpr macro S (decl/module.c yasc_ns_qualify):
+   tok becomes the first token of S's value, the rest of it follows, then the
+   token current now when KEEP. */
+ST_FUNC void pp_subst_constexpr(Sym *s, int keep)
+{
+  Sym *nested_list = NULL;
+  TokenString *str = tok_str_alloc();
+  macro_subst_tok(str, &nested_list, s);
+  if (keep)
+    tok_str_add2(str, tok, &tokc);
+  tok_str_add(str, 0);
+  begin_macro(str, 1);
+  next();
+}
+
+/* The next token as it is written: from the macro string being read (its
+   tokens were expanded already) or from the file, no macro expanded. */
+static void pp_next_unexpanded(void)
+{
+  while (macro_ptr)
+  {
+    const int t = *macro_ptr;
+    if (t == 0)
+    {
+      end_macro();
+      continue;
+    }
+    if (TOK_HAS_VALUE(t))
+    {
+      tok_get(&tok, &macro_ptr, &tokc);
+      if (t == TOK_LINENUM)
+      {
+        file->line_num = tokc.i;
+        continue;
+      }
+      if (t == TOK_PACK_REPLAY)
+        tcc_error("a #pragma inside the operand of @assert");
+      return;
+    }
+    ++macro_ptr;
+    tok = t & ~SYM_FIELD;
+    return;
+  }
+  next_nomacro();
+}
+
+/* yasc @assert(EXPR) (builtin/misc.c), tok its '(': reads EXPR up to the
+   matching ')' as it is written -- no macro expanded, as C's # operator sees
+   a macro's argument -- and puts its spelling in TEXT, one space where the
+   source has white space.  Returns EXPR's tokens with the macros expanded
+   (not ended: the caller adds to them); tok is the ')'.
+   An operand saved before (a function body kept as tokens, MARKER first,
+   then the text and *FLAG as they were where it was written, then the
+   expanded tokens) gives those back, *FLAG set from it. */
+ST_FUNC TokenString *pp_yasc_unexpanded_arg(CString *text, int marker, int *flag)
+{
+  TokenString *raw = tok_str_alloc(), *out;
+  Sym *nested_list = NULL;
+  const int saved_flags = parse_flags;
+  int level = 0, space = 0, word, prev_word = 0, line = file->line_num, saved = 0;
+
+  parse_flags |= PARSE_FLAG_SPACES;
+  for (;;)
+  {
+    pp_next_unexpanded();
+    if (tok == ' ' || tok == '\t')
+    {
+      space = 1;
+      continue;
+    }
+    if (tok == marker && !raw->len && !saved)
+    {
+      pp_next_unexpanded();
+      if (tok != TOK_STR)
+        break; /* the parse says what is wrong */
+      cstr_cat(text, tokc.str.data, tokc.str.size - 1);
+      pp_next_unexpanded();
+      if (tok != TOK_CINT)
+        break;
+      *flag = (int)tokc.i;
+      saved = 1;
+      continue;
+    }
+    if (tok == TOK_EOF || tok == TOK_LINEFEED)
+    {
+      parse_flags = saved_flags;
+      tcc_error("unexpected end of file in the operand of @assert");
+    }
+    if (tok == '(' || tok == '[' || tok == '{')
+      level++;
+    else if (tok == ')' || tok == ']' || tok == '}')
+    {
+      if (level == 0)
+      {
+        if (tok != ')')
+          expect("')'");
+        break;
+      }
+      level--;
+    }
+    tok_str_add2(raw, tok, &tokc);
+    if (saved)
+      continue;
+    /* a line break is white space too; tokens that would run together
+       (two names, a name and a number: from a macro, which keeps no
+       spaces) are kept apart */
+    if (file->line_num != line)
+      space = 1, line = file->line_num;
+    word = tok >= TOK_IDENT || tok == TOK_PPNUM || (tok >= TOK_CCHAR && tok <= TOK_CLDOUBLE);
+    if (prev_word && word)
+      space = 1;
+    if (space && text->size)
+      cstr_ccat(text, ' ');
+    space = 0;
+    cstr_cat(text, get_tok_str(tok, &tokc), -1);
+    prev_word = word;
+  }
+  parse_flags = saved_flags;
+  cstr_ccat(text, 0);
+  if (saved)
+    return raw; /* expanded when it was saved */
+  tok_str_add(raw, 0);
+  out = tok_str_alloc();
+  macro_subst(out, &nested_list, tok_str_buf(raw), NULL);
+  tok_str_free(raw);
+  return out;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -7975,9 +10172,15 @@ static void predef_materialize(TokenSym *ts, int idx)
       tok_str_add(&str, tok_alloc(PREDEF_STR(t->text), (int)strlen(PREDEF_STR(t->text)))->tok);
       break;
     case PDT_NUM:
-      parse_number(PREDEF_STR(t->text));
-      tok_str_add2(&str, tok, &tokc);
+    {
+      /* a macro body keeps its numbers as their spelling (TOK_PPNUM), as parse_define
+         does: stringizing __FLT_MAX__ then gives the text, not "<float>" */
+      CValue cv;
+      cv.str.data = (char *)PREDEF_STR(t->text);
+      cv.str.size = (int)strlen(PREDEF_STR(t->text)) + 1;
+      tok_str_add2(&str, TOK_PPNUM, &cv);
       break;
+    }
     default:
       tok_str_add(&str, t->tok);
       break;
@@ -8021,6 +10224,27 @@ static void tcc_predef_try_materialize(TokenSym *ts, const char *str, int len)
   }
 }
 
+#if defined TCC_TARGET_ARM_ARCHV8M
+/* Whether -march gives the DSP extension.  The same answer the backend's
+ * thop_feats_from_march gives, read straight from the option: the target
+ * features are resolved after the predefines are written.  Every Mainline
+ * profile tcc knows (and the default, armv8-m.main) carries DSP; v6-M, v7-M
+ * and v8-M Baseline only with +dsp. */
+/* backend/arch/arm/thumb/thumb.c */
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size);
+
+static int predef_march_has_dsp(const char *march)
+{
+  if (!march)
+    return 1;
+  for (const char *p = strchr(march, '+'); p; p = strchr(p + 1, '+'))
+    if (!strncmp(p + 1, "dsp", 3) && (p[4] == '\0' || p[4] == '+'))
+      return 1;
+  return !strncmp(march, "armv7e-m", 8) || !strncmp(march, "armv8-m.main", 12) ||
+         !strncmp(march, "armv8.1-m.main", 14);
+}
+#endif
+
 static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_base_file)
 {
   cstr_printf(cs, "#define __TINYC__ 9%.2s\n", *&TCC_VERSION + 4);
@@ -8029,8 +10253,9 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
 #if defined TCC_TARGET_ARM_ARCHV8M
   /* The ACLE description of ARMv8-M Mainline gcc and clang give a Cortex-M33
    * (pico-sdk's spin locks pick their LDREX path on __ARM_ARCH_8M_MAIN__).
-   * DSP and CMSE are left out: code reaching for their intrinsics is not
-   * code tcc has been taught to emit. */
+   * __ARM_FEATURE_DSP / __ARM_FEATURE_SIMD32 follow -march: their intrinsics
+   * are in include/arm_acle.h.  CMSE is left out: code reaching for its
+   * intrinsics is not code tcc has been taught to emit. */
   cstr_printf(cs, "#define __ARM_ARCH 8\n"
                   "#define __ARM_ARCH_8M_MAIN__ 1\n"
                   "#define __ARM_ARCH_ISA_THUMB 2\n"
@@ -8041,6 +10266,14 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
                   "#define __ARM_FEATURE_QBIT 1\n"
                   "#define __ARM_FEATURE_SAT 1\n"
                   "#define __ARM_FEATURE_UNALIGNED 1\n");
+  /* without -march the core's architecture decides, as in arm_target_init */
+  char mcpu_march[64];
+  const char *dsp_march = s1->march_str;
+  if (!dsp_march && s1->mcpu_str)
+    dsp_march = thumb_march_for_mcpu(s1->mcpu_str, mcpu_march, sizeof mcpu_march);
+  if (predef_march_has_dsp(dsp_march))
+    cstr_printf(cs, "#define __ARM_FEATURE_DSP 1\n"
+                    "#define __ARM_FEATURE_SIMD32 1\n");
 #endif
 
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
@@ -8078,6 +10311,10 @@ static void tcc_predefs_base(TCCState *s1, CString *cs, int is_asm, int include_
     }
     if (arm_fp)
       cstr_printf(cs, "#define __ARM_FP %d\n", arm_fp);
+    /* VFPv4 and later fuse float multiply-adds (ra:fma, -ffp-contract), as
+       gcc says for FPv4/FPv5 */
+    if (arm_fp && s1->fpu_type != ARM_FPU_VFP && s1->fpu_type != ARM_FPU_VFPV3)
+      putdef(cs, "__ARM_FEATURE_FMA");
     putdef(cs, "__VFP_FP__");
     /* The RP2350 double coprocessor flushes subnormal operands and results to
        zero and offers no path that doesn't (pico-sdk's own double_aeabi_dcp.S
@@ -8235,18 +10472,25 @@ ST_FUNC void preprocess_start(TCCState *s1, int filetype)
   s1->pp_marker_depth = 0;
   s1->warned_attributes = 0;
   dynarray_reset(&s1->yasc_includes, &s1->nb_yasc_includes);
+  cstr_reset(&s1->yasc_c_header_text);
+  s1->yasc_iso646 = 0;
+  s1->nb_yasc_c_headers = 0;
+  s1->yasc_c_header_line = 0;
   /* -Wtautological-compare's operand hash: only while it can be wanted */
   fe_tokfp_on = ((s1->warn_tautological_compare | s1->warn_sizeof_pointer_memaccess) & WARN_ON) &&
                 !(filetype & (AFF_TYPE_ASM | AFF_TYPE_ASMPP));
   pp_expr = 0;
   pp_subst_depth = 0;
+  pp_arg_prescan = 0;
   pp_counter = 0;
   pp_debug_tok = pp_debug_symv = 0;
   s1->pack_stack[0] = 0;
   s1->pack_stack_ptr = s1->pack_stack;
   s1->visibility_stack_depth = 0;
+  s1->fp_contract_on = s1->fp_contract != 0;
+  s1->fp_contract_pragma_seen = 0;
 
-  set_idnum('$', !is_asm && s1->dollars_in_identifiers ? IS_ID : 0);
+  set_idnum('$', is_asm ? IS_NUM : s1->dollars_in_identifiers ? IS_ID : 0);
   set_idnum('.', is_asm ? IS_ID : 0);
 
   if (!(filetype & AFF_TYPE_ASM))
@@ -8274,6 +10518,7 @@ ST_FUNC void preprocess_end(TCCState *s1)
   tcc_diag_reset(s1); /* the next unit starts from the command line's options */
   while (macro_stack)
     end_macro();
+  pp_expr_open_drop();
   macro_ptr = NULL;
   pp_embed_pending = 0;
   while (file)
@@ -8319,7 +10564,10 @@ ST_FUNC void tccpp_new(TCCState *s)
   /* init allocators */
   tal_new(&tokstr_alloc, TOKSTR_TAL_LIMIT, TOKSTR_TAL_SIZE);
 
+  /* at least the builtin range (x86_64's assembler tokens pass 1024) */
   table_ident_alloc = TOK_IDENT_PREALLOC;
+  while (table_ident_alloc < NB_BUILTIN_TOKS + 1)
+    table_ident_alloc *= 2;
   table_ident = tcc_malloc(table_ident_alloc * sizeof(TokenSym *));
   /* reserved builtin slots [0, NB_BUILTIN_TOKS) start lazy (NULL); the lazy
      interner allocates each only on first use.  tcc_malloc is not zeroed, so
@@ -8357,6 +10605,7 @@ ST_FUNC void tccpp_delete(TCCState *s)
   int n;
 
   dynarray_reset(&s->cached_includes, &s->nb_cached_includes);
+  dynarray_reset(&s->macro_pushes, &s->nb_macro_pushes);
 
   /* free tokens */
   n = tok_ident - TOK_IDENT;

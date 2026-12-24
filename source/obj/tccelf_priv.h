@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -128,6 +129,7 @@ void section_add_deferred(TCCState *s1, Section *sec, const char *path, unsigned
                                  unsigned long size, unsigned long dest_off);
 ST_FUNC void section_ensure_loaded(TCCState *s1, Section *sec);
 int section_write_streaming(TCCState *s1, Section *sec, FILE *f);
+ST_FUNC int tcc_array_bounds(TCCState *s1, const char *name, Section **first, Section **last);
 ST_FUNC void tcc_free_lazy_objfiles(TCCState *s1);
 ST_FUNC int tcc_load_object_file_lazy(TCCState *s1, int fd, unsigned long file_offset);
 ST_FUNC void tcc_gc_mark_phase(TCCState *s1);
@@ -227,6 +229,7 @@ ST_FUNC int tcc_group_has_satisfiable_undefs(TCCState *s1);
 ST_FUNC int tcc_load_linker_script(TCCState *s1, const char *filename);
 void ld_apply_symbols(TCCState *s1, LDScript *ld);
 int ld_script_defines_symbol(TCCState *s1, const char *name);
+void ld_script_adopt_symbol(TCCState *s1, const char *name);
 void ld_update_symbol_values(TCCState *s1, LDScript *ld);
 ST_FUNC void ld_export_standard_symbols(TCCState *s1);
 #endif

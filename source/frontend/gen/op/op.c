@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -49,6 +50,8 @@ int fe_int_const(const SValue *sv)
 /* an integer value: its width and signedness, bit-fields and _Bool included */
 int fe_int_bits(int t)
 {
+  if (IS_BITINT(t))
+    return BITINT_WIDTH(t);
   if (t & VT_BITFIELD)
     return BIT_SIZE(t);
   if ((t & VT_BTYPE) == VT_BOOL)
@@ -64,6 +67,12 @@ int fe_int_unsigned(int t)
 /* the type after the integer promotions: 32 or 64 bits wide, *uns set if unsigned */
 static int fe_promoted_bits(int t, int *uns)
 {
+  if (IS_BITINT(t))
+  {
+    /* a bit-precise integer is not promoted (C23 6.3.1.1.2p2) */
+    *uns = fe_int_unsigned(t);
+    return BITINT_WIDTH(t);
+  }
   int bits = fe_int_bits(t);
   if (bits < 32 || (bits == 32 && (t & VT_BTYPE) != VT_INT && (t & VT_BTYPE) != VT_LLONG))
   {
@@ -152,6 +161,38 @@ static void fe_check_overflow(int op)
     return; /* unsigned arithmetic wraps */
   x = fe_const_value(a, &big);
   y = fe_const_value(b, &big);
+  if (w != 32 && w != 64)
+  {
+    /* a _BitInt(w), w < 64: the exact result against its own range */
+    const int64_t lo = -((int64_t)1 << (w - 1)), hi = ((int64_t)1 << (w - 1)) - 1;
+    uint64_t ur = 0;
+    int wide = 0; /* the 64-bit product itself overflowed */
+    int64_t r64;
+    if (x < lo || x > hi || y < lo || y > hi)
+      return; /* not a value of the type: nothing to say about it */
+    switch (op)
+    {
+    case '+': ur = (uint64_t)x + (uint64_t)y; break;
+    case '-': ur = (uint64_t)x - (uint64_t)y; break;
+    case '*':
+      ur = (uint64_t)x * (uint64_t)y;
+      wide = x != 0 && (int64_t)ur / x != y;
+      break;
+    case '/':
+      if (x != lo || y != -1)
+        return;
+      ur = (uint64_t)-x;
+      break;
+    default: return;
+    }
+    r64 = (int64_t)ur;
+    if (!wide && r64 >= lo && r64 <= hi)
+      return;
+    r = (int64_t)(ur << (64 - w)) >> (64 - w); /* wrapped to the type */
+    snprintf(tn, sizeof tn, "_BitInt(%d)", w);
+    tcc_fe_warning_c(warn_overflow, "integer overflow in expression of type '%s' results in '%lld'", tn, (long long)r);
+    return;
+  }
   if (w == 32)
   {
     int64_t r64;
@@ -547,7 +588,7 @@ typedef struct FeNarrow
 {
   SValue *at;
   SValue sv;
-  unsigned char narrow, ubits, sbits, has_k, has_and, and_uns;
+  unsigned char narrow, ubits, sbits, has_k, has_and, and_uns, maybe_neg, is_arith;
   int64_t kmin, kmax;
   uint64_t and_c;
 } FeNarrow;
@@ -598,8 +639,10 @@ static int fe_narrow_operand_at(FeNarrow *n, const SValue *sv, const SValue *at)
       n->ubits = 1;
     return 1;
   }
-  if ((r = fe_narrow_find_at(sv, at)) && r->narrow)
+  if ((r = fe_narrow_find_at(sv, at)) && r->narrow && !r->is_arith)
   {
+    if (r->maybe_neg)
+      n->maybe_neg = 1;
     if (r->ubits > n->ubits)
       n->ubits = r->ubits;
     if (r->sbits > n->sbits)
@@ -660,6 +703,9 @@ static int fe_narrow_begin(int op, FeNarrow *n)
       }
     }
   n->narrow = fe_narrow_operand(n, vtop - 1) && fe_narrow_operand(n, vtop);
+  n->is_arith = (op == '+' || op == '-' || op == '*');
+  if (op == '-' && !(fe_int_const(vtop - 1) && fe_int_const(vtop)))
+    n->maybe_neg = 1;
   return 1;
 }
 
@@ -674,6 +720,17 @@ static void fe_narrow_end(FeNarrow *n)
   *r = *n;
   r->at = vtop;
   r->sv = *vtop;
+}
+
+ST_FUNC void fe_narrow_swap(const SValue *a, const SValue *b)
+{
+  for (int i = 0; i < FE_NARROW_N; i++)
+  {
+    if (fe_narrow[i].at == a)
+      fe_narrow[i].at = (SValue *)b;
+    else if (fe_narrow[i].at == b)
+      fe_narrow[i].at = (SValue *)a;
+  }
 }
 
 /* vtop, a comparison's VT_CMP / VT_JMP, was just put in a register: 0 or 1 */
@@ -737,7 +794,7 @@ static int fe_narrow_nonneg(const SValue *sv)
     return 0;
   if (r->has_and)
     return 1;
-  return r->narrow && !r->sbits && (!r->has_k || r->kmin >= 0) && r->ubits < 31;
+  return r->narrow && !r->sbits && !r->maybe_neg && (!r->has_k || r->kmin >= 0) && r->ubits < 31;
 }
 
 /* the value SV converted to the integer type DTT: does its known range fit? */
@@ -802,7 +859,9 @@ ST_FUNC void gen_op_checked(int op)
 {
   if (TOK_ISCOND(op) && tcc_state->yasc)
     yasc_null_pair(vtop - 1, vtop); /* `p == 0`: nullptr */
-  if ((tcc_state->warn_conversion || tcc_state->warn_sign_conversion) && fe_eval_checks_wanted())
+  /* the ranges also say which operands are never negative (-Wsign-compare: `u < (c & 0x7f)`) */
+  if ((tcc_state->warn_conversion || tcc_state->warn_sign_conversion || tcc_state->warn_sign_compare) &&
+      fe_eval_checks_wanted())
     gen_op_checked_narrow(op);
   else
     gen_op_checked_1(op);
@@ -880,6 +939,10 @@ static void gen_op_checked_1(int op)
 /* generic gen_op: handles types problems */
 static HOT void gen_op_impl(int op);
 
+/* Set only around the gen_op('+') of a subscript: that decay produces an
+ * lvalue, not an escaping pointer, so it must not forget const_init. */
+int const_init_subscript_decay;
+
 /* Wrapper: propagate the `underaligned` access mark through pointer
  * arithmetic.  `packed->arr + i` / `packed->arr[i]` must reach the final
  * dereference still marked, or the backend would emit LDRD/STRD on an
@@ -916,19 +979,26 @@ ST_FUNC HOT void gen_op(int op)
     under = vtop[0].underaligned | vtop[-1].underaligned;
     sso = vtop[0].sso_reversed | vtop[-1].sso_reversed;
   }
+  if (!const_init_subscript_decay)
+  {
+    /* Pointer arithmetic (and comparison) on a local array decays it to a
+     * pointer that can escape; a subscript's '+' is exempted by the flag. */
+    const_init_forget_local_addr(&vtop[-1]);
+    const_init_forget_local_addr(&vtop[0]);
+  }
   if (objsize_ctx | objsize_ab_watch)
   {
     /* __builtin_object_size: pointer +/- an integer moves in the object;
        -Warray-bounds in loops: the condition, the step, a[i + k] */
     ObjOpHook oh;
+    AbOpHook abh;
     const int on = objsize_ctx && objsize_op_begin(&oh, op);
-    if (objsize_ab_watch)
-      objsize_ab_op(op, 0);
+    const int ab_on = objsize_ab_watch && objsize_ab_op_begin(&abh, op);
     gen_op_impl(op);
     if (on)
       objsize_op_end(&oh);
-    if (objsize_ab_watch)
-      objsize_ab_op(op, 1);
+    if (ab_on)
+      objsize_ab_op_end(&abh, op);
   }
   else
     gen_op_impl(op);
@@ -950,6 +1020,20 @@ static void pointer_arith_check(int op, CType *ptr)
     tcc_warning_once(warn_pointer_arith, "pointer to a function used in %s", op == '-' ? "subtraction" : "arithmetic");
 }
 
+/* A bit-field declared with a bit-precise type (unsigned _BitInt(40) f : 36)
+   computes with its declared type's width, not the field width: a bit-precise
+   bit-field is not promoted to a field-width type (C23 6.7.2.1).  A bit-field
+   type cannot carry the VT_BITINT marker itself -- the marker shares the
+   position field, and struct.c clears it when it makes a bit-field -- so
+   struct.c records the fact on the field Sym (SYMF_BITINT_BF), and a
+   bit-field lvalue's type.ref points at its field Sym (struct.c sets
+   f->type.ref = f). */
+static int bitfield_is_bitint(const SValue *sv, int t)
+{
+  return (t & VT_BITFIELD) != 0 && sv->type.ref != NULL &&
+         sym_flag(sv->type.ref, SYMF_BITINT_BF);
+}
+
 static HOT void gen_op_impl(int op)
 {
   int t1, t2, bt1, bt2, t;
@@ -968,6 +1052,34 @@ redo:
   bt1 = t1 & VT_BTYPE;
   bt2 = t2 & VT_BTYPE;
 
+  if (IS_BITINT_WIDE(t1) || IS_BITINT_WIDE(t2))
+  {
+    if (wide_bitint_binary(op))
+      return;
+  }
+
+  /* A half-precision _Complex computes in float, as a half does (C23
+   * 6.3.1.5): the component code below knows no 2-byte floating element. */
+  if (((t1 | t2) & VT_COMPLEX) && (bt1 == VT_HALF || bt1 == VT_BF16 || bt2 == VT_HALF || bt2 == VT_BF16))
+  {
+    for (int k = -1; k <= 0; k++)
+    {
+      int bt = vtop[k].type.t & VT_BTYPE;
+      CType ct = {.t = VT_FLOAT | (vtop[k].type.t & VT_COMPLEX), .ref = NULL};
+      if (bt != VT_HALF && bt != VT_BF16)
+        continue;
+      if (k)
+        vswap();
+      gen_cast(&ct);
+      if (k)
+        vswap();
+    }
+    t1 = vtop[-1].type.t;
+    t2 = vtop[0].type.t;
+    bt1 = t1 & VT_BTYPE;
+    bt2 = t2 & VT_BTYPE;
+  }
+
   /* Complex integer == and != : decompose into per-component comparisons
    * before the usual arithmetic conversions.  We do this early because the
    * runtime cast from a narrow complex type (_Complex char/short) to a wider
@@ -975,27 +1087,79 @@ redo:
    * just the low byte, losing the packed imaginary part. */
   if ((op == TOK_EQ || op == TOK_NE) && ((t1 | t2) & VT_COMPLEX) && !is_float(bt1) && !is_float(bt2))
   {
-    /* Promote a non-complex operand to complex (imag = 0) so the
-     * decomposition helper always sees VT_COMPLEX on both sides. */
-    if (!(t1 & VT_COMPLEX))
-    {
-      /* lhs is real: rewrite as _Complex with base type = bt1 */
-      vtop[-1].type.t |= VT_COMPLEX;
-      /* For constants: mask to only the real part so the imaginary
-       * (high) bits are zero.  A sign-extended c.i (e.g. -1 stored
-       * as 0xFFFFFFFFFFFFFFFF) would otherwise look like imag = -1. */
-      if ((vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && btype_size(bt1) < 8)
-        vtop[-1].c.i &= (1ULL << (btype_size(bt1) * 8)) - 1;
-    }
-    if (!(t2 & VT_COMPLEX))
-    {
-      vtop[0].type.t |= VT_COMPLEX;
-      /* Same masking for rhs constants. */
-      if ((vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && btype_size(bt2) < 8)
-        vtop[0].c.i &= (1ULL << (btype_size(bt2) * 8)) - 1;
-    }
+    /* Leave non-complex operands unmarked so gen_complex_int_cmp uses 0 for their imag part. */
     gen_complex_int_cmp(op);
     return;
+  }
+
+  /* An integer _Complex operand with a floating operand (scalar or
+   * _Complex): the usual arithmetic conversions make the result a floating
+   * _Complex, so convert the integer operand to the _Complex of the floating
+   * operand's element type first.  The branches below take a floating base
+   * type from one operand and would otherwise read the integer operand's
+   * parts at the wrong size (and, for '/', cast the scalar to the integer
+   * element type).  For '+'/'-' gen_complex_float_arith already reads a
+   * runtime integer operand at the floating element offset, so it is
+   * correct when the two element sizes coincide (_Complex int + float,
+   * _Complex long long + double) and needs no conversion there. */
+  if ((op == '+' || op == '-' || op == '*' || op == '/') &&
+      (((t1 & VT_COMPLEX) && !is_float(bt1) && is_float(bt2)) ||
+       ((t2 & VT_COMPLEX) && !is_float(bt2) && is_float(bt1))))
+  {
+    int wide = is_float(bt1) ? bt1 : bt2;
+    if ((op == '+' || op == '-') &&
+        btype_size(is_float(bt1) ? bt2 : bt1) == CPLX_FP_ELEM_SIZE(wide))
+      goto complex_int_float_done;
+    for (int k = -1; k <= 0; k++)
+    {
+      if ((vtop[k].type.t & VT_COMPLEX) && !is_float(vtop[k].type.t & VT_BTYPE))
+      {
+        CType ct;
+        ct.t = wide | VT_COMPLEX;
+        ct.ref = NULL;
+        if (k)
+          vswap();
+        gen_cast(&ct);
+        if (k)
+          vswap();
+      }
+    }
+    t1 = vtop[-1].type.t;
+    t2 = vtop[0].type.t;
+    bt1 = t1 & VT_BTYPE;
+    bt2 = t2 & VT_BTYPE;
+  complex_int_float_done:;
+  }
+
+  /* Operands of different float element sizes with a _Complex among them
+   * (float + double, double + long double): convert a narrower complex
+   * operand to the wider element first.  The component code below takes one
+   * element size from one operand, and read the other's imaginary part at the
+   * wrong offset (`cd + f` added f's real part twice).  A narrower scalar is
+   * converted by the component operations themselves. */
+  if ((op == '+' || op == '-' || op == '*' || op == '/' || op == TOK_EQ || op == TOK_NE) &&
+      ((t1 | t2) & VT_COMPLEX) && is_float(bt1) && is_float(bt2) &&
+      CPLX_FP_ELEM_SIZE(bt1) != CPLX_FP_ELEM_SIZE(bt2))
+  {
+    int wide = CPLX_FP_ELEM_SIZE(bt1) > CPLX_FP_ELEM_SIZE(bt2) ? bt1 : bt2;
+    for (int k = -1; k <= 0; k++)
+    {
+      if ((vtop[k].type.t & VT_COMPLEX) && (vtop[k].type.t & VT_BTYPE) != wide)
+      {
+        CType ct;
+        ct.t = wide | VT_COMPLEX;
+        ct.ref = NULL;
+        if (k)
+          vswap();
+        gen_cast(&ct);
+        if (k)
+          vswap();
+      }
+    }
+    t1 = vtop[-1].type.t;
+    t2 = vtop[0].type.t;
+    bt1 = t1 & VT_BTYPE;
+    bt2 = t2 & VT_BTYPE;
   }
 
   /* Complex float/double == and != : decompose into per-component comparisons.
@@ -1003,11 +1167,7 @@ redo:
    * comparison into two scalar float/double comparisons here. */
   if ((op == TOK_EQ || op == TOK_NE) && ((t1 | t2) & VT_COMPLEX) && (is_float(bt1) || is_float(bt2)))
   {
-    if (!(t1 & VT_COMPLEX))
-      vtop[-1].type.t |= VT_COMPLEX;
-    if (!(t2 & VT_COMPLEX))
-      vtop[0].type.t |= VT_COMPLEX;
-
+    /* Leave non-complex operands unmarked so gen_complex_float_cmp uses 0 for their imag part. */
     gen_complex_float_cmp(op);
     return;
   }
@@ -1039,7 +1199,12 @@ redo:
   {
     int l_c = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
     int r_c = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
-    if (!(l_c && r_c))
+    /* A mixed constant pair also goes here: gen_complex_float_mul folds it
+     * component-wise, so the real operand is not first converted to (x, 0)
+     * and put through the four-product formula in gen_opif, where 0 * inf
+     * would fold the real part to NaN.  A both-complex constant pair keeps
+     * that fold, where the four-product formula is the correct one. */
+    if (!(l_c && r_c) || ((t1 ^ t2) & VT_COMPLEX))
     {
       gen_complex_float_mul(op);
       return;
@@ -1069,16 +1234,52 @@ redo:
     bt2 = t2 & VT_BTYPE;
   }
 
-  /* Complex integer +, -, *, / : decompose into component-wise scalar operations.
-   * Complex integers don't fit in a single 32-bit register, so non-constant
-   * operations must be decomposed into real/imag scalar operations.
-   * Skip when both are constant (gen_opic constant-folds those). */
+#ifndef TCC_TARGET_X86_64
+  /* A constant _Complex double operand of a division: its IR operand holds
+   * one 64-bit value, the real half, and the backend's __divdc3 call read
+   * that as the imaginary half too (`z / 2` divided by 2+2i).  Give it a
+   * frame slot of its own (x86_64 names such constants in .rodata). */
+  /* A static initializer's division of two constants is folded instead. */
+  if (op == '/' && ((t1 | t2) & VT_COMPLEX) && is_float(bt1) && is_float(bt2) &&
+      !(CONST_WANTED && (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
+        (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST))
+  {
+    for (int k = -1; k <= 0; k++)
+    {
+      SValue *sv = &vtop[k];
+      int cbt = sv->type.t & VT_BTYPE;
+      if ((sv->type.t & VT_COMPLEX) && CPLX_FP_ELEM_SIZE(cbt) >= 8 &&
+          (sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+      {
+        SValue dst;
+        loc = tcc_ir_frame_alloc(loc, 2 * CPLX_FP_ELEM_SIZE(cbt), -8);
+        memset(&dst, 0, sizeof(dst));
+        dst.type = sv->type;
+        dst.r = VT_LOCAL | VT_LVAL;
+        dst.vr = -1;
+        dst.c.i = loc;
+        if (k)
+          vswap();
+        vpushv(&dst);
+        vswap();
+        vstore();
+        vpop();
+        vpushv(&dst);
+        if (k)
+          vswap();
+      }
+    }
+  }
+#endif
+
+  /* Complex integer +, -, *, /: lower non-constant and wide constant results component-wise before conversion. */
   if ((op == '+' || op == '-' || op == '*' || op == '/') && ((t1 | t2) & VT_COMPLEX) && !is_float(bt1) &&
       !is_float(bt2))
   {
     int l_c = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
     int r_c = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
-    if (!(l_c && r_c))
+    int wide_result = bt1 == VT_LLONG || bt2 == VT_LLONG;
+    if (!(l_c && r_c) || wide_result)
     {
       /* Don't set VT_COMPLEX on non-complex operands here;
        * gen_complex_int_arith needs to know which were originally complex
@@ -1113,16 +1314,19 @@ redo:
 
     if (!wide64)
     {
-      if ((t1 & VT_BITFIELD) && (t1 & VT_UNSIGNED) && bt1 == VT_LLONG)
+      if ((t1 & VT_BITFIELD) && (t1 & VT_UNSIGNED) && bt1 == VT_LLONG &&
+          !bitfield_is_bitint(&vtop[-1], t1))
       {
         int bs = BIT_SIZE(t1);
         if (bs > 32 && bs < 64)
           bf_trunc_size = bs;
       }
       /* A shift's right operand is only a shift count: it never governs the
-         result type, so it is not considered here. */
+         result type, so it is not considered here.  A bit-precise (_BitInt)
+         bit-field keeps its declared type's width (C23 6.7.2.1: it is not
+         promoted to a field-width type), so it never truncates either. */
       if (op_class != SHIFT_OP && (t2 & VT_BITFIELD) && (t2 & VT_UNSIGNED) &&
-          bt2 == VT_LLONG)
+          bt2 == VT_LLONG && !bitfield_is_bitint(vtop, t2))
       {
         int bs = BIT_SIZE(t2);
         if (bs > 32 && bs < 64 && bs > bf_trunc_size)
@@ -1200,6 +1404,7 @@ redo:
 #endif
       type1 = vtop[-1].type;
       vpush_type_size(pointed_type(&vtop[-1].type), &align);
+      vtop->type.t &= ~VT_UNSIGNED;
       gen_op('*');
 #ifdef CONFIG_TCC_BCHECK
       if (tcc_state->do_bounds_check && !CONST_WANTED)
@@ -1269,8 +1474,9 @@ redo:
     /* Truncate result for wide unsigned bit-field arithmetic (C11 6.7.2.1p10).
        Bit-fields wider than int but narrower than their base type have their
        own effective integer type; arithmetic must wrap at the bit-field width,
-       not the full long long width. */
-    if (bf_trunc_size > 0 && op_class != CMP_OP)
+       not the full long long width.  Only when the result is an integer: a
+       float result (bit-field + double) is never masked. */
+    if (bf_trunc_size > 0 && op_class != CMP_OP && !is_float(t))
     {
       vpush64(VT_LLONG | VT_UNSIGNED, (1ULL << bf_trunc_size) - 1);
       gen_opic('&');
@@ -1288,6 +1494,12 @@ redo:
     {
       vtop->type.t = t;
     }
+    /* A bit-precise result keeps only its N bits (docs/bugs/bitint-up-to-64.md).
+       Of what reaches here these are the operations that can put a value out of
+       the type: division, remainder, and, or, xor and the right shifts of two
+       in-range operands stay in it. */
+    if (op_class != CMP_OP && (op == '+' || op == '-' || op == '*' || op == TOK_SHL))
+      gen_bitint_reduce();
   }
   // Make sure that we have converted to an rvalue:
   // if (vtop->r & VT_LVAL)

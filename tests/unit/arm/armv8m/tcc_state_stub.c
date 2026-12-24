@@ -32,11 +32,14 @@
 
 /* Optimizer-only binaries do not link the frontend facts map. Weak defaults
  * leave summaries unknown; suites linking symtab.c use the real map. */
+/* one symbol's facts, so that a test can read back what a pass recorded */
+static const Sym *ut_facts_owner;
+static SymLocalFacts ut_facts;
+
 __attribute__((weak)) const SymLocalFacts *sym_facts_get(const Sym *s)
 {
   static const SymLocalFacts empty;
-  (void)s;
-  return &empty;
+  return s == ut_facts_owner ? &ut_facts : &empty;
 }
 __attribute__((weak)) SymLocalFacts *sym_facts_peek(const Sym *s)
 {
@@ -45,10 +48,10 @@ __attribute__((weak)) SymLocalFacts *sym_facts_peek(const Sym *s)
 }
 __attribute__((weak)) SymLocalFacts *sym_facts(Sym *s)
 {
-  static SymLocalFacts scratch;
-  (void)s;
-  memset(&scratch, 0, sizeof scratch);
-  return &scratch;
+  if (s != ut_facts_owner || !s->a.attr_facts)
+    memset(&ut_facts, 0, sizeof ut_facts);
+  ut_facts_owner = s;
+  return &ut_facts;
 }
 
 static TCCState ut_tcc_state_storage;
@@ -90,6 +93,12 @@ __attribute__((weak)) Sym *external_helper_sym(int v)
 {
   (void)v;
   return NULL;
+}
+/* softfloat.c's libcall binding (value/strlit_pool.c, not linked here): no
+   scope in these tests holds a name of its own. */
+__attribute__((weak)) Sym *library_call_sym(int v, CType *type)
+{
+  return external_global_sym(v, type);
 }
 /* codegen.c's word-aligned body start (cg_word_align_start). */
 __attribute__((weak)) int func_align_pad;
@@ -154,4 +163,23 @@ __attribute__((weak)) Sym *gfunc_regpair_asm_sym(Sym *sym, int how)
 {
   (void)how;
   return sym;
+}
+
+#ifdef UT_SSA_OPT_REAL
+/* dce.c and load_cse.c are linked here without the frontend's facts map:
+ * a test's symbols carry no facts, alias or asm label. */
+__attribute__((weak)) const SymLocalFacts *sym_facts_get(const Sym *s)
+{
+  static const SymLocalFacts empty;
+  (void)s;
+  return &empty;
+}
+#endif
+
+/* memref.c, licm.c and the load passes ask whether two names may be one
+ * object. */
+__attribute__((weak)) int sym_is_aliased(const Sym *s)
+{
+  (void)s;
+  return 0;
 }

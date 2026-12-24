@@ -9,7 +9,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -124,14 +134,12 @@ OPT_GEN_FLAT(pair_reorder, TCCIR_OP_LOAD_INDEXED)
   return (swap_pos < q3_idx) ? 1 : 0;
 }
 
-const IROptGen fusion_pair_reorder_gens[] = {
-    {TCCIR_OP_LOAD_INDEXED, opt_dsl_dispatch_pair_reorder_flat, "pair_reorder_load", 0},
-    {TCCIR_OP_STORE_INDEXED, opt_dsl_dispatch_pair_reorder_flat, "pair_reorder_store", 0},
-};
-
-const int fusion_pair_reorder_gens_count = sizeof(fusion_pair_reorder_gens) / sizeof(fusion_pair_reorder_gens[0]);
-
 int tcc_ir_opt_gens_pair_reorder_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, fusion_pair_reorder_gens, fusion_pair_reorder_gens_count);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_LOAD_INDEXED:
+    case TCCIR_OP_STORE_INDEXED:
+      _comb_changes += opt_dsl_dispatch_pair_reorder_flat(ctx, i);
+      break;
+  );
 }

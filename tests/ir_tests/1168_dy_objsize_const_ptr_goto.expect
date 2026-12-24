@@ -1,0 +1,7 @@
+goto_const 3
+goto_const_type2 3
+goto_calloc_const 3
+goto_nonconst 3
+goto_const_constsize 3
+straight_const 1
+fwd_const 1

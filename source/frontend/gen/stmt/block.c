@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -77,19 +78,50 @@ static void new_scope(struct scope *o)
     TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
     o->first_obj = ir ? ir->frame_obj_count : 0;
     o->first_insn = ir ? ir->next_instruction_index : 0;
+#if defined(CONFIG_TCC_DEBUG) && CONFIG_TCC_DEBUG_ENV
+    o->first_var = ir ? ir->next_local_variable : 0;
+#endif
   }
   o->level = ++local_scope;
+  tcc_recover_scope_opened(o);
+}
+
+/* The value of a statement expression is an rvalue read at its end: still an
+ * lvalue (`({ int x __attribute__((cleanup(f))) = v; x; })`, `({ g++; g; })`),
+ * it would be read after the cleanups ran and after the rest of the enclosing
+ * expression (`({ g++; g; }) + h()`), not where the braces end. */
+static void stmt_expr_settle_value(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  if ((vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) < VT_CMP && bt != VT_VOID && bt != VT_STRUCT && bt != VT_FUNC &&
+      !(vtop->type.t & (VT_ARRAY | VT_COMPLEX)) && !nocode_wanted)
+  {
+    gv(RC_TYPE(vtop->type.t));
+    /* a variable's register is not a copy: its later writes would show in the value */
+    if (vtop->vr >= 0 && TCCIR_DECODE_VREG_TYPE(vtop->vr) != TCCIR_VREG_TYPE_TEMP)
+    {
+      SValue src = *vtop, dest;
+      svalue_init(&dest);
+      dest.type = vtop->type;
+      dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+      tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, &src, NULL, &dest);
+      vtop->vr = dest.vr;
+    }
+  }
 }
 
 static void prev_scope(struct scope *o, int is_expr)
 {
-  vla_leave(o->prev);
+  if (is_expr)
+    stmt_expr_settle_value();
 
   if (o->cl.s != o->prev->cl.s)
   {
     block_cleanup(o->prev);
     defer_free_entries(o->cl.s, o->prev->cl.s);
   }
+  /* the stack of the block's VLAs is released after its cleanups ran (they may read an object in it) */
+  vla_leave(o->prev);
   /* -Wlifetime: the owned locals of the block end here, after its cleanups */
   if (tcc_state->ir && (tcc_state->ir->lt_nb_vars || tcc_state->ir->lt_nb_slots))
   {
@@ -112,8 +144,12 @@ static void prev_scope(struct scope *o, int is_expr)
      tables, though.  sym_pop will do that.  */
 
   /* pop locally defined symbols */
+  if (tcc_state && tcc_state->ir && !is_expr && !tcc_state->in_inline_expansion && local_scope > 1 &&
+      (tcc_ir_dp_wanted() || tcc_state->ir->lt_on))
+    tcc_ir_dp_scope_vars(tcc_state->ir, local_stack, o->lstk, o->first_insn, tcc_state->ir->next_instruction_index);
   pop_local_syms(o->lstk, is_expr);
   /* and unbind the names of the nested functions the block defined */
+  nested_auto_check(local_scope);
   nested_scope_end(local_scope);
 
   /* The block's objects live only while it runs (C11 6.2.4p6), whatever their
@@ -125,6 +161,8 @@ static void prev_scope(struct scope *o, int is_expr)
    * itself -- the local its return is redirected into outlives the braces. */
   if (tcc_state && tcc_state->ir && !is_expr && !tcc_state->in_inline_expansion)
     tcc_ir_frame_scope_block(tcc_state->ir, o->first_obj, o->first_insn, tcc_state->ir->next_instruction_index);
+  if (tcc_state && tcc_state->ir)
+    tcc_ir_exec_var_scope(tcc_state->ir, o->first_var, o->first_insn);
   cur_scope = o->prev;
   --local_scope;
 }
@@ -213,6 +251,83 @@ int stmt_ft, stmt_ft_line;
 int attr_fallthrough_seen;
 /* -Wdangling-else: the statement block() last parsed is an if with an else,
  * or a loop whose body is one -- an `else` after it would bind to that if */
+/* yasc `unused(a, b);` (after `unused`, at the '('): parameters or locals
+   the function leaves alone on purpose, as the parameter word `unused T a`
+   says -- no -Wunused-parameter / -Wunused-variable, and for a parameter no
+   -Wparam-access.  No code.  Out of line: block() is recursive. */
+static void yasc_mark_unused_ok(Sym *f, Sym *s)
+{
+  s->ymod |= SYM_UNUSED_OK;
+  /* a parameter (scope 1, the body's blocks are deeper): its declaration
+     too, which -Wparam-access reads */
+  if (sym_scope(s) == 1 && f && f->type.ref)
+    for (Sym *p = sym_first(f->type.ref); p; p = p->next)
+      if ((p->v & ~SYM_FIELD) == s->v)
+      {
+        p->ymod |= SYM_UNUSED_OK;
+        break;
+      }
+}
+
+static __attribute__((noinline)) void yasc_unused_stmt(void)
+{
+  Sym *f = tcc_state->cur_func_sym;
+  skip('(');
+  for (;;)
+  {
+    Sym *s = tok >= TOK_UIDENT ? sym_find(tok) : NULL;
+    if (!s || !sym_scope(s) || IS_ENUM_VAL(s->type.t) || (s->type.t & VT_TYPEDEF) ||
+        (s->type.t & VT_BTYPE) == VT_FUNC)
+      tcc_error("unused(...) names the function's parameters or locals: '%s' is not one", get_tok_str(tok, NULL));
+    yasc_mark_unused_ok(f, s);
+    next();
+    if (tok != ',')
+      break;
+    next();
+  }
+  skip(')');
+  skip(';');
+}
+
+/* yasc `unsafe_suppress(leak, a, b);` (after the word, at the '('): one
+   check off for the function's owned variables named.  The selector `leak`:
+   their leaks are not reported -- a stub deallocator handed what its
+   allocator never allocates yet.  Every other check on them stays (freed
+   twice, used after it was freed, null).  Like unused(...), it says the
+   variables are left alone on purpose.  No code; -funsafe-report lists it. */
+static __attribute__((noinline)) void yasc_unsafe_suppress_stmt(void)
+{
+  BufferedFile *bf;
+  const char *fn = tcc_diag_file(&bf);
+  const int line = file ? file->line_num : 0;
+  skip('(');
+  if (tok < TOK_UIDENT || strcmp(get_tok_str(tok, NULL), "leak"))
+    tcc_error("unsafe_suppress(...) takes what it turns off first: 'leak', not '%s'", get_tok_str(tok, NULL));
+  next();
+  skip(',');
+  for (;;)
+  {
+    Sym *s = tok >= TOK_UIDENT ? sym_find(tok) : NULL;
+    if (!s || !sym_scope(s) || IS_ENUM_VAL(s->type.t) || (s->type.t & VT_TYPEDEF) ||
+        (s->type.t & VT_BTYPE) == VT_FUNC)
+      tcc_error("unsafe_suppress(leak, ...) names the function's parameters or locals: '%s' is not one",
+                get_tok_str(tok, NULL));
+    /* `drop struct T *b` (a destructor of what *b owns): its members' leaks */
+    if (!(type_yasc(&s->type) & (YASC_OWNED | YASC_DROP)))
+      tcc_error("unsafe_suppress(leak, ...): '%s' owns nothing, so it cannot leak", get_tok_str(tok, NULL));
+    if (tcc_state->ir)
+      tcc_ir_lt_suppress_leak(tcc_state->ir, s->vreg);
+    yasc_mark_unused_ok(tcc_state->cur_func_sym, s); /* left alone on purpose, as unused(...) says */
+    next();
+    if (tok != ',')
+      break;
+    next();
+  }
+  skip(')');
+  skip(';');
+  tcc_unsafe_note(tcc_state, fn, line, "unsafe_suppress(leak, ...)");
+}
+
 static int stmt_dangling;
 
 /* -Wimplicit-fallthrough: a case or default label on LINE, reached from the
@@ -236,6 +351,7 @@ static void check_fallthrough(int ft_entry, int line)
  * if arm's (tcc lets it stand there: `else` follows) and an inner block's end
  * are taken as they are. */
 static int compound_depth; /* compound statements open */
+static int block_do_brace; /* the '{' about to open is a do statement's body */
 
 static void check_fallthrough_placement(int line)
 {
@@ -360,15 +476,32 @@ void gen_return_emit(int b, int error_exit)
         has_vla = 1;
     if (has_vla)
     {
-      SValue load_dst;
-      svalue_init(&load_dst);
-      load_dst.type = vtop->type;
-      load_dst.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-      load_dst.r = 0;
-      load_dst.c.i = 0;
-      tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, vtop, NULL, &load_dst);
-      vtop->vr = load_dst.vr;
-      vtop->r = 0;
+      if (vtop->type.t & VT_COMPLEX)
+      {
+        /* A vreg temp holds a scalar (8 bytes of a _Complex double), so a
+         * scalar LOAD would drop the imaginary part.  Copy the whole value
+         * to a frame slot first, as defer_settle_return_value does. */
+        int align;
+        const int size = type_size(&vtop->type, &align);
+        CValue cv;
+        cv.i = loc = tcc_ir_frame_alloc(loc, size, -align);
+        vsetc(&vtop->type, VT_LOCAL | VT_LVAL, &cv);
+        vtop->vr = -1;
+        vswap();
+        vstore();
+      }
+      else
+      {
+        SValue load_dst;
+        svalue_init(&load_dst);
+        load_dst.type = vtop->type;
+        load_dst.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        load_dst.r = 0;
+        load_dst.c.i = 0;
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_LOAD, vtop, NULL, &load_dst);
+        vtop->vr = load_dst.vr;
+        vtop->r = 0;
+      }
     }
   }
   if (b)
@@ -491,6 +624,9 @@ void gen_return_emit(int b, int error_exit)
     else
     {
       gfunc_return(&func_vt);
+      /* -Wlifetime: takes(p) leaves p to the caller at an error exit */
+      if (error_exit && tcc_state->ir)
+        tcc_ir_lt_error_return(tcc_state->ir);
     }
   }
 }
@@ -498,6 +634,60 @@ void gen_return_emit(int b, int error_exit)
 /* The line of the `return` whose jump comes next: the jump is emitted after
    its ';', so file->line_num is already the next token's (-Wlifetime). */
 static int gen_return_line;
+
+/* yasc: a function whose result a parameter chooses (YASC_PARAM_SEL,
+   `T *?@(buf ? borrows(buf) : owned(free)) f(...)`).  Each return says
+   which answer it is -- buf itself, an owned value, nullptr, anything else
+   -- and -Wlifetime holds it to what is known of buf there
+   (tcc_ir_lt_sel_return).  buf and anything else are converted to the
+   borrowing result, so the declared (owned) one says nothing of them. */
+static int yasc_sel_ret_kind = -1;
+static int32_t yasc_sel_ret_vreg = -1;
+
+__attribute__((noinline)) static int yasc_sel_return_cast(void)
+{
+  Sym *f = tcc_state->cur_func_sym, *pa, *body, *v;
+  int k = 0, name = 0, kind;
+  yasc_sel_ret_kind = -1;
+  if (!tcc_state->yasc || pp_in_c() || tcc_state->in_inline_expansion || !f || !f->type.ref ||
+      (func_vt.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !func_vt.ref)
+    return 0;
+  for (pa = sym_first(f->type.ref); pa; pa = pa->next, k++)
+    if (pa->yasc & YASC_PARAM_SEL)
+    {
+      name = pa->v & ~SYM_FIELD;
+      break;
+    }
+  if (!pa || k >= YASC_BORROWS_MAX_PARAMS)
+    return 0;
+  for (body = local_stack; body && !(body->v == name && (body->yasc & YASC_BODY_PARAM)); body = body->prev)
+    ;
+  if (!body)
+    return 0;
+  v = (vtop->r & VT_LVAL) ? yasc_vtop_var() : NULL;
+  if (is_null_pointer(vtop))
+    kind = TCC_SEL_RET_NULL;
+  else if (v == body)
+    kind = TCC_SEL_RET_BORROW;
+  else if (type_yasc(&vtop->type) & YASC_OWNED)
+    kind = TCC_SEL_RET_OWNED;
+  else
+    kind = TCC_SEL_RET_OTHER;
+  yasc_sel_ret_kind = kind;
+  yasc_sel_ret_vreg = body->vreg;
+  if (kind != TCC_SEL_RET_BORROW && kind != TCC_SEL_RET_OTHER)
+    return 0;
+  {
+    CType vt = func_vt;
+    int q = func_vt.ref->yasc;
+    vt.ref = sym_pointer_node_b(&func_vt.ref->type, (q & ~(YASC_OWNED | YASC_FRESH | YASC_DROP | YASC_TAKEN)) | YASC_VIEW,
+                                kind == TCC_SEL_RET_BORROW ? 1 << k : YASC_BORROWS_STATIC);
+    yasc_returning = 1;
+    gen_assign_cast(&vt);
+    yasc_returning = 0;
+  }
+  return 1;
+}
 
 /* The return just compiled is the body's last statement: does code falling
    through it reach cleanups of the body still to be compiled? */
@@ -603,6 +793,74 @@ static __attribute__((noinline)) void block_nonlocal_goto(int buf_off)
 
   /* Emit NL_LONGJMP: restores callee-saved regs, SP from 40-byte buffer and jumps to resume addr */
   tcc_ir_put(tcc_state->ir, TCCIR_OP_NL_LONGJMP, &buf_sv, NULL, NULL);
+}
+
+/* A loop whose controlling expression, on vtop, is a true constant. */
+static int loop_cond_true(void)
+{
+  return (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !is_float(vtop->type.t) && vtop->c.i != 0;
+}
+
+static void loop_may_not_end(void)
+{
+  if (!nocode_wanted)
+    tcc_state->ir->may_not_end = 1;
+}
+
+/* The jump of `goto S`: into S's chain while S is ahead, through the
+   cleanups it leaves. */
+static void gen_label_goto(Sym *s)
+{
+  if (s->r & LABEL_FORWARD)
+  {
+    /* start new goto chain for cleanups, linked via label->next */
+    if (cur_scope->cl.s && !nocode_wanted)
+    {
+      sym_push2(&pending_gotos, SYM_FIELD, 0, cur_scope->cl.n);
+      pending_gotos->prev_tok = s;
+      s = sym_push2(&s->next, SYM_FIELD, 0, 0);
+      /* sym_push2 zeroes the Sym, but 0 is a valid IR instruction index:
+       * an empty chain must be -1 (what label_push stores), otherwise
+       * gjmp() links this goto's JMP to instruction 0 and the label's
+       * backpatch walks into it.  That is harmless while instruction 0
+       * is not a jump, but at -O1+ a const-folded leading `if (f())`
+       * makes it one, and it gets silently retargeted at the label. */
+      s->jnext = -1;
+      pending_gotos->next = s;
+    }
+    s->jnext = gjmp(s->jnext);
+  }
+  else
+  {
+    try_call_cleanup_goto(s->cleanupstate);
+    loop_may_not_end();
+    gjmp_addr(s->jind);
+  }
+}
+
+/* The edges of an `asm goto` that still have a store to make: the asm branches
+   to FROM[k], a label of its own, which runs EMIT(ARG) and goes on to the
+   statement's label TO[k].  The fall-through path jumps over all of them. */
+ST_FUNC void gen_asm_goto_trampolines(Sym **from, Sym **to, int n, void (*emit)(void *), void *arg)
+{
+  int k, skip = gjmp(-1);
+
+  for (k = 0; k < n; k++)
+  {
+    Sym *s = from[k];
+
+    s->r = LABEL_DEFINED;
+    s->jind = gind();
+    tcc_ir_label_note(tcc_state->ir, s->jind);
+    tcc_ir_asm_label_note(tcc_state->ir, s->c, s->jind);
+    tcc_state->ir->basic_block_start = 1;
+    emit(arg);
+    gen_label_goto(to[k]);
+  }
+  gind(); /* code again after the last goto */
+  if (skip >= 0)
+    tcc_ir_backpatch_to_here(tcc_state->ir, skip);
+  tcc_state->ir->basic_block_start = 1;
 }
 
 void block(int flags)
@@ -730,6 +988,7 @@ again:
   {
     new_scope_s(&o);
     d = gind();
+    tcc_ir_un_mark_label(tcc_state->ir);
     const_init_forget_all();
     skip('(');
     objsize_loop_hdr++; /* runs again after the body (builtin/objsize.c) */
@@ -742,6 +1001,8 @@ again:
     //         file->filename, file->line_num, vtop->r, vtop->type.t, vtop->vr, (vtop->r & VT_LVAL) ? 1 : 0,
     //         vtop->r & VT_VALMASK, vtop->type.t & VT_BTYPE);
     // a = gvtst(1, 0);
+    if (loop_cond_true())
+      loop_may_not_end();
     a = tcc_ir_codegen_test_gen(tcc_state->ir, 1, -1);
     b = -1; /* Initialize continue chain with -1 sentinel */
     stmt_ft = FT_FALLS;
@@ -764,6 +1025,9 @@ again:
       tcc_debug_stabn(tcc_state, N_LBRAC, ind - func_ind);
     new_scope(&o);
     o.kind = flags & STMT_EXPR ? SCOPE_STMT_EXPR : SCOPE_BRACE;
+    if (block_do_brace)
+      o.kind |= SCOPE_DO;
+    block_do_brace = 0;
     compound_depth++;
 
     /* handle local labels declarations */
@@ -778,14 +1042,14 @@ again:
         /* -Wunused-label: a nested function's goto may be its only use, and
            nothing parses that body before the label is popped */
         lbl->ymod |= SYM_UNUSED_OK;
-        /* Allocate a 40-byte nonlocal-goto jmp_buf on the stack for each
-         * __label__. The buffer stores 10 words for non-local goto:
-         *   [0-28]: r4-r11 (callee-saved regs), [32]: SP, [36]: resume_addr.
+        /* Allocate a 10-word nonlocal-goto jmp_buf on the stack for each
+         * __label__. ARM stores r4-r11 (callee-saved regs), SP, resume_addr;
+         * x86_64 rbx rbp r12-r15, rsp, resume_addr.
          * This ensures longjmp from a nested function restores all register
          * state correctly, not just FP/SP. */
         if (tcc_state->ir)
         {
-          loc = (loc - 40) & ~7; /* 40 bytes, 8-byte aligned */
+          loc = (loc - 10 * PTR_SIZE) & ~7; /* 10 words, 8-byte aligned */
           lbl->c = loc;          /* store buffer FP offset in label sym */
         }
         next();
@@ -801,7 +1065,14 @@ again:
       if (yasc_unsafe_expr_line)
         yasc_unsafe_line_check(decl_line);
       yasc_stmt_bol = tok_prev_line < decl_line;
+      /* Keep a preceding statement's FT_DIVERGES across non-declarations
+         (e.g. case/default labels) and unreachable declarations, while still
+         resetting stmt_ft if an initializer's nested catch block diverged. */
+      const int ft_before = stmt_ft;
       decl(VT_LOCAL);
+      stmt_diverges = (nocode_wanted & CODE_OFF_BIT) != 0;
+      if (ft_before != FT_DIVERGES && !(nocode_wanted & CODE_OFF_BIT) && stmt_ft == FT_DIVERGES)
+        stmt_ft = FT_FALLS, stmt_ft_line = decl_line;
       /* `[[fallthrough]];` and `__attribute__((fallthrough));` read as an
          empty declaration */
       if (attr_fallthrough_seen && stmt_ft != FT_DIVERGES)
@@ -863,14 +1134,20 @@ again:
     b = (func_vt.t & VT_BTYPE) != VT_VOID;
     if (tok != ';')
     {
+      const uint8_t saved_tre = tcc_state->tre_return_expr;
+      tcc_state->tre_return_expr = b && !tcc_state->in_inline_expansion;
       gexpr();
+      tcc_state->tre_return_expr = saved_tre;
       if (b)
       {
         if (yasc_pp_live && (type_yasc(&func_vt) & YASC_OWNED))
           yasc_pp_return(vtop); /* plain_param.c */
-        yasc_returning = 1;
-        gen_assign_cast(&func_vt);
-        yasc_returning = 0;
+        if (!yasc_sel_return_cast())
+        {
+          yasc_returning = 1;
+          gen_assign_cast(&func_vt);
+          yasc_returning = 0;
+        }
       }
       else
       {
@@ -886,6 +1163,12 @@ again:
       b = 0;
     }
     gen_return_emit(b, 0);
+    if (yasc_sel_ret_kind >= 0)
+    {
+      if (b && tcc_state->ir)
+        tcc_ir_lt_sel_return(tcc_state->ir, yasc_sel_ret_kind, yasc_sel_ret_vreg);
+      yasc_sel_ret_kind = -1;
+    }
   return_tail:
     skip(';');
     /* jump unless last stmt in top-level block -- or the body's cleanups,
@@ -926,12 +1209,12 @@ again:
   }
   else if (t == TOK_FOR)
   {
-    int saved_line_num;
+    int saved_line_num, ab_for;
     new_scope(&o);
     o.kind = SCOPE_FOR;
 
     skip('(');
-    objsize_for_begin(); /* -Warray-bounds on the loop's last trip (objsize.c) */
+    ab_for = objsize_for_begin(); /* -Warray-bounds on the loop's last trip (objsize.c) */
     if (tok != ';')
     {
       /* c99 for-loop init decl? */
@@ -948,21 +1231,27 @@ again:
     a = b = -1; /* Initialize break/continue chains with -1 sentinel */
     c = d = gind();
     const_init_forget_all();
-    if (objsize_ab_watch)
+    if (ab_for)
       objsize_for_phase(OS_FOR_COND);
     if (tok != ';')
     {
       objsize_loop_hdr++;
       gexpr();
       objsize_loop_hdr--;
-      if (objsize_ab_watch)
+      if (ab_for)
         objsize_for_phase(OS_FOR_STEP);
       check_cond_assign(line0);
       check_nonvoid_value();
+      if (loop_cond_true())
+        loop_may_not_end();
       a = tcc_ir_codegen_test_gen(tcc_state->ir, 1, -1);
     }
-    else if (objsize_ab_watch)
-      objsize_for_phase(OS_FOR_STEP);
+    else
+    {
+      loop_may_not_end();
+      if (ab_for)
+        objsize_for_phase(OS_FOR_STEP);
+    }
     skip(';');
     if (tok != ')')
     {
@@ -987,10 +1276,10 @@ again:
     /* Save line number before loop body for backward jump */
     saved_line_num = file->line_num;
     stmt_ft = FT_FALLS;
-    if (objsize_ab_watch)
+    if (ab_for)
       objsize_for_phase(OS_FOR_BODY);
     lblock(&a, &b);
-    if (objsize_ab_watch)
+    if (ab_for)
       objsize_for_end();
     dangling = stmt_dangling;
     /* Temporarily restore line number for backward jump instruction */
@@ -1016,11 +1305,13 @@ again:
     new_scope_s(&o);
     a = b = -1; /* Initialize break/continue chains with -1 sentinel */
     d = gind();
+    tcc_ir_un_mark_label(tcc_state->ir);
     const_init_forget_all();
     if (tok == ';' && fe_check_on(tcc_state->warn_empty_body) &&
         tcc_diag_first(tcc_state, file->line_num, DIAG_KEY_EMPTY_BODY))
       tcc_warning_c(warn_empty_body)("%i:suggest braces around empty body in 'do' statement", file->line_num);
     stmt_ft = FT_FALLS;
+    block_do_brace = tok == '{';
     lblock(&a, &b);
     /* continue jumps land at the condition check of the do/while */
     tcc_ir_backpatch_to_here(tcc_state->ir, b);
@@ -1032,8 +1323,9 @@ again:
     skip(')');
     skip(';');
     /* do ... while (1) with no break: nothing after it is reached */
-    const int forever = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !is_float(vtop->type.t) &&
-                        vtop->c.i != 0;
+    const int forever = loop_cond_true();
+    if (forever)
+      loop_may_not_end();
     // c = gvtst(0, 0);
     c = tcc_ir_codegen_test_gen(tcc_state->ir, 0, -1);
 
@@ -1098,6 +1390,12 @@ again:
     vpushv(&sw->sv);
     // gv(RC_INT);
     c = tcc_state->ir->next_instruction_index; /* save start of case comparisons */
+    /* Emit the switch dispatch under `line0` so diagnostics (such as
+     * -Wuninitialized) and debug lines point at `switch (...)`, not after `}`. */
+    int switch_table_id = -1;
+    {
+      int saved_switch_line = file->line_num;
+      file->line_num = line0;
     /* The switch value is copied into a temporary vreg used by the case
       comparison chain.  When it already IS a plain temp or register-parameter
       vreg the copy is pure overhead — it is never coalesced away, so it costs
@@ -1135,7 +1433,6 @@ again:
       gv(RC_INT);
     /* Build case jump chain; start with empty default chain (-1).
      * Use jump table for dense switches, otherwise fall back to binary search. */
-    int switch_table_id = -1;
     if (use_jump_table)
     {
       switch_table_id = tcc_state->ir->num_switch_tables; /* ID of the table about to be created */
@@ -1144,6 +1441,8 @@ again:
     else
     {
       d = gcase(sw->p, sw->n, -1);
+    }
+    file->line_num = saved_switch_line;
     }
     vpop();
 
@@ -1210,7 +1509,7 @@ again:
     stmt_ft = FT_LABEL;
     cr = tcc_malloc(sizeof(struct case_t));
     dynarray_add(&cur_switch->p, &cur_switch->n, cr);
-    t = cur_switch->sv.type.t;
+    t = switch_promoted_type(cur_switch->sv.type.t);
     cr->v1 = cr->v2 = value64(expr_const64(), t);
     if (tok == TOK_DOTS && gnu_ext)
     {
@@ -1273,9 +1572,9 @@ again:
              * The jmp_buf is accessed as a captured variable via the static chain. */
             int buf_off = cur_nf->nlgoto_buf_offsets[ngi];
             /* The buffer is a capture: address it by its range in this frame. */
-            for (int ci = 0; ci < cur_nf->nb_captured && ci < 32; ci++)
+            for (int ci = 0; ci < cur_nf->nb_captured && ci < tcc_state->ir->captured_count; ci++)
               if (cur_nf->captured_tokens[ci] == -tok)
-                buf_off = tcc_state->ir->captured_vbase[ci];
+                buf_off = tcc_state->ir->captures[ci].vbase;
 
             block_nonlocal_goto(buf_off);
             /* longjmp doesn't return - mark code as dead */
@@ -1297,30 +1596,7 @@ again:
           s->r = LABEL_FORWARD;
         s->ymod |= SYM_UNUSED_REF; /* -Wunused-label */
 
-        if (s->r & LABEL_FORWARD)
-        {
-          /* start new goto chain for cleanups, linked via label->next */
-          if (cur_scope->cl.s && !nocode_wanted)
-          {
-            sym_push2(&pending_gotos, SYM_FIELD, 0, cur_scope->cl.n);
-            pending_gotos->prev_tok = s;
-            s = sym_push2(&s->next, SYM_FIELD, 0, 0);
-            /* sym_push2 zeroes the Sym, but 0 is a valid IR instruction index:
-             * an empty chain must be -1 (what label_push stores), otherwise
-             * gjmp() links this goto's JMP to instruction 0 and the label's
-             * backpatch walks into it.  That is harmless while instruction 0
-             * is not a jump, but at -O1+ a const-folded leading `if (f())`
-             * makes it one, and it gets silently retargeted at the label. */
-            s->jnext = -1;
-            pending_gotos->next = s;
-          }
-          s->jnext = gjmp(s->jnext);
-        }
-        else
-        {
-          try_call_cleanup_goto(s->cleanupstate);
-          gjmp_addr(s->jind);
-        }
+        gen_label_goto(s);
         next();
       } /* !is_nonlocal_goto */
     }
@@ -1337,6 +1613,14 @@ again:
   else if (t == TOK_unsafe && tcc_state->yasc && tok == '{' && !sym_find(TOK_unsafe))
   {
     yasc_unsafe_block();
+  }
+  else if (t == TOK_UNUSED1 && tcc_state->yasc && tok == '(' && !sym_find(TOK_UNUSED1) && !pp_in_c())
+  {
+    yasc_unused_stmt();
+  }
+  else if (t == TOK_unsafe_suppress && tcc_state->yasc && tok == '(' && !sym_find(TOK_unsafe_suppress) && !pp_in_c())
+  {
+    yasc_unsafe_suppress_stmt();
   }
   else if (t == TOK_defer && tcc_state->yasc)
   {
@@ -1372,7 +1656,8 @@ again:
               tcc_ir_backpatch_to_here(tcc_state->ir, pcl->jnext);
           sym_pop(&s->next, NULL, 0);
         }
-        else if (s->jnext >= 0) /* Only backpatch if there's an actual forward jump */
+        /* the gotos from outside every cleanup scope chain through the label itself, next to the ones above */
+        if (s->jnext >= 0) /* Only backpatch if there's an actual forward jump */
           tcc_ir_backpatch_to_here(tcc_state->ir, s->jnext);
       }
       else
@@ -1383,7 +1668,7 @@ again:
       tcc_ir_label_note(tcc_state->ir, s->jind);
       tcc_ir_asm_label_note(tcc_state->ir, s->c, s->jind);
       tcc_state->ir->basic_block_start = 1;
-      if (ASM_LABEL_ID_VALID(s->c))
+      if (ASM_LABEL_ID_VALID(s->c) || s->c == -3)
         tcc_state->ir->next_insn_is_jump_target = 1;
       const_init_forget_all();
       s->cleanupstate = cur_scope->cl.s;
@@ -1399,6 +1684,7 @@ again:
     block_after_label:
       block_label_attributes(); /* Accept attributes after labels (e.g. 'unused') */
     label_attributes_done:
+      tcc_ir_un_mark_label(tcc_state->ir);
       if (debug_modes)
         tcc_tcov_reset_ind(tcc_state);
       vla_restore(cur_scope->vla.locorig);
@@ -1444,7 +1730,10 @@ again:
           tcc_ir_codegen_drop_return(tcc_state->ir);
           attr_check_discard();
           if (tcc_state->yasc)
+          {
+            yasc_assigned_value();
             yasc_verify_discard();
+          }
           gv_discarded_volatile();
           vpop();
         }

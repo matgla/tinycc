@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -153,7 +163,7 @@ MemSSAState *tcc_ir_mem_ssa_build(TCCIRState *ir, IRCFG *cfg)
       has_phi[df / 8] |= (uint8_t)(1 << (df % 8));
       MemoryPhi *phi = tcc_mallocz(sizeof(MemoryPhi));
       phi->block = df;
-      phi->num_incoming = cfg->blocks[df].num_preds;
+      phi->num_incoming = cfg->blocks[df].num_preds + (df == entry ? 1 : 0);
       phi->incoming = tcc_mallocz((size_t)(phi->num_incoming > 0 ? phi->num_incoming : 1) *
                                   sizeof(MemoryDef *));
       phi->def.version = m->num_versions++;
@@ -412,9 +422,11 @@ int tcc_ir_mem_ssa_verify(TCCIRState *ir, MemSSAState *m)
     MemoryPhi *phi = m->block_phi[b];
     if (!phi)
       continue;
-    if (phi->num_incoming != m->cfg->blocks[b].num_preds) {
+    const int entry = m->entry_def ? m->entry_def->block : 0;
+    const int expected = m->cfg->blocks[b].num_preds + (b == entry ? 1 : 0);
+    if (phi->num_incoming != expected) {
       fprintf(stderr, "[mem-ssa] verify FAIL: phi@blk%d arity %d != preds %d\n",
-              b, phi->num_incoming, m->cfg->blocks[b].num_preds);
+              b, phi->num_incoming, expected);
       return 0;
     }
     for (int pi = 0; pi < phi->num_incoming; pi++)

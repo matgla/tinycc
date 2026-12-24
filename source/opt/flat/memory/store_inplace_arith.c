@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -100,6 +110,10 @@ int tcc_ir_opt_store_inplace_arith(TCCIRState *ir)
       }
       if (irop_config[kq->op].has_src2) {
         if (tcc_ir_op_src2_has_vreg(ir, kq) && tcc_ir_op_src2_vreg(ir, kq) == t_vr) { extra_uses = 1; break; }
+      }
+      if (tcc_ir_op_is_mac(kq->op) && tcc_ir_op_accum_vreg(ir, kq) == t_vr) {
+        extra_uses = 1;
+        break;
       }
     }
     if (extra_uses) continue;

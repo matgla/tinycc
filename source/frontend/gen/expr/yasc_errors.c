@@ -18,12 +18,15 @@
  *
  * `!T` holds a T or an error: a 64-bit value, T's bits in the low word and
  * the error (0 = none) in the high word, so the AAPCS returns it in r0:r1
- * and plain C sees an unsigned long long.  Its type is unsigned long long
+ * and plain C sees an unsigned long long.  On LP64 the error takes the top
+ * 16 bits instead and a pointer payload the low 48 (EU_ERR_SHIFT).  Its type is unsigned long long
  * with type.ref an interned node (YASC_ERRUNION) whose type is T.  try,
  * catch and the returns of a `!T` function are lowered here into branches:
- * nothing after the frontend knows about them.  docs/plans/yasc_errors.md. */
+ * nothing after the frontend knows about them.  docs/yasc/errors.md. */
 
 #include "gen_priv.h"
+
+int fe_saw_code_off;
 
 /* Interned error-union nodes and the set of `error` alone.  They are Syms
  * from the pools tccgen_finish frees: yasc_errors_reset drops the pointers. */
@@ -103,6 +106,21 @@ ST_FUNC int type_is_errunion(CType *type)
 int type_is_errset(CType *type)
 {
   return IS_ENUM(type->t) && type->ref && (type->ref->yasc & YASC_ERRSET);
+}
+
+static Sym *anyerror(void);
+
+/* the type of `c ? error.A : error.B`: their set, else `error`; 0 when
+   either is no error */
+int yasc_errset_combine(CType *dest, CType *a, CType *b)
+{
+  if (!type_is_errset(a) || !type_is_errset(b))
+    return 0;
+  *dest = *a;
+  dest->t &= ~(VT_CONSTANT | VT_VOLATILE | VT_STORAGE);
+  if (a->ref != b->ref)
+    dest->ref = anyerror();
+  return 1;
 }
 
 static int payload_is_void(CType *eu)
@@ -371,6 +389,24 @@ void yasc_errunion_wrap(CType *type)
 /* ------------------------------------------------------------------------- */
 /* the representation */
 
+/* Where the error sits.  ILP32: the high word, so the AAPCS returns `!T` in
+ * r0:r1.  LP64: the top 16 bits (every error is below 0x10000: an errno or
+ * 0x100 + a hash % 0xff00), leaving 48 bits for a pointer payload -- a
+ * user-space x86_64 address -- in the same 64-bit value. */
+#if PTR_SIZE == 8
+#define EU_ERR_SHIFT 48
+#define EU_PAYLOAD_MASK 0x0000FFFFFFFFFFFFull
+#else
+#define EU_ERR_SHIFT 32
+#endif
+
+#if PTR_SIZE == 8
+static int eu_payload_is_ptr(CType *pt)
+{
+  return (pt->t & VT_BTYPE) == VT_PTR;
+}
+#endif
+
 /* An lvalue is read once, so both halves come from the same value. */
 static void eu_stabilize(void)
 {
@@ -397,7 +433,7 @@ static void eu_error_of(void)
 {
   CType type;
   eu_as_u64();
-  vpushi(32);
+  vpushi(EU_ERR_SHIFT);
   gen_op(TOK_SHR);
   gen_cast_s(VT_INT);
   anyerror_type(&type);
@@ -415,6 +451,15 @@ static void eu_value_of(CType *pt)
     return;
   }
   eu_as_u64();
+#if PTR_SIZE == 8
+  if (eu_payload_is_ptr(pt))
+  {
+    vpush64(VT_LLONG | VT_UNSIGNED, EU_PAYLOAD_MASK);
+    gen_op('&');
+    gen_cast(pt);
+    return;
+  }
+#endif
   gen_cast_s(VT_INT | VT_UNSIGNED);
   gen_cast(pt);
 }
@@ -427,6 +472,15 @@ static void eu_from_value(CType *eu)
     vpop();
     vpush64(VT_LLONG | VT_UNSIGNED, 0);
   }
+#if PTR_SIZE == 8
+  else if (eu->ref && eu_payload_is_ptr(&eu->ref->type))
+  {
+    /* The pointer's bits as they are: a user-space address leaves the top
+     * 16 bits clear (and a plain conversion keeps the lifetime check's view
+     * of an owned pointer moving into the result). */
+    gen_cast_s(VT_LLONG | VT_UNSIGNED);
+  }
+#endif
   else
   {
     gen_cast_s(VT_INT | VT_UNSIGNED);
@@ -441,7 +495,7 @@ static void eu_from_error(CType *eu)
 {
   gen_cast_s(VT_INT | VT_UNSIGNED);
   gen_cast_s(VT_LLONG | VT_UNSIGNED);
-  vpushi(32);
+  vpushi(EU_ERR_SHIFT);
   gen_op(TOK_SHL);
   vtop->type.t = VT_LLONG | VT_UNSIGNED;
   vtop->type.ref = eu->ref;
@@ -625,9 +679,12 @@ void yasc_catch(void)
   }
   else
   {
+    int saved_saw_code_off = fe_saw_code_off;
+    fe_saw_code_off = 0;
     expr_cond();
-    if ((vtop->type.t & VT_BTYPE) == VT_VOID && !(saved_nocode_wanted & CODE_OFF_BIT) &&
-        (nocode_wanted & CODE_OFF_BIT))
+    int arm_diverged = fe_saw_code_off;
+    fe_saw_code_off = saved_saw_code_off | arm_diverged;
+    if ((vtop->type.t & VT_BTYPE) == VT_VOID && arm_diverged)
     {
       /* `catch unreachable`, `catch abort()`: the arm does not complete, so
        * it owes the expression no value */

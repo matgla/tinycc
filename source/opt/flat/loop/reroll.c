@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -140,6 +150,10 @@ static int operand_equiv(TCCIRState *ir, IROperand a, IROperand b,
   int vb_is_vlike = (tag_b == IROP_TAG_VREG || tag_b == IROP_TAG_STACKOFF);
   if (va_is_vlike && vb_is_vlike) {
     if (a.btype != b.btype) return 0;
+    if (a.is_unsigned != b.is_unsigned || a.is_lval != b.is_lval ||
+        irop_is_local(a) != irop_is_local(b) || irop_is_llocal(a) != irop_is_llocal(b) ||
+        irop_is_const(a) != irop_is_const(b) || a.is_param != b.is_param)
+      return 0;
     if (a.vreg_type == TCCIR_VREG_TYPE_PARAM && b.vreg_type != TCCIR_VREG_TYPE_PARAM) return 0;
     if (b.vreg_type == TCCIR_VREG_TYPE_PARAM && a.vreg_type != TCCIR_VREG_TYPE_PARAM) return 0;
     int vra = irop_get_vreg(a);
@@ -374,22 +388,24 @@ static int run_safe_no_external_use(TCCIRState *ir, int base, int P, int N)
 }
 
 /* Identity rename (V->V for every internal vreg) means the rerolled loop leaves the same final vreg values, so external uses need no further check. */
-static int run_has_identity_rename(TCCIRState *ir, int base, int P,
+static int run_has_identity_rename(TCCIRState *ir, int base, int P, int N,
                                    const VregSet *internal_defs)
 {
-  VregRenameMap map;
-  vrmap_init(&map);
-  if (!block_matches(ir, base, P, 1, &map, internal_defs)) {
-    vrmap_free(&map);
-    return 0;
-  }
-  for (int i = 0; i < map.count; i++) {
-    if (vrset_contains(internal_defs, map.src[i]) && map.src[i] != map.dst[i]) {
+  for (int k = 1; k < N; k++) {
+    VregRenameMap map;
+    vrmap_init(&map);
+    if (!block_matches(ir, base, P, k, &map, internal_defs)) {
       vrmap_free(&map);
       return 0;
     }
+    for (int i = 0; i < map.count; i++) {
+      if (vrset_contains(internal_defs, map.src[i]) && map.src[i] != map.dst[i]) {
+        vrmap_free(&map);
+        return 0;
+      }
+    }
+    vrmap_free(&map);
   }
-  vrmap_free(&map);
   return 1;
 }
 
@@ -443,7 +459,7 @@ static int reroll_is_safe(TCCIRState *ir, int base, int P, int N)
   VregSet defs;
   vrset_init(&defs);
   collect_body_defs(ir, base, P, &defs);
-  int ok = run_has_identity_rename(ir, base, P, &defs)
+  int ok = run_has_identity_rename(ir, base, P, N, &defs)
         || run_safe_no_external_use(ir, base, P, N);
   vrset_free(&defs);
   return ok;
@@ -470,6 +486,7 @@ static void reroll_rewrite(TCCIRState *ir, int base, int P, int N)
    * run's first instruction now lands one past the counter init. */
   int rc = insert_instr_at(ir, base, TCCIR_OP_ASSIGN, counter_op, zero_imm, irop_make_none());
   if (rc < 0) return; /* OOM; leave IR untouched */
+  tcc_ir_keep_label_ahead(ir, base);
 
   int body_start = base + 1;
   /* A branch into the run must enter through the init: skipping it left the

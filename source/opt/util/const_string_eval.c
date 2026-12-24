@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 /* Address/length evaluation over flat IR: resolve a call argument to a constant
  * string (literal symref or a stack buffer built by preceding STOREs) and to the
@@ -43,7 +53,8 @@ int ir_opt_eval_const_string_operand(TCCIRState *ir, IROperand op, int use_idx, 
   if (vr < 0)
     return 0;
 
-  if (ir_opt_vreg_address_taken_between(ir, vr, 0, use_idx))
+  /* anywhere: round a loop, an address taken further down has been used */
+  if (ir_opt_vreg_address_taken_between(ir, vr, -1, ir->next_instruction_index))
     return 0;
 
   if (!tcc_ir_vreg_has_single_def(ir, vr))
@@ -299,6 +310,7 @@ typedef struct SbCover
   IROperand src;
   int rel;
   int size;
+  uint8_t bytes[SB_TRACK_MAX]; /* what the buffer holds at the use */
 } SbCover;
 
 static void sb_note_cover(SbCover *cover, TCCIRState *ir, int idx, IROperand src, int rel, int size, int backward)
@@ -398,7 +410,7 @@ static int sb_apply(TCCIRState *ir, int idx, int base_off, uint8_t *bytes, uint8
   if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID)
   {
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
-    const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
+    const char *name = ir_opt_helper_table_name(callee);
     IROperand dst;
     IROperand src;
     IROperand len_op;
@@ -412,9 +424,12 @@ static int sb_apply(TCCIRState *ir, int idx, int base_off, uint8_t *bytes, uint8
     if (ir_opt_is_memset_like_name(name))
     {
       uint64_t fill;
+      int size_idx, fill_idx;
+      if (!ir_opt_memset_params(name, &size_idx, &fill_idx))
+        return 0;
       if (!ir_opt_get_call_param_operand(ir, idx, 0, &dst) ||
-          !ir_opt_get_call_param_operand(ir, idx, 1, &src) ||
-          !ir_opt_get_call_param_operand(ir, idx, 2, &len_op))
+          !ir_opt_get_call_param_operand(ir, idx, fill_idx, &src) ||
+          !ir_opt_get_call_param_operand(ir, idx, size_idx, &len_op))
         return 0;
       if (!ir_opt_stack_addr_offset(dst, &dst_off) ||
           !ir_opt_eval_const_u64(ir, src, idx, &fill, 0) ||
@@ -495,6 +510,8 @@ static int sb_scan_forward(TCCIRState *ir, int base_off, int call_idx, int *out_
 
   if (out_stop_idx)
     *out_stop_idx = i;
+  if (cover)
+    memcpy(cover->bytes, bytes, sizeof bytes);
   return sb_first_nul(bytes, known, out_len);
 }
 
@@ -502,7 +519,7 @@ static int sb_scan_forward(TCCIRState *ir, int base_off, int call_idx, int *out_
 static const char *sb_callee_name(TCCIRState *ir, int call_idx)
 {
   Sym *callee = tcc_ir_op_src1_sym(ir, &ir->compact_instructions[call_idx]);
-  return callee ? get_tok_str(callee->v, NULL) : NULL;
+  return ir_opt_helper_table_name(callee);
 }
 
 /* A bare frame address (`&object`), as opposed to an lvalue slot access. */
@@ -514,16 +531,37 @@ static int sb_frame_addr_offset(IROperand op, int *out_off)
   return 1;
 }
 
+/* The bare frame address OFF, above [base_off, base_off+span), is of another
+ * object than the range's: past the end of the one holding base_off (one past
+ * it is still that object's).  Without the object's extent, it may not be. */
+static int sb_other_object(TCCIRState *ir, int off, int base_off, int span)
+{
+  int lo, hi;
+  return off >= base_off + span && !ir->frame_relaid && tcc_ir_frame_object_at(ir, base_off, &lo, &hi) && off > hi;
+}
+
 /* Can this call leave [base_off, base_off+span) intact?
  *
  * A callee can only write the range through a pointer it is handed.  Of the
- * frame addresses passed here, one at or above base_off+span belongs to an
- * object above ours and cannot reach down into it; one inside the range is our
+ * frame addresses passed here, one of an object above ours cannot reach down
+ * into it (sb_other_object); one inside the range is our
  * own buffer, which must therefore sit at a read-only argument; and one BELOW
  * base_off might be an object that encloses ours, so it has to be read-only
  * too -- unless our range is the NUL-terminated source of a routine whose
  * destination is not allowed to overlap that source, which is what makes
  * strcpy(other_buffer, ours) harmless. */
+static int sb_returns_into_arg(const char *name)
+{
+  static const char *const names[] = {"strchr", "strrchr", "memchr",  "strstr",  "strpbrk",
+                                      "index",  "rindex",  "memrchr", "strchrnul"};
+  if (name && !strncmp(name, "__tcc_", 6)) /* libtcc1's own copies */
+    name += 6;
+  for (unsigned k = 0; name && k < sizeof names / sizeof names[0]; k++)
+    if (!strcmp(name, names[k]))
+      return 1;
+  return 0;
+}
+
 static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, int span)
 {
   enum { SB_MAX_ARGS = 8 };
@@ -531,6 +569,8 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
   const StrArgModel *m = ir_opt_callee_arg_model(name);
   int ours_read_only = 0;
   int lower_write = 0;
+  const IROperand call_info = tcc_ir_op_get_src2(ir, &ir->compact_instructions[call_idx]);
+  const int argc = TCCIR_DECODE_CALL_ARGC((uint32_t)irop_get_imm64_ex(ir, call_info));
 
   for (int k = 0; k < SB_MAX_ARGS; k++)
   {
@@ -538,15 +578,23 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
     int o;
 
     if (!ir_opt_get_call_param_operand(ir, call_idx, k, &p))
+    {
+      /* one of another block, which block order may put after the call:
+         what it hands over is not known */
+      if (k < argc)
+        return 0;
       continue; /* params are emitted out of order, so a gap is not the end */
+    }
     if (!sb_frame_addr_offset(p, &o))
       continue; /* a value, or a pointer in a vreg -- its producer is checked separately */
-    if (o >= base_off + span)
+    if (sb_other_object(ir, o, base_off, span))
       continue;
 
     if (o >= base_off)
     {
-      if (!ir_opt_callee_arg_is_read_only(name, k))
+      /* strchr and its relatives hand back a pointer into what they read */
+      if (!ir_opt_callee_arg_is_read_only(name, k) ||
+          (ir->compact_instructions[call_idx].op == TCCIR_OP_FUNCCALLVAL && sb_returns_into_arg(name)))
         return 0;
       ours_read_only = 1;
       continue;
@@ -636,11 +684,11 @@ static int sb_range_undisturbed(TCCIRState *ir, int base_off, int span, int writ
         op = tcc_ir_op_get_scale(ir, q);
       }
 
-      /* A bare frame address at or below the range is either the range itself
-       * escaping or an object that might enclose it.  Outside a call argument
+      /* A bare frame address not of an object above the range is either the range
+       * itself escaping or an object that might enclose it.  Outside a call argument
        * there is no contract to lean on, so refuse -- in the prologue too, since
        * an address laundered into a vreg there can be written through later. */
-      if (sb_frame_addr_offset(op, &off) && off < base_off + span)
+      if (sb_frame_addr_offset(op, &off) && !sb_other_object(ir, off, base_off, span))
         return 0;
 
       /* A direct lvalue access to the range: reads are fine, writes are not
@@ -759,6 +807,9 @@ int ir_opt_eval_stack_const_string(TCCIRState *ir, IROperand arg, int use_idx, I
     return 0;
   if (cover.rel + cover.size < len + 1)
     return 0;
+  /* a byte stored over the copy leaves the length and changes the string */
+  if (memcmp(cover.bytes, str, (size_t)len + 1) != 0)
+    return 0;
 
   *out_sym = cand;
   *out_len = len;
@@ -854,4 +905,107 @@ int resolve_str_builtin_id(int tok, const char *name)
       return map[i].id;
   }
   return STRBI_UNKNOWN;
+}
+
+/* Library signature of a string builtin: return kind, nargs, per-argument pointer (0) / integer (1). */
+enum StrBuiltinRetKind
+{
+  SB_RK_VOID = 0,
+  SB_RK_INT = 1,
+  SB_RK_PTR = 2,
+};
+
+typedef struct StrBuiltinSig
+{
+  int id;
+  int nargs;
+  unsigned char ret_kind;
+  unsigned char arg_kinds; /* bit k set: argument k is an integer */
+} StrBuiltinSig;
+
+static const StrBuiltinSig str_builtin_sigs[] = {
+    {STRBI_STRLEN, 1, SB_RK_INT, 0},    /* size_t strlen(const char *) */
+    {STRBI_STRNLEN, 2, SB_RK_INT, 2},   /* size_t strnlen(const char *, size_t) */
+    {STRBI_STRCMP, 2, SB_RK_INT, 0},    /* int strcmp(const char *, const char *) */
+    {STRBI_STRNCMP, 3, SB_RK_INT, 4},   /* int strncmp(const char *, const char *, size_t) */
+    {STRBI_STRCPY, 2, SB_RK_PTR, 0},    /* char *strcpy(char *, const char *) */
+    {STRBI_STRNCPY, 3, SB_RK_PTR, 4},   /* char *strncpy(char *, const char *, size_t) */
+    {STRBI_STPCPY, 2, SB_RK_PTR, 0},    /* char *stpcpy(char *, const char *) */
+    {STRBI_STPNCPY, 3, SB_RK_PTR, 4},   /* char *stpncpy(char *, const char *, size_t) */
+    {STRBI_STRCAT, 2, SB_RK_PTR, 0},    /* char *strcat(char *, const char *) */
+    {STRBI_STRNCAT, 3, SB_RK_PTR, 4},   /* char *strncat(char *, const char *, size_t) */
+    {STRBI_STRCHR, 2, SB_RK_PTR, 2},    /* char *strchr(const char *, int) */
+    {STRBI_STRRCHR, 2, SB_RK_PTR, 2},   /* char *strrchr(const char *, int) */
+    {STRBI_STRSTR, 2, SB_RK_PTR, 0},    /* char *strstr(const char *, const char *) */
+    {STRBI_STRPBRK, 2, SB_RK_PTR, 0},   /* char *strpbrk(const char *, const char *) */
+    {STRBI_STRCSPN, 2, SB_RK_INT, 0},   /* size_t strcspn(const char *, const char *) */
+    {STRBI_MEMCMP, 3, SB_RK_INT, 4},    /* int memcmp(const void *, const void *, size_t) */
+    {STRBI_MEMCHR, 3, SB_RK_PTR, 6},    /* char *memchr(const void *, int, size_t) */
+    {STRBI_MEMMOVE, 3, SB_RK_PTR, 4},   /* void *memmove(void *, const void *, size_t) */
+    {STRBI_BCOPY, 3, SB_RK_VOID, 4},    /* void bcopy(const void *, void *, size_t) */
+    {STRBI_MEMPCPY, 3, SB_RK_PTR, 4},   /* void *mempcpy(void *, const void *, size_t) */
+    {STRBI_INDEX, 2, SB_RK_PTR, 2},     /* char *index(const char *, int) */
+    {STRBI_RINDEX, 2, SB_RK_PTR, 2},    /* char *rindex(const char *, int) */
+};
+
+static int str_builtin_kind_is_int(int bt)
+{
+  return bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG || bt == VT_BOOL;
+}
+
+static int str_builtin_ret_matches(int kind, const CType *ret)
+{
+  int bt = ret->t & VT_BTYPE;
+  if (kind == SB_RK_VOID)
+    return bt == VT_VOID;
+  if (kind == SB_RK_PTR)
+    return bt == VT_PTR;
+  return str_builtin_kind_is_int(bt);
+}
+
+static int str_builtin_arg_matches(int want_int, const CType *arg)
+{
+  int bt = arg->t & VT_BTYPE;
+  return want_int ? str_builtin_kind_is_int(bt) : bt == VT_PTR;
+}
+
+int str_builtin_decl_matches(Sym *sym, int id)
+{
+  const StrBuiltinSig *sig = NULL;
+  Sym *fref;
+  Sym *param;
+  int k;
+
+  for (size_t i = 0; i < sizeof(str_builtin_sigs) / sizeof(str_builtin_sigs[0]); i++)
+    if (str_builtin_sigs[i].id == id)
+    {
+      sig = &str_builtin_sigs[i];
+      break;
+    }
+  if (!sig || !sym)
+    return 1; /* no library signature to compare against */
+
+  const char *name = get_tok_str(sym->v, NULL);
+  if (name && strncmp(name, "__builtin_", 10) == 0)
+    return 1; /* an explicit builtin request */
+
+  if (!sym->type.ref)
+    return 1; /* no function type recorded: trust the name */
+  fref = sym->type.ref;
+  if (fref->f.func_type == FUNC_OLD)
+    return 1; /* implicit / K&R declaration: trusted by name */
+  if (fref->f.func_type == FUNC_ELLIPSIS)
+    return 0; /* variadic: not the library's fixed signature */
+
+  if (!str_builtin_ret_matches(sig->ret_kind, &fref->type))
+    return 0;
+
+  param = sym_first(fref);
+  for (k = 0; k < sig->nargs; k++)
+  {
+    if (!param || !str_builtin_arg_matches((sig->arg_kinds >> k) & 1, &param->type))
+      return 0;
+    param = param->next;
+  }
+  return !param; /* no extra declared parameters */
 }

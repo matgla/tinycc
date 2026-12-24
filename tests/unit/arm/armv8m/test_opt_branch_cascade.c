@@ -1,7 +1,7 @@
 /*
  *  test_opt_branch_cascade.c - suite for the Phase 2 branch/const-prop
  *  cascade family (docs/plan_ut_next_steps.md Phase 2): or_bool, setif_fuse,
- *  stack_bool, stack_nonnull (ir/opt_branch.c) and var_tmp_fwd
+ *  stack_nonnull (ir/opt_branch.c) and var_tmp_fwd
  *  (ir/opt_promote.c).
  *
  *  NOT covered here (documented gap, same class as "esp_cleanup" in
@@ -21,8 +21,6 @@
 /* Pass entry points (defined in ir/opt_branch.c and ir/opt_promote.c;
  * forward-declared here to avoid pulling in the optimizer engine headers). */
 int tcc_ir_opt_setif_branch_fuse(TCCIRState *ir);
-int tcc_ir_opt_stack_bool_diamond(TCCIRState *ir);
-int ssa_opt_or_bool_diamond(TCCIRState *ir);
 int tcc_ir_opt_var_tmp_fwd(TCCIRState *ir);
 
 #define I32 IROP_BTYPE_INT32
@@ -51,7 +49,7 @@ static void utb_alloc_var_intervals(TCCIRState *ir, int count)
   ir->variables_live_intervals_size = count;
 }
 
-/* or_bool_diamond grows the operand pool (tcc_ir_pool_ensure) for the new OR
+/* The passes here grow the operand pool (tcc_ir_pool_ensure) for the new OR
  * instruction's operands. utb_new() pre-fills iroperand_pool but leaves
  * iroperand_pool_capacity at 0; tcc_ir_pool_ensure's growth loop
  * (`while (capacity < needed) capacity *= 2;`) never advances from 0, hanging
@@ -214,132 +212,7 @@ UT_TEST(test_branch_fold_test_zero_folds_trailing_setif)
   return 0;
 }
 
-/* ================================================================== stack_bool */
-
-/* POSITIVE: the classic inlined-bool diamond --
- *   0: StackLoc[-8] <- #5           (q_a, true arm)
- *   1: JUMP -> 3                     (q_b)
- *   2: StackLoc[-8] <- #0           (q_c, false arm / fallthrough)
- *   3: TEST_ZERO StackLoc[-8]        (merge)
- *   4: JUMPIF NE -> 6                (T=6, target_next=5)
- *   5: RETURNVALUE #1                (target_next)
- *   6: RETURNVALUE #2                (T)
- * collapses to direct jumps from each arm, NOPing the slot scaffolding. */
-UT_TEST(test_stack_bool_diamond_collapses_to_direct_jumps)
-{
-  TCCIRState *ir = utb_new();
-
-  int q_a = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(5, I32), UTB_NONE);
-  int q_b = utb_emit(ir, TCCIR_OP_JUMP, utb_imm(3, I32), UTB_NONE, UTB_NONE);
-  int q_c = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(0, I32), UTB_NONE);
-  int merge = utb_emit(ir, TCCIR_OP_TEST_ZERO, UTB_NONE, utb_slot_lval(-8, I32), UTB_NONE);
-  int q_e = utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(6, I32), utb_imm(TOK_NE, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_imm(2, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_stack_bool_diamond(ir);
-
-  UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(utb_op(ir, q_a), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, q_c), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, merge), TCCIR_OP_NOP);
-  /* val_a=5 (!=0) + NE -> a_jumps=true -> q_b becomes JUMP to T(6). */
-  UT_ASSERT_EQ(utb_op(ir, q_b), TCCIR_OP_JUMP);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_dest(ir, q_b)), 6);
-  /* val_b=0 (==0) + NE -> b_jumps=false -> q_e becomes JUMP to target_next(5). */
-  UT_ASSERT_EQ(utb_op(ir, q_e), TCCIR_OP_JUMP);
-  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_dest(ir, q_e)), 5);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE (guard): q_c stores a non-immediate value -- the diamond shape is
- * not provable, so nothing is touched. */
-UT_TEST(test_stack_bool_diamond_non_immediate_store_kept)
-{
-  TCCIRState *ir = utb_new();
-
-  int q_a = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(5, I32), UTB_NONE);
-  int q_b = utb_emit(ir, TCCIR_OP_JUMP, utb_imm(3, I32), UTB_NONE, UTB_NONE);
-  int q_c = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_temp(0, I32), UTB_NONE);
-  int merge = utb_emit(ir, TCCIR_OP_TEST_ZERO, UTB_NONE, utb_slot_lval(-8, I32), UTB_NONE);
-  int q_e = utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(6, I32), utb_imm(TOK_NE, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_imm(2, I32), UTB_NONE);
-
-  int changes = tcc_ir_opt_stack_bool_diamond(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, q_a), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, q_b), TCCIR_OP_JUMP);
-  UT_ASSERT_EQ(utb_op(ir, q_c), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, merge), TCCIR_OP_TEST_ZERO);
-  UT_ASSERT_EQ(utb_op(ir, q_e), TCCIR_OP_JUMPIF);
-
-  utb_free(ir);
-  return 0;
-}
-
 /* ================================================================== or_bool */
-
-/* POSITIVE: the `acc |= (cond ? 1 : 0)` diamond --
- *   0: JUMPIF EQ -> 3               (i_jmpif; skip true arm)
- *   1: StackLoc[-8] <- #1           (i_st_t, true arm)
- *   2: JUMP -> 4                     (i_jmp; skip false arm)
- *   3: StackLoc[-8] <- #0           (i_st_f, false arm)
- *   4: T2 <- T1 OR StackLoc[-8]      (i_or; merge)
- *   5: RETURNVALUE T2
- * collapses to each arm computing the OR result directly. */
-UT_TEST(test_or_bool_diamond_collapses_to_direct_or)
-{
-  TCCIRState *ir = utb_pool_new();
-
-  int i_jmpif = utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(3, I32), utb_imm(TOK_EQ, I32), UTB_NONE);
-  int i_st_t = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(1, I32), UTB_NONE);
-  int i_jmp = utb_emit(ir, TCCIR_OP_JUMP, utb_imm(4, I32), UTB_NONE, UTB_NONE);
-  int i_st_f = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(0, I32), UTB_NONE);
-  int i_or = utb_emit(ir, TCCIR_OP_OR, utb_temp(2, I32), utb_temp(1, I32), utb_slot_lval(-8, I32));
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32), UTB_NONE);
-
-  int changes = ssa_opt_or_bool_diamond(ir);
-
-  UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(utb_op(ir, i_jmpif), TCCIR_OP_JUMPIF); /* untouched */
-  UT_ASSERT_EQ(utb_op(ir, i_jmp), TCCIR_OP_JUMP);      /* untouched */
-  UT_ASSERT_EQ(utb_op(ir, i_st_t), TCCIR_OP_OR);       /* dst = src OR #1 */
-  UT_ASSERT_EQ(utb_op(ir, i_st_f), TCCIR_OP_ASSIGN);   /* dst = src */
-  UT_ASSERT_EQ(utb_op(ir, i_or), TCCIR_OP_NOP);
-
-  utb_free(ir);
-  return 0;
-}
-
-/* NEGATIVE (guard): the slot is read a second time elsewhere (an extra
- * reference besides i_st_t/i_st_f/i_or) -- the pass must leave it alone. */
-UT_TEST(test_or_bool_diamond_extra_slot_use_kept)
-{
-  TCCIRState *ir = utb_new();
-
-  utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(3, I32), utb_imm(TOK_EQ, I32), UTB_NONE);
-  int i_st_t = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(1, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_JUMP, utb_imm(4, I32), UTB_NONE, UTB_NONE);
-  int i_st_f = utb_emit(ir, TCCIR_OP_STORE, utb_slot_lval(-8, I32), utb_imm(0, I32), UTB_NONE);
-  int i_or = utb_emit(ir, TCCIR_OP_OR, utb_temp(2, I32), utb_temp(1, I32), utb_slot_lval(-8, I32));
-  int extra = utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(3, I32), utb_slot_lval(-8, I32), UTB_NONE);
-  utb_emit(ir, TCCIR_OP_RETURNVALUE, UTB_NONE, utb_temp(2, I32), UTB_NONE);
-
-  int changes = ssa_opt_or_bool_diamond(ir);
-
-  UT_ASSERT_EQ(changes, 0);
-  UT_ASSERT_EQ(utb_op(ir, i_st_t), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, i_st_f), TCCIR_OP_STORE);
-  UT_ASSERT_EQ(utb_op(ir, i_or), TCCIR_OP_OR);
-  UT_ASSERT_EQ(utb_op(ir, extra), TCCIR_OP_ASSIGN);
-
-  utb_free(ir);
-  return 0;
-}
 
 /* ================================================================== var_tmp_fwd */
 
@@ -523,6 +396,4 @@ UT_TEST(test_var_tmp_fwd_addrtaken_no_lea_forwards)
 
 UT_COVERS("setif_fuse");
 UT_COVERS("branch_fold_test_zero");
-UT_COVERS("stack_bool");
-UT_COVERS("ssa:or_bool_diamond");
 UT_COVERS("var_tmp_fwd");

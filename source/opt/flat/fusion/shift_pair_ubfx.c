@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -97,6 +107,9 @@ int tcc_ir_opt_shift_pair_to_ubfx(TCCIRState *ir)
     if (t0.is_lval || !irop_has_vreg(t0))
       continue;
     int32_t t0_vr = irop_get_vreg(t0);
+    IRLiveInterval *t0_li = tcc_ir_get_live_interval(ir, t0_vr);
+    if (t0_li && (t0_li->addrtaken || t0_li->is_volatile))
+      continue;
 
     /* T0 must be unchanged between the SHL and the SHR, and no control-flow
      * edge may separate them (UBFX recomputes from T0 at the SHR's site). */

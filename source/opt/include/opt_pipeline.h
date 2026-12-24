@@ -8,7 +8,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -58,11 +68,9 @@ int tcc_ir_opt_run_pipeline(struct TCCIRState *ir, const IRPassGroup *groups,
 
 int tcc_ir_opt_run_group(IROptCtx *ctx, const IRPassGroup *group);
 
+extern const IRPassGroup ssa_prep_group;
 extern const IRPassGroup propagation_group;
-extern const IRPassGroup memory_group;
 extern const IRPassGroup late_cleanup_group;
-extern const IRPassGroup ra_late_cleanup_group;
-extern const IRPassGroup entry_store_group;
 
 /* Concrete gen-pass adapters (pipeline-callable). */
 int tcc_ir_opt_gens_fusion_ex(IROptCtx *ctx);

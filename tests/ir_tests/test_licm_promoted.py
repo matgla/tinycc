@@ -23,7 +23,7 @@ def _dump(tmp_path, function, flags=(), disabled=None):
          "-o", str(tmp_path / "promoted.o")],
         env=env, capture_output=True, text=True, check=True,
     )
-    block = re.search(r"=== AFTER ra:umaal ===\n(.*?)=== END AFTER ra:umaal ===",
+    block = re.search(r"=== AFTER ra:umaal(?:: \S+)? ===\n(.*?)=== END AFTER ra:umaal(?:: \S+)? ===",
                       result.stdout + result.stderr, re.S)
     assert block, result.stdout + result.stderr
     return block[1]
@@ -52,7 +52,7 @@ def test_promoted_arithmetic_hoisted(tmp_path, function):
 
 
 @pytest.mark.parametrize("flags,disabled", [
-    (("-fno-licm",), None), ((), "ra:licm"), ((), "ssa:licm"),
+    (("-fno-licm",), None), ((), "ssa:licm"),
 ])
 def test_promoted_licm_disable(tmp_path, flags, disabled):
     dump = _dump(tmp_path, "promoted", flags, disabled)
@@ -93,7 +93,7 @@ def _hot_loop(instructions):
 @pytest.mark.parametrize("function", ["promoted", "promoted_call"])
 def test_promoted_hoist_saves_work_without_memory_traffic(tmp_path, function):
     on = _asm(tmp_path, function)
-    off = _asm(tmp_path, function, disabled="ra:licm")
+    off = _asm(tmp_path, function, disabled="ssa:licm")
     assert len(_hot_loop(on)) == len(_hot_loop(off)) - 2, (on, off)
     for prefix in ("ldr", "str", "ldm", "stm"):
         assert sum(m.startswith(prefix) for _, m, _ in on) <= sum(

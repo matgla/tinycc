@@ -1,3 +1,21 @@
+/*
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 /* thop_shapes.h -- ids of the Thumb encoding shapes and custom emitters.
  *
  * thop variants name their shape and custom emitter by these ids instead
@@ -57,6 +75,10 @@ enum thop_shape_id
   THOP_SHAPE_COPROC,
   THOP_SHAPE_DSP_REG3,
   THOP_SHAPE_PKH,
+  THOP_SHAPE_DSP_MLA,
+  THOP_SHAPE_DSP_LONG,
+  THOP_SHAPE_DSP_SAT16,
+  THOP_SHAPE_DSP_EXTEND16,
   THOP_SHAPE_T16_EXTEND,
   THOP_SHAPE_T32_EXTEND,
   THOP_SHAPE_LDAEX,
@@ -133,6 +155,8 @@ enum thop_shape_id
   THOP_SHAPE_VCVT_DF,
   THOP_SHAPE_VCVT_FP_INT_SP,
   THOP_SHAPE_VCVT_FP_INT_DP,
+  THOP_SHAPE_VCVT_HALF_SP,
+  THOP_SHAPE_VCVT_FIXED_SP,
   THOP_SHAPE_COUNT
 };
 
@@ -172,6 +196,8 @@ enum thop_custom_id
   THOP_CUSTOM_vcvt_fd_emit,
   THOP_CUSTOM_vcvt_df_emit,
   THOP_CUSTOM_vcvt_fp_int_emit,
+  THOP_CUSTOM_vcvt_half_emit,
+  THOP_CUSTOM_vcvt_fixed_emit,
   THOP_CUSTOM_COUNT
 };
 

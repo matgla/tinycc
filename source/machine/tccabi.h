@@ -1,3 +1,23 @@
+/*
+ *  Target-ABI call argument assignment interface.
+ *
+ *  Copyright (c) 2025-2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 #pragma once
 
 #include <stdint.h>
@@ -25,9 +45,9 @@ typedef enum TCCAbiArgKind
 typedef struct TCCAbiArgDesc
 {
   TCCAbiArgKind kind;
-  uint32_t size;     /* bytes (struct actual size; scalars: 4/8) */
-  uint8_t alignment; /* bytes (power of two); use at least 4 */
-  uint8_t is_float;  /* scalar floating-point (float/double) — VFP-eligible */
+  uint32_t size;      /* bytes (struct actual size; scalars: 4/8) */
+  uint32_t alignment; /* bytes (power of two); use at least 4 */
+  uint8_t is_float;   /* scalar floating-point (float/double) — VFP-eligible */
   /* Homogeneous FP aggregate (struct or _Complex of 1-4 floats or doubles):
    * the number of base elements and the base element size (4 or 8), 0 when
    * the argument is not one.  Hard-float passes these in VFP registers. */

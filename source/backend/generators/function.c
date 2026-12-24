@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "tcc.h"
@@ -23,7 +33,7 @@
 #include "source/ir/regalloc.h"
 #include "source/ir/ssa.h"
 #include "tccir.h"
-#include "source/backend/arch/arm/arm_regalloc.h"
+#include "source/ir/regalloc.h"
 #include "tcc_scope.h"
 
 #include "regalloc.h"
@@ -977,6 +987,7 @@ static void gen_function_body(Sym *sym)
   tcc_state->force_lr_save = 0;
   tcc_state->func_save_apply_args = 0;
   tcc_state->apply_args_offset = 0;
+  tcc_state->nested_tramp_floor = 0;
   tcc_state->ir_post_float_narrow = 0;
 
   global_label_stack_start = global_label_stack;
@@ -991,6 +1002,12 @@ static void gen_function_body(Sym *sym)
     size_t newoff = section_add(cur_text_section, 0, 1 << (sym->a.aligned - 1));
     gen_fill_nops(newoff - ind);
   }
+#ifdef TCC_TARGET_ARM
+  /* A Thumb instruction is halfword-aligned, whatever odd-sized data came
+   * before it in the section. */
+  if (ind & 1)
+    g(0);
+#endif
   /* What earlier functions left in .text, out of memory while this compiles */
   text_window_spill(tcc_state);
   /* Its own section once the object is written (split_text_by_function): it
@@ -1005,6 +1022,14 @@ static void gen_function_body(Sym *sym)
   func_align_pad = 0;
   funcname = funcname_of(sym);
   func_ind = ind;
+  /* split_text_by_function gives this function its own section with only
+   * its own alignment (4, the word literal pools assume, unless
+   * aligned(N) asks for more); the shared .text keeps the largest. */
+  if (tcc_state->text_split_pending && cur_text_section == text_section)
+  {
+    unsigned align = sym->a.aligned ? (1u << (sym->a.aligned - 1)) : 4;
+    split_align_note(tcc_state, (unsigned)ind, align < 4 ? 4 : align);
+  }
   /* -fstack-usage: the line the function's records carry */
   const int su_line = file ? file->line_num : 0;
   tcc_state->split_func_start = ind;
@@ -1027,6 +1052,7 @@ static void gen_function_body(Sym *sym)
   func_var = sym->type.ref->f.func_type == FUNC_ELLIPSIS;
   func_has_label_addr = 0;
   tcc_state->cur_func_sym = sym;
+  tcc_state->self_calls_seen = 0;
   gen_function_depth++; /* see gen_function_depth: no spill, frees deferred to the outlived list */
   fr->depth_inc = 1;
   if (!tcc_state->current_nested_func)
@@ -1038,12 +1064,32 @@ static void gen_function_body(Sym *sym)
   tcc_state->inline_leaf_bounded = 0;
 
   /* NOTE: we patch the symbol size later */
-  put_extern_sym(sym, cur_text_section, ind + 1, 0);
+  put_extern_sym(sym, cur_text_section, ind + TCC_FUNC_ADDR_BIAS, 0);
 
   if (sym->type.ref->f.func_ctor)
-    add_array(tcc_state, ".init_array", sym->c);
+  {
+    const SymLocalFacts *facts = sym_facts_peek(sym);
+    if (facts && facts->has_ctor_prio)
+    {
+      char buf[32];
+      snprintf(buf, sizeof buf, ".init_array.%05d", facts->ctor_prio);
+      add_array(tcc_state, buf, sym->c);
+    }
+    else
+      add_array(tcc_state, ".init_array", sym->c);
+  }
   if (sym->type.ref->f.func_dtor)
-    add_array(tcc_state, ".fini_array", sym->c);
+  {
+    const SymLocalFacts *facts = sym_facts_peek(sym);
+    if (facts && facts->has_dtor_prio)
+    {
+      char buf[32];
+      snprintf(buf, sizeof buf, ".fini_array.%05d", facts->dtor_prio);
+      add_array(tcc_state, buf, sym->c);
+    }
+    else
+      add_array(tcc_state, ".fini_array", sym->c);
+  }
 
   tcc_debug_funcstart(tcc_state, sym);
 
@@ -1070,10 +1116,12 @@ static void gen_function_body(Sym *sym)
     NestedFunc *nf = tcc_state->current_nested_func;
     ir->has_static_chain = 1;
     ir->captured_count = nf->nb_captured;
-    for (int j = 0; j < nf->nb_captured && j < 32; j++)
+    if (nf->nb_captured)
+      ir->captures = tcc_mallocz((size_t)nf->nb_captured * sizeof(IRCapture));
+    for (int j = 0; j < nf->nb_captured; j++)
     {
-      ir->captured_offsets_list[j] = nf->captured_offsets[j];
-      ir->captured_chain_depths[j] = nf->captured_chain_depth[j];
+      ir->captures[j].chain_off = nf->captured_offsets[j];
+      ir->captures[j].chain_depth = nf->captured_chain_depth[j];
     }
     ir->static_chain_vreg = tcc_ir_get_vreg_static_chain(ir);
     ir->needs_chain_save = nf->needs_chain_save;
@@ -1100,15 +1148,17 @@ static void gen_function_body(Sym *sym)
    * the neighbouring range; vbase has the parent offset's alignment mod 8. */
   {
     int cursor = TCC_CAPTURE_SPACE;
-    for (int j = 0; j < ir->captured_count && j < 32; j++)
+    for (int j = 0; j < ir->captured_count; j++)
     {
       int align;
       int size = type_size(&tcc_state->current_nested_func->captured_types[j], &align);
+      if (tcc_state->current_nested_func->captured_overalign[j]) /* its buffer (gen/init/alloc.c) */
+        size += (1 << (tcc_state->current_nested_func->captured_overalign[j] - 1)) - 1;
       if (size < 4)
         size = 4;
-      cursor += (ir->captured_offsets_list[j] - cursor) & 7;
-      ir->captured_vbase[j] = cursor;
-      ir->captured_size[j] = size;
+      cursor += (ir->captures[j].chain_off - cursor) & 7;
+      ir->captures[j].vbase = cursor;
+      ir->captures[j].size = size;
       cursor += size + 8;
     }
     ir->captured_space_end = cursor;
@@ -1135,7 +1185,10 @@ static void gen_function_body(Sym *sym)
   func_vla_arg(sym);
   if (tcc_state->do_bench)
     phase_start = tcc_getclock_us();
-  const int body_errored = gen_body_recovering();
+  /* __attribute__((tcc_ir)): the body is IR text (ir/tir.c), and what it says
+     is all there is: none of the frontend's additions after the body */
+  const int ir_body = sym_flag(sym, SYMF_IR_BODY);
+  const int body_errored = ir_body ? tcc_ir_tir_load(ir, sym) : gen_body_recovering();
   yasc_pp_body_end(pp_mark); /* before the flow checks' reports */
   if (body_errored)
   {
@@ -1278,7 +1331,7 @@ static void gen_function_body(Sym *sym)
   /* -finstrument-functions: the exit hook at the common return point, which
      the returns without a RETURNVALUE reach; a RETURNVALUE calls it itself
      (gen_return_value_now) */
-  if (tcc_state->instrument_functions && !sym->type.ref->f.func_no_instrument)
+  if (tcc_state->instrument_functions && !sym->type.ref->f.func_no_instrument && !ir_body)
   {
     gen_instrument_call(sym, "__cyg_profile_func_exit");
   }
@@ -1286,7 +1339,7 @@ static void gen_function_body(Sym *sym)
   /* A result returned in s0-s7 is loaded from the buffer the returns wrote,
    * at the common exit after every cleanup: the last thing before the
    * epilogue, and never a tail call. */
-  if (ir->vfp_ret_words && !ir->naked)
+  if (ir->vfp_ret_words && !ir->naked && !ir_body)
   {
     SValue buf;
     svalue_init(&buf);
@@ -1318,32 +1371,48 @@ static void gen_function_body(Sym *sym)
   if (tcc_ir_sret_dealias(ir))
     tcc_ir_dump_after_pass(ir, "sret_dealias");
   tcc_ir_settle(ir);
+  tcc_ir_tir_save(ir, sym);
+  tcc_ir_check_begin(ir, sym);
   /* -Wlifetime: yasc ownership on the IR as the frontend wrote it, so that
    * what it reports does not depend on -O (lifetime.c) */
   tcc_ir_flow_checks(ir, sym);
+  if (TCC_OPT(tcc_state, optimize) > 0 && (tcc_state->warn_null_dereference & WARN_ON) && !tcc_state->warn_none)
+    tcc_ir_null_deref_check(ir);
   /* The temps the frontend made that nothing names (a quarter of the Zig
    * kernel's largest function) go before the passes size tables by them. */
   if (TCC_OPT(tcc_state, optimize) > 0)
+  {
     tcc_ir_compact_temps(ir);
+    tcc_ir_check_pass(ir, "compact_temps");
+  }
   /* -fsanitize=bounds: an unchanged array parameter's `p - start` is 0 (op/ubsan.c) */
   if (TCC_OPT(tcc_state, optimize) > 0 && (tcc_state->sanitize & SAN_BOUNDS))
     ubsan_param_bounds_finish(ir);
   tcc_ir_opt_run_function_pipeline(ir, sym, func_var, &nonstatic_global_copier);
+  tcc_ir_check_pass(ir, "function_pipeline");
 
-  tcc_ir_backend_fold_pure_forward(ir, sym);
-  tcc_ir_backend_analyze_leaf_and_tail_calls(ir, func_var);
-
-  if (tcc_state->do_bench)
   {
-    unsigned now = tcc_getclock_us();
-    tcc_bench_log_phase(tcc_state, "func-opt", funcname, &tcc_state->bench_function_opt_time,
-                        &tcc_state->bench_function_opt_count, now - phase_start);
-    phase_start = now;
-  }
+    IRCFG *ssa_cfg = NULL;
+    IRSSAState *ssa_state = NULL;
+    tcc_ir_backend_prepare_ssa(ir);
+    tcc_ir_opt_run_ssa_stage(ir, &ssa_cfg, &ssa_state);
 
-  tcc_ir_settle(ir);
-  tcc_ir_backend_regalloc_pipeline(ir, sym, func_var, &phase_start, funcname,
-                                   global_label_stack_start);
+    tcc_ir_backend_fold_pure_forward(ir, sym);
+    tcc_ir_backend_analyze_leaf_and_tail_calls(ir, func_var);
+
+    if (tcc_state->do_bench)
+    {
+      unsigned now = tcc_getclock_us();
+      tcc_bench_log_phase(tcc_state, "func-opt", funcname, &tcc_state->bench_function_opt_time,
+                          &tcc_state->bench_function_opt_count, now - phase_start);
+      phase_start = now;
+    }
+
+    tcc_ir_settle(ir);
+    tcc_ir_backend_regalloc_pipeline(ir, sym, func_var, ssa_cfg, ssa_state, &phase_start,
+                                     funcname, global_label_stack_start);
+  }
+  tcc_ir_check_regs(ir, "regalloc");
   /* -Wnull-dereference: what the optimizer proved -- after it, unlike the
    * checks above, so it may find more at -O2 than at -O0 */
   if ((tcc_state->warn_null_dereference & WARN_ON) && !tcc_state->warn_none)
@@ -1352,24 +1421,38 @@ static void gen_function_body(Sym *sym)
   /* Stores writing back what was just loaded from the same frame bytes:
    * copies between objects frame relayout placed on the same slot. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("self_store") && tcc_ir_self_store(ir))
+  {
     tcc_ir_dump_after_pass(ir, "self_store");
+    tcc_ir_check_regs(ir, "self_store");
+  }
 
   /* Repeated single-entry regions (switch case bodies) share one copy. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("region_merge") && tcc_ir_region_merge(ir))
+  {
     tcc_ir_dump_after_pass(ir, "region_merge");
+    tcc_ir_check_regs(ir, "region_merge");
+  }
 
   /* Identical block tails jumping to the same place share one copy. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("cross_jump") && tcc_ir_cross_jump(ir))
+  {
     tcc_ir_dump_after_pass(ir, "cross_jump");
+    tcc_ir_check_regs(ir, "cross_jump");
+  }
 
   /* The merges leave branches to jumps, and jumps nothing reaches. */
   if (TCC_OPT(tcc_state, optimize) > 0 && !tcc_ir_opt_pass_disabled("branch_tidy") && tcc_ir_branch_tidy(ir))
+  {
     tcc_ir_dump_after_pass(ir, "branch_tidy");
+    tcc_ir_check_regs(ir, "branch_tidy");
+  }
 
   const int su_wanted = tcc_stack_usage_wanted(tcc_state);
   if (su_wanted)
     tcc_gen_machine_stack_begin(sym->a.naked);
   tcc_ir_codegen_generate(ir);
+  tcc_ir_check_regs(ir, "codegen"); /* which moves values off the registers it wants as scratch */
+  tcc_ir_check_end();
   /* -Wframe-larger-than=, -Wstack-usage=, -fstack-usage, -fcallgraph-info */
   if (su_wanted)
     tcc_stack_usage_function(tcc_state, sym, su_line, su_end_line, cur_text_section, func_ind, func_reloc_mark,
@@ -1462,10 +1545,12 @@ static void gen_function_body(Sym *sym)
    * standalone definition is always emitted (decl.c sets VT_INLINE — deferring
    * emission — only for static ones), so expanding its body at intra-TU call
    * sites is as safe as the static case; external callers keep the symbol.
-   * The nonstatic_global_copier and nested-function guards still apply. */
+   * Non-static sret helpers keep frame setup around the hidden pointer and
+   * stay out of line unless trivial (slots <= 8). */
+  const int nonstatic_sret = sym && !(sym->type.t & VT_STATIC) && func_vc != 0 && !ir->vfp_ret_words;
   if (ir && body_is_final && sym->type.ref->f.func_auto_inline &&
       !sym->type.ref->f.func_inl_wrapper && wrappers_on && !sym->a.nested_func &&
-      !nonstatic_global_copier)
+      !nonstatic_global_copier && !nonstatic_sret)
   {
     int calls = 0;
     for (int ii = 0; ii < ir->next_instruction_index; ii++)
@@ -1520,13 +1605,18 @@ static void gen_function_body(Sym *sym)
        * eval-only (constant arguments). */
       if (ir_body_is_acyclic_leaf(ir) && !tcc_ir_opt_pass_disabled("inline:trivial_leaf"))
         sym->type.ref->f.func_small_leaf = 1;
+      else if (wrappers_on && inline_ops <= wrapper_inline_ops && ir_body_is_acyclic_wrapper(ir, 1))
+      {
+        sym->type.ref->f.func_small_leaf = 1;
+        sym->type.ref->f.func_inl_wrapper = 1;
+      }
     }
     else if (inline_ops <= SMALL_LEAF_INLINE_OPS && ir_body_is_acyclic_leaf(ir))
     {
       sym->type.ref->f.func_auto_inline = 1;
       sym->type.ref->f.func_small_leaf = 1;
     }
-    else if (wrappers_on && inline_ops <= wrapper_inline_ops && ir_body_is_acyclic_wrapper(ir, 1))
+    else if (wrappers_on && !nonstatic_sret && inline_ops <= wrapper_inline_ops && ir_body_is_acyclic_wrapper(ir, 1))
     {
       sym->type.ref->f.func_auto_inline = 1;
       sym->type.ref->f.func_small_leaf = 1;
@@ -1580,7 +1670,7 @@ static void gen_function_body(Sym *sym)
   if (ir && sym && sym->type.ref->f.func_auto_inline &&
       !sym->a.nested_func &&
       !sym->type.ref->f.func_alwinl &&
-      slots > 12)
+      slots >= 12)
   {
     int call_ops = 0;
     int has_aggr_copy = 0;
@@ -1626,7 +1716,7 @@ static void gen_function_body(Sym *sym)
      * function; demote anything larger here.  (Static functions can still be
      * inlined and have their standalone copy dropped by --gc-sections.) */
     int nonstatic_bloat =
-        !(sym->type.t & VT_STATIC) && has_aggr_copy && slots > 8;
+        !(sym->type.t & VT_STATIC) && (has_aggr_copy || call_ops > 0) && slots > 8;
     /* Tail sharing can introduce backward jumps without introducing a loop. */
     int loop_body = !sym->type.ref->f.func_small_leaf && real_ops > 12 && tcc_ir_cfg_has_cycle(ir);
     if (!sym->type.ref->f.func_small_leaf &&
@@ -1695,7 +1785,7 @@ static void gen_function_body(Sym *sym)
    * compiler's memory.  The call-site logic budget-limits how many times a
    * call-heavy callee is expanded before falling back to a normal call. */
   if (ir && sym && sym->type.ref->f.func_auto_inline &&
-      slots > 8)
+      (slots > 8 || sym->type.ref->f.func_inl_wrapper))
   {
     for (int ii = 0; ii < ir->next_instruction_index; ii++)
     {
@@ -1803,6 +1893,8 @@ static void gen_function_body(Sym *sym)
           where[0] = (unsigned char)(where[0] + diff);
         else if (f->size == 2)
           write16le(where, (uint16_t)(read16le(where) + diff));
+        else if (f->size == 8) /* LP64 long */
+          write64le(where, read64le(where) + (int64_t)diff);
         else
           add32le(where, diff);
       }
@@ -1905,6 +1997,7 @@ static void gen_function_check_only_1(Sym *sym)
   func_var = sym->type.ref->f.func_type == FUNC_ELLIPSIS;
   func_has_label_addr = 0;
   tcc_state->cur_func_sym = sym;
+  tcc_state->self_calls_seen = 0;
   gen_function_depth++; /* see gen_function_depth: no spill, frees deferred to the outlived list */
   fr->depth_inc = 1;
   tcc_state->const_loop_inline_used = 0;
@@ -1941,6 +2034,8 @@ static void gen_function_check_only_1(Sym *sym)
      when nothing of it is generated -- unless it has an error (recover.c) */
   if (!errored)
   {
+    /* the returns' jumps leave the function, as gen_function_body links them */
+    tcc_ir_backpatch_to_here(ir, rsym);
     tcc_ir_settle(ir);
     tcc_ir_flow_checks(ir, sym);
   }
@@ -2038,6 +2133,47 @@ void gen_instrument_call(Sym *cur_func_sym, const char *hook_name)
   vtop -= 3; /* pop 2 args + func */
 }
 
+/* The parameters func_hide_params_from unlinked, last on top.  File-scope, so that
+ * vla_param_exprs_free takes what an error in a bound left. */
+static Sym **hidden_params;
+static int nb_hidden_params, hidden_params_cap;
+
+/* In C a parameter's scope begins after its declarator, so the bound of
+ * parameter `first` sees the parameters before it and what is outside: while
+ * its saved tokens are replayed, unlink `first` and those after it.  Returns
+ * the height of the stack before them, for func_show_params. */
+static int func_hide_params_from(Sym *first)
+{
+  const int base = nb_hidden_params;
+
+  for (Sym *arg = first; arg; arg = arg->next)
+  {
+    const int v = arg->v & ~SYM_FIELD;
+    if (v < TOK_IDENT || v >= SYM_FIRST_ANOM)
+      continue;
+    Sym *local = sym_find(v);
+    if (!local || !local->sym_scope)
+      continue;
+    if (nb_hidden_params == hidden_params_cap)
+    {
+      hidden_params_cap = hidden_params_cap ? hidden_params_cap * 2 : 8;
+      hidden_params = tcc_realloc(hidden_params, hidden_params_cap * sizeof(*hidden_params));
+    }
+    hidden_params[nb_hidden_params++] = local;
+    table_ident[v - TOK_IDENT]->sym_identifier = local->prev_tok;
+  }
+  return base;
+}
+
+static void func_show_params(int base)
+{
+  while (nb_hidden_params > base)
+  {
+    Sym *local = hidden_params[--nb_hidden_params];
+    table_ident[(local->v & ~SYM_FIELD) - TOK_IDENT]->sym_identifier = local;
+  }
+}
+
 /* generate vla code saved in post_type() */
 static void func_vla_arg_code(Sym *arg)
 {
@@ -2049,7 +2185,7 @@ static void func_vla_arg_code(Sym *arg)
 
   if ((arg->type.t & VT_VLA) && arg->type.ref->vla_array_str)
   {
-    loc -= type_size(&int_type, &align);
+    loc -= type_size(vla_size_ctype(), &align);
     loc &= -align;
     arg->type.ref->c = loc;
 
@@ -2064,7 +2200,7 @@ static void func_vla_arg_code(Sym *arg)
     next();
     vpush_type_size(&arg->type.ref->type, &align);
     gen_op('*');
-    vset(&int_type, VT_LOCAL | VT_LVAL, arg->type.ref->c);
+    vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, arg->type.ref->c);
     vswap();
     vstore();
     vpop();
@@ -2089,6 +2225,9 @@ void vla_param_exprs_free(TCCState *s1)
   tcc_free(s1->vla_param_exprs);
   s1->vla_param_exprs = NULL;
   s1->nb_vla_param_exprs = 0;
+  tcc_free(hidden_params);
+  hidden_params = NULL;
+  nb_hidden_params = hidden_params_cap = 0;
 }
 
 /* -fsanitize=bounds: ARG's value as the body sees it, on the stack (and the
@@ -2121,6 +2260,8 @@ static void func_vla_arg(Sym *sym)
     int dynamic = 0;
     if ((arg->type.t & VT_BTYPE) != VT_PTR)
       continue;
+    /* yasc lets `p[n]` name a parameter declared after p */
+    const int hidden = !tcc_state->yasc || pp_in_c() ? func_hide_params_from(arg) : nb_hidden_params;
     if (arg->type.ref->type.t & VT_VLA)
       func_vla_arg_code(arg->type.ref);
     for (int i = 0; i < tcc_state->nb_vla_param_exprs; i++)
@@ -2137,6 +2278,7 @@ static void func_vla_arg(Sym *sym)
         end_macro();
         next();
         dynamic = 1;
+        func_show_params(hidden);
         if (ubsan_param_bound_wanted(arg, 1))
           func_param_bound(arg, 1); /* `int p[n]`: n is p's end */
         else
@@ -2144,6 +2286,8 @@ static void func_vla_arg(Sym *sym)
         break;
       }
     }
+    if (!dynamic)
+      func_show_params(hidden);
     if (!dynamic && ubsan_param_bound_wanted(arg, 0))
       func_param_bound(arg, 0); /* `char s[16]` */
   }

@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -26,9 +27,20 @@
 /* ------------------------------------------------------------------------- */
 /* switch/case */
 
+/* Promoted integer type of switch controlling expression (C11 6.8.4.2p5). */
+int switch_promoted_type(int t)
+{
+  int bt = t & VT_BTYPE;
+  if (bt == VT_BOOL || bt == VT_BYTE || bt == VT_SHORT)
+    return VT_INT;
+  if ((t & VT_BITFIELD) && BIT_SIZE(t) < 32)
+    return VT_INT;
+  return t & ~VT_BITFIELD;
+}
+
 int case_cmp(uint64_t a, uint64_t b)
 {
-  if (cur_switch->sv.type.t & VT_UNSIGNED)
+  if (switch_promoted_type(cur_switch->sv.type.t) & VT_UNSIGNED)
     return a < b ? -1 : a > b;
   else
     return (int64_t)a<(int64_t)b ? -1 : (int64_t)a>(int64_t) b;
@@ -44,6 +56,15 @@ static int case_cmp_qs(const void *pa, const void *pb)
 void case_sort(struct switch_t *sw)
 {
   struct case_t **p, **out, **end;
+  int keep = 0;
+  for (int i = 0; i < sw->n; i++)
+  {
+    if (case_cmp(sw->p[i]->v2, sw->p[i]->v1) < 0)
+      tcc_free(sw->p[i]);
+    else
+      sw->p[keep++] = sw->p[i];
+  }
+  sw->n = keep;
   if (sw->n < 2)
     return;
   tcc_qsort(sw->p, sw->n, sizeof *sw->p, case_cmp_qs);

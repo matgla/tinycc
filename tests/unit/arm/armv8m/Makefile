@@ -91,6 +91,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/loop/ptr_iv_exit_subst.c \
 	$(TOP)/source/opt/ssa/loop/loop_const_sim.c \
 	$(TOP)/source/opt/ssa/loop/loop_unroll.c \
+	$(TOP)/source/opt/ssa/loop/loop_unroll_partial.c \
 	$(TOP)/source/opt/ssa/loop/iv_strength_reduction.c \
 	$(TOP)/source/opt/ssa/loop/decrement_to_zero.c \
 	$(TOP)/source/opt/ssa/loop/decrement_carry.c \
@@ -135,6 +136,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/util/const_eval.c \
 	$(TOP)/source/opt/util/const_string_eval.c \
 	$(TOP)/source/opt/util/cond_util.c \
+	$(TOP)/source/opt/util/helper_eval.c \
 	$(TOP)/source/opt/util/block_scan.c \
 	$(TOP)/source/opt/util/purity.c \
 	$(TOP)/source/opt/util/expr_equal.c \
@@ -145,14 +147,13 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/util/ir_insert.c \
 	$(TOP)/source/opt/flat/scalar/known_bits.c \
 	$(TOP)/source/opt/flat/scalar/const_prop_tmp.c \
-	$(TOP)/source/opt/flat/scalar/value_tracking.c \
 	$(TOP)/source/opt/flat/scalar/const_var_prop.c \
 	$(TOP)/source/opt/flat/memory/symaddr_cse.c \
 	$(TOP)/source/opt/flat/memory/dse.c \
-	$(TOP)/source/opt/flat/memory/var_store_elim.c \
-	$(TOP)/source/opt/flat/memory/entry_store_prop.c \
+	$(TOP)/source/opt/flat/memory/param_home_fwd.c \
 	$(TOP)/source/opt/flat/memory/sret_nrvo.c \
-	$(TOP)/source/opt/flat/memory/sl_forward.c \
+	$(TOP)/source/opt/flat/memory/yf_promote.c \
+	$(TOP)/source/opt/flat/memory/global_sl_fwd.c \
 	$(TOP)/source/opt/flat/memory/dead_local_slot.c \
 	$(TOP)/source/opt/flat/memory/dead_temp_local.c \
 	$(TOP)/source/opt/flat/memory/dead_static_store.c \
@@ -160,11 +161,9 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/memory/byte_store_merge.c \
 	$(TOP)/source/opt/flat/memory/mem_inline.c \
 	$(TOP)/source/opt/ssa/memory/diamond_store_fwd.c \
-	$(TOP)/source/opt/flat/scalar/stack_bool_diamond.c \
 	$(TOP)/source/opt/flat/scalar/global_init_prop.c \
 	$(TOP)/source/opt/flat/scalar/symref_const_prop.c \
 	$(TOP)/source/opt/flat/scalar/stack_addr_fold.c \
-	$(TOP)/source/opt/flat/scalar/cmp_field_fuse.c \
 	$(TOP)/source/opt/analysis/du_chains.c \
 	$(TOP)/source/opt/flat/scalar/const_string_calls.c \
 	$(TOP)/source/opt/flat/scalar/const_call_fold.c \
@@ -179,7 +178,6 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/cfg/switch_head.c \
 	$(TOP)/source/opt/flat/memory/dead_lea_store.c \
 	$(TOP)/source/opt/flat/memory/store_inplace_arith.c \
-	$(TOP)/source/opt/flat/scalar/redundant_loop_check.c \
 	$(TOP)/source/opt/flat/dce/dce.c \
 	$(TOP)/source/opt/flat/dce/compact_nops.c \
 	$(TOP)/source/opt/flat/dce/orphan_cmp_elim.c \
@@ -191,12 +189,10 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/dce/trap_only_body_suppress.c \
 	$(TOP)/source/opt/flat/dce/infinite_self_recursion.c \
 	$(TOP)/source/opt/flat/dce/noreturn_call_epilogue.c \
-	$(TOP)/source/opt/flat/dce/dead_addrvar_elim.c \
 	$(TOP)/source/opt/flat/dce/uninit_ub.c \
 	$(TOP)/source/opt/flat/dce/ub_only_body_elide.c \
 	$(TOP)/source/opt/flat/dce/const_return_uninit_elide.c \
 	$(TOP)/source/opt/flat/dce/null_store_dom_return.c \
-	$(TOP)/source/opt/ssa/cfg/or_bool_diamond.c \
 	$(TOP)/source/opt/engine/fp_cache_shim.c \
 	$(TOP)/source/opt/util/vreg_def_use.c \
 	$(TOP)/source/opt/engine/pass_timing.c \
@@ -207,6 +203,7 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/ir/cfg.c \
 	$(TOP)/source/ir/lifetime.c \
 	$(TOP)/source/ir/bounds.c \
+	$(TOP)/source/ir/capi_check.c \
 	$(TOP)/source/ir/taint.c \
 	$(TOP)/source/ir/regaccess.c \
 	$(TOP)/source/opt/flat/loop/loop_ir_mutate.c \
@@ -219,12 +216,9 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/loop/loop_relayout.c \
 	$(TOP)/source/opt/flat/loop/seq_guard_elim.c \
 	$(TOP)/source/opt/flat/loop/bounds_iv.c \
-	$(TOP)/source/opt/flat/loop/decrement_to_zero.c \
 	$(TOP)/source/opt/flat/loop/decrement_carry.c \
 	$(TOP)/source/opt/flat/loop/reroll.c \
 	$(TOP)/source/opt/flat/scalar/bitfield.c \
-	$(TOP)/source/opt/flat/scalar/cmp_expr_fold.c \
-	$(TOP)/source/opt/flat/scalar/const_aggregate.c \
 	$(TOP)/source/opt/flat/ipa/pure_via_sret.c \
 	$(TOP)/source/opt/flat/ipa/func_write_summary.c \
 	$(TOP)/source/opt/flat/ipa/tu_func_summary.c \
@@ -276,10 +270,9 @@ UT_MODULE_SRCS := \
 	$(TOP)/source/opt/flat/scalar/narrow_store.c \
 	$(TOP)/source/opt/flat/scalar/self_copy.c \
 	$(TOP)/source/opt/flat/scalar/var_tmp_fwd.c \
-	$(TOP)/source/opt/flat/scalar/inline_param_copy.c \
 	$(TOP)/source/opt/flat/scalar/switch_collapse.c \
-	$(TOP)/source/opt/flat/scalar/add_reassoc.c \
 	$(TOP)/source/opt/flat/fusion/indexed_chain.c \
+	$(TOP)/source/opt/flat/fusion/cmp_imm_swap.c \
 	$(TOP)/source/opt/flat/fusion/pair_reorder.c \
 	$(TOP)/source/opt/flat/fusion/disp.c \
 	$(TOP)/source/opt/engine/pipeline_run.c \
@@ -303,9 +296,12 @@ UT_MODULE_SRCS := \
 		$(TOP)/source/opt/ra/load_sink.c \
 		$(TOP)/source/opt/ra/phi_const_chain.c \
 		$(TOP)/source/opt/ra/return_sink.c \
+		$(TOP)/source/opt/ra/smulxy_fusion.c \
 		$(TOP)/source/opt/ra/umaal_fusion.c \
+		$(TOP)/source/opt/ra/fma_fusion.c \
 		$(TOP)/source/ir/codegen.c \
 		$(TOP)/source/ir/machine_op.c \
+		$(TOP)/source/machine/tccabi.c \
 		$(TOP)/source/machine/tccls.c \
 		$(TOP)/source/machine/tccmachine.c \
 		$(TOP)/source/backend/arch/arm/arm_regalloc.c \
@@ -370,13 +366,7 @@ UT_COVERAGE_ONLY_SRCS := \
 	$(TOP)/source/opt/ssa/scalar/cmp_offset_fold.c \
 	$(TOP)/source/opt/ssa/scalar/tmp_block_const.c \
 	$(TOP)/source/opt/ssa/scalar/cprop.c \
-	$(TOP)/source/opt/ssa/dce/temp_worklist.c \
-	$(TOP)/source/opt/ssa/dce/unreachable.c \
-	$(TOP)/source/opt/ssa/dce/dead_var_stores.c \
 	$(TOP)/source/opt/ssa/dce/stackloc_stores.c \
-	$(TOP)/source/opt/ssa/dce/dce_common.c \
-	$(TOP)/source/opt/ssa/dce/orphan_params.c \
-	$(TOP)/source/opt/ssa/dce/ret_path_frame_store.c \
 	$(TOP)/source/opt/ssa/dce/dead_phi_cycles.c \
 	$(TOP)/source/opt/ssa/dce/dead_overwrite_stores.c \
 	$(TOP)/source/opt/ssa/dce/dead_global_stores.c \
@@ -410,8 +400,10 @@ UT_COVERAGE_ONLY_SRCS := \
 	$(TOP)/source/frontend/gen/core/unused.c \
 	$(TOP)/source/frontend/gen/decl/attribute.c \
 	$(TOP)/source/frontend/gen/decl/btype.c \
+	$(TOP)/source/frontend/gen/decl/c_api.c \
 	$(TOP)/source/frontend/gen/decl/decl.c \
 	$(TOP)/source/frontend/gen/decl/declarator.c \
+	$(TOP)/source/frontend/gen/decl/default_arg.c \
 	$(TOP)/source/frontend/gen/decl/method.c \
 	$(TOP)/source/frontend/gen/decl/module.c \
 	$(TOP)/source/frontend/gen/decl/plain_param.c \
@@ -498,7 +490,6 @@ UT_LOCAL_SRCS := \
 	test_opt_self_store.c \
 	test_opt_knownbits.c \
 	test_opt_symaddr_cse.c \
-	test_opt_cmp_fuse.c \
 	test_opt_helpers.c \
 	test_opt_utils.c \
 	test_opt_stack_addr_cse.c \
@@ -512,7 +503,6 @@ UT_LOCAL_SRCS := \
 	test_opt_alias.c \
 	test_ir_stack_extra.c \
 	test_ir_stack_build.c \
-	test_opt_cmpfold.c \
 	test_opt_redundant_cmp.c \
 	test_opt_sdiv_pow2.c \
 	test_opt_constprop.c \
@@ -525,7 +515,6 @@ UT_LOCAL_SRCS := \
 	test_opt_pack64.c \
 	test_opt_reroll.c \
 	test_opt_bitfield.c \
-	test_opt_const_aggregate.c \
 	test_opt_memory.c \
 	test_opt_memory_extra.c \
 	test_opt_dce.c \
@@ -536,7 +525,6 @@ UT_LOCAL_SRCS := \
 	test_opt_promote_extra.c \
 	test_opt_fusion.c \
 	test_opt_pipeline_orchestration.c \
-	test_opt_redundant_assign.c \
 	test_opt_uninit.c \
 	test_opt_dead_vla.c \
 	test_opt_xform.c \
@@ -597,6 +585,7 @@ UT_LOCAL_SRCS := \
 	codegen_mop_stubs.c \
 	stubs.c \
 	stubs_gen_machine_fallback.c \
+	stubs_asm_gen.c \
 	tcc_state_stub.c
 UT_LOCAL_OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(UT_LOCAL_SRCS))
 
@@ -1241,7 +1230,15 @@ $(UT7_GEN)/tcckw_index_.h: $(TOP)/gen_kw_index.c $(TOP)/source/frontend/tcctok.h
 	$(HOSTCC) $(filter-out $(UT_COV_CFLAGS),$(UT_CFLAGS)) -o $(UT7_GEN)/gen_kw_index $<
 	./$(UT7_GEN)/gen_kw_index $@
 
-$(BUILD_DIR7)/%.o: $(TOP)/%.c Makefile $(COV_STAMP7) $(TOP)/tccdefs_.h $(UT7_GEN)/tcckw_index_.h
+# The pre-tokenised predefine table (gen_predef_table.c), likewise generated
+# for these defines.  The top-level build keeps one per target in
+# $(TOP)/<target>-gen/, none of which is for this suite's flags.
+$(UT7_GEN)/tccdefs_table_.h: $(TOP)/gen_predef_table.c $(TOP)/tccdefs_.h Makefile
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -D_GNU_SOURCE $(filter-out $(UT_COV_CFLAGS),$(UT_CFLAGS)) -o $(UT7_GEN)/gen_predef_table $<
+	./$(UT7_GEN)/gen_predef_table $@
+
+$(BUILD_DIR7)/%.o: $(TOP)/%.c Makefile $(COV_STAMP7) $(TOP)/tccdefs_.h $(UT7_GEN)/tcckw_index_.h $(UT7_GEN)/tccdefs_table_.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -I$(UT7_GEN) $(UT_CFLAGS) $(UT_DEPFLAGS) -c $< -o $@
 
@@ -1487,13 +1484,7 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/engine/stack_resolve.c \
 	$(TOP)/source/opt/ssa/engine/driver.c \
 	$(TOP)/source/opt/ssa/scalar/cprop.c \
-	$(TOP)/source/opt/ssa/dce/temp_worklist.c \
-	$(TOP)/source/opt/ssa/dce/unreachable.c \
-	$(TOP)/source/opt/ssa/dce/dead_var_stores.c \
 	$(TOP)/source/opt/ssa/dce/stackloc_stores.c \
-	$(TOP)/source/opt/ssa/dce/dce_common.c \
-	$(TOP)/source/opt/ssa/dce/orphan_params.c \
-	$(TOP)/source/opt/ssa/dce/ret_path_frame_store.c \
 	$(TOP)/source/opt/ssa/dce/dead_phi_cycles.c \
 	$(TOP)/source/opt/ssa/dce/dead_overwrite_stores.c \
 	$(TOP)/source/opt/ssa/dce/dead_global_stores.c \
@@ -1506,6 +1497,7 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/memory/global_store_dse.c \
 	$(TOP)/source/opt/ssa/memory/ptr_store_dse.c \
 	$(TOP)/source/opt/ssa/memory/copy_fwd.c \
+	$(TOP)/source/opt/ssa/memory/deref_indexed.c \
 	$(TOP)/source/opt/ssa/cfg/guard_collapse.c \
 	$(TOP)/source/opt/ssa/cfg/branch.c \
 	$(TOP)/source/opt/ssa/cfg/cmp_eq.c \
@@ -1521,14 +1513,6 @@ UT11_MODULE_SRCS := \
 	$(TOP)/source/opt/ssa/scalar/strength.c \
 	$(TOP)/source/opt/ssa/loop/dead_loop.c \
 	$(TOP)/source/opt/ssa/string/const_string_fold.c \
-	$(TOP)/source/opt/ssa/string/str_strlen.c \
-	$(TOP)/source/opt/ssa/string/str_fortify.c \
-	$(TOP)/source/opt/ssa/string/str_strcmp.c \
-	$(TOP)/source/opt/ssa/string/str_strcpy.c \
-	$(TOP)/source/opt/ssa/string/str_strspn.c \
-	$(TOP)/source/opt/ssa/string/str_strchr.c \
-	$(TOP)/source/opt/ssa/string/str_strstr.c \
-	$(TOP)/source/opt/ssa/string/str_memchr.c \
 	$(TOP)/source/opt/ssa/scalar/bitop_const_fold.c
 	# gvn.c already in UT_MODULE_SRCS (source/opt/ssa/scalar/gvn.c)
 
@@ -1555,6 +1539,7 @@ UT11_LOCAL_SRCS := \
 	test_ssa_opt_vrp.c \
 	test_ssa_opt_cmp_offset_fold.c \
 	test_ssa_opt_load_cse.c \
+	test_ssa_opt_deref_indexed.c \
 	test_opt_volatile.c \
 	test_opt_ssa_domwalk.c \
 	test_opt_dsl_pair.c \

@@ -35,6 +35,7 @@ static const thop_feat THOP_PROFILE_ARMV6M_CORE = {.t16 = 1};
 
 static const thop_feat THOP_PROFILE_ARMV7M_CORE = {.t16 = 1,
                                                    .t32 = 1,
+                                                   .b_wide = 1,
                                                    .it = 1,
                                                    .mod_imm = 1,
                                                    .movw_movt = 1,
@@ -48,6 +49,7 @@ static const thop_feat THOP_PROFILE_ARMV7M_CORE = {.t16 = 1,
 
 static const thop_feat THOP_PROFILE_ARMV7EM_CORE = {.t16 = 1,
                                                     .t32 = 1,
+                                                    .b_wide = 1,
                                                     .it = 1,
                                                     .mod_imm = 1,
                                                     .movw_movt = 1,
@@ -60,10 +62,11 @@ static const thop_feat THOP_PROFILE_ARMV7EM_CORE = {.t16 = 1,
                                                     .dsp = 1,
                                                     .coproc = 1};
 
-static const thop_feat THOP_PROFILE_ARMV8M_BASE_CORE = {.t16 = 1, .movw_movt = 1, .cbz = 1, .ldaex = 1};
+static const thop_feat THOP_PROFILE_ARMV8M_BASE_CORE = {.t16 = 1, .movw_movt = 1, .cbz = 1, .ldaex = 1, .b_wide = 1};
 
 static const thop_feat THOP_PROFILE_ARMV8M_MAIN_CORE = {.t16 = 1,
                                                         .t32 = 1,
+                                                        .b_wide = 1,
                                                         .it = 1,
                                                         .mod_imm = 1,
                                                         .movw_movt = 1,
@@ -80,6 +83,7 @@ static const thop_feat THOP_PROFILE_ARMV8M_MAIN_CORE = {.t16 = 1,
 
 static const thop_feat THOP_PROFILE_ARMV81M_MAIN_CORE = {.t16 = 1,
                                                          .t32 = 1,
+                                                         .b_wide = 1,
                                                          .it = 1,
                                                          .mod_imm = 1,
                                                          .movw_movt = 1,
@@ -218,6 +222,34 @@ thop_feat thumb_resolve_features(const char *march, const char *mfpu, uint64_t e
     tcc_error("-mcmse requires a mainline or v8-M baseline profile");
 
   return feat;
+}
+
+/* -mcpu=NAME[+ext...]: the -march value of that core -- its architecture with
+   the "+ext" tail kept (the -march parser reads it), written to BUF.  Errors
+   on an unknown core. */
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size)
+{
+  static const struct {
+    const char *cpu;
+    const char *arch;
+  } cpus[] = {
+      {"cortex-m0", "armv6-m"},       {"cortex-m0plus", "armv6-m"},   {"cortex-m0+", "armv6-m"},
+      {"cortex-m1", "armv6-m"},       {"cortex-m3", "armv7-m"},       {"cortex-m4", "armv7e-m"},
+      {"cortex-m7", "armv7e-m"},      {"cortex-m23", "armv8-m.base"}, {"cortex-m33", "armv8-m.main"},
+      {"cortex-m35p", "armv8-m.main"}, {"star-mc1", "armv8-m.main"},  {"cortex-m52", "armv8.1-m.main"},
+      {"cortex-m55", "armv8.1-m.main"}, {"cortex-m85", "armv8.1-m.main"},
+  };
+  const char *plus = strchr(mcpu, '+');
+  size_t len = plus ? (size_t)(plus - mcpu) : strlen(mcpu);
+  for (size_t i = 0; i < sizeof(cpus) / sizeof(cpus[0]); i++)
+  {
+    if (strlen(cpus[i].cpu) != len || strncmp(mcpu, cpus[i].cpu, len))
+      continue;
+    snprintf(buf, size, "%s%s", cpus[i].arch, plus ? plus : "");
+    return buf;
+  }
+  tcc_error("unknown -mcpu=%s", mcpu);
+  return NULL;
 }
 
 /* Resolve only the FP-unit feature bits for a given -mfpu / .fpu name.
@@ -612,6 +644,16 @@ thumb_opcode thop_emit_in(const thop_variant_shape *shapes, const char *name, co
 {
   const thop_feat target_feat = arm_target_dependent.feat;
 
+  /* Canonicalise an immediate shift once, here, so that every variant sees
+   * the same shift (GNU as / clang semantics): LSR/ASR/ROR #0 means "no
+   * shift", not the shift-by-32 / RRX that the encoded zero would mean, and
+   * an amount out of range for the encoding is rejected instead of silently
+   * accepted.  Callers that already canonicalise (th_mov_reg, th_*_imm) are
+   * unaffected: th_shift_imm_normalize is idempotent.  Register shifts keep
+   * their value. */
+  if (a.shift.mode == THUMB_SHIFT_IMMEDIATE && !th_shift_imm_normalize(&a.shift))
+    return thop_emit_error_in(shapes, name, table, n, a);
+
   for (size_t i = 0; i < n; i++)
   {
     const thop_variant *v = &table[i];
@@ -695,10 +737,32 @@ thumb_opcode thop_emit_in(const thop_variant_shape *shapes, const char *name, co
         THOP_TRACE("%s: variant %zu skipped (no shift support, type=%u)\n", name ? name : "?unknown?", i, a.shift.type);
         continue;
       }
-      if (s->shift_allowed != 0 && !(s->shift_allowed & (1u << a.shift.type)))
+      /* LSL #0 is "no shift": what the normalisation above makes of ROR #0, which a
+       * rotate-only form (sxtb/uxth ..., ror #0) must still take as rotation 0. */
+      bool no_shift = a.shift.mode == THUMB_SHIFT_IMMEDIATE && a.shift.type == THUMB_SHIFT_LSL && a.shift.value == 0;
+      if (s->shift_allowed != 0 && !(s->shift_allowed & (1u << a.shift.type)) && !no_shift)
       {
         THOP_TRACE("%s: variant %zu skipped (shift type %u not allowed)\n", name ? name : "?unknown?", i, a.shift.type);
         continue;
+      }
+      /* The amount must fit the variant's shift fields; a 5-bit field also
+       * encodes LSR/ASR #32 (as zero), a narrower one cannot.  Shapes without
+       * shift-imm fields carry the amount elsewhere (the raw imm of the
+       * shift-immediate forms, or a register), so they are not constrained
+       * here. */
+      if (a.shift.mode == THUMB_SHIFT_IMMEDIATE)
+      {
+        unsigned w = s->shift_imm2_bits.width + s->shift_imm3_bits.width;
+        if (w)
+        {
+          uint32_t maxv = (w >= 5) ? 32u : ((1u << w) - 1u);
+          if (a.shift.value > maxv)
+          {
+            THOP_TRACE("%s: variant %zu skipped (shift #%u does not fit %u field bits)\n", name ? name : "?unknown?", i,
+                       (unsigned)a.shift.value, w);
+            continue;
+          }
+        }
       }
     }
 

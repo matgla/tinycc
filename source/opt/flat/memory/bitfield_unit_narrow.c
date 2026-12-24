@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -171,7 +181,7 @@ static int bfun_reads(TCCIRState *ir, int i, int32_t vr)
   if (irop_config[q->op].has_dest)
   {
     IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_get_vreg(d) == vr && d.is_lval)
+    if (irop_get_vreg(d) == vr && (d.is_lval || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC))
       n++;
   }
   return n;
@@ -223,7 +233,8 @@ static int32_t bfun_match_op_imm(TCCIRState *ir, int idx, TccIrOp op, int32_t sr
   IRQuadCompact *q = &ir->compact_instructions[idx];
   if (q->op != op)
     return -1;
-  if (tcc_ir_op_src1_vreg(ir, q) != src_vr)
+  IROperand s1 = tcc_ir_op_get_src1(ir, q);
+  if (src_vr < 0 || !irop_is_vreg_value(s1) || irop_get_vreg(s1) != src_vr)
     return -1;
   int ok = 1;
   if (bfun_imm(ir, tcc_ir_op_get_src2(ir, q), &ok) != imm || !ok)
@@ -280,7 +291,13 @@ static int bfun_fits_in_width(TCCIRState *ir, IROperand op, int width, int depth
     {
       int ok = 1;
       int64_t k = bfun_imm(ir, s2, &ok);
-      return ok && k >= 32 - width && k < 32;
+      if (!ok)
+        return 0;
+      /* A logical right shift keeps (source width - k) bits, so the bound is on
+       * the SOURCE's width: `k >= 32 - width` says nothing about a 64-bit
+       * source, whose `>> 24` still carries 40 bits above a byte unit. */
+      int src_bits = irop_get_btype(s1) == IROP_BTYPE_INT64 ? 64 : 32;
+      return k >= src_bits - width && k < src_bits;
     }
     case TCCIR_OP_UBFX:
     {
@@ -377,7 +394,8 @@ static int bfun_try_one(TCCIRState *ir, int li)
     if (c > 1 || i > si || i < li)
       return 0;
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_AND && tcc_ir_op_src1_vreg(ir, q) == tv)
+    IROperand q_s1 = tcc_ir_op_get_src1(ir, q);
+    if (q->op == TCCIR_OP_AND && irop_is_vreg_value(q_s1) && irop_get_vreg(q_s1) == tv)
     {
       if (clear_idx >= 0)
         return 0;
@@ -414,8 +432,12 @@ static int bfun_try_one(TCCIRState *ir, int li)
   IRQuadCompact *oq = &ir->compact_instructions[or_idx];
   if (oq->op != TCCIR_OP_OR || tcc_ir_barrel_shift_at(ir, oq))
     return 0;
-  int32_t or_s1 = tcc_ir_op_src1_vreg(ir, oq);
-  int32_t or_s2 = tcc_ir_op_src2_vreg(ir, oq);
+  IROperand os1 = tcc_ir_op_get_src1(ir, oq);
+  IROperand os2 = tcc_ir_op_get_src2(ir, oq);
+  if (!irop_is_vreg_value(os1) || !irop_is_vreg_value(os2))
+    return 0;
+  int32_t or_s1 = irop_get_vreg(os1);
+  int32_t or_s2 = irop_get_vreg(os2);
   int32_t positioned = (or_s1 == tm) ? or_s2 : or_s1;
   if (!bfun_is_temp(positioned))
     return 0;
@@ -425,7 +447,8 @@ static int bfun_try_one(TCCIRState *ir, int li)
   if (!bfun_is_temp(tr) || bfun_sole_def(ir, tr) != or_idx || bfun_sole_use(ir, tr) != si)
     return 0;
   IRQuadCompact *sq = &ir->compact_instructions[si];
-  if (tcc_ir_op_src1_vreg(ir, sq) != tr)
+  IROperand ss1 = tcc_ir_op_get_src1(ir, sq);
+  if (!irop_is_vreg_value(ss1) || irop_get_vreg(ss1) != tr)
     return 0;
 
   /* Undo the positioning shift, then require the explicit field mask: the
@@ -438,7 +461,10 @@ static int bfun_try_one(TCCIRState *ir, int li)
     shl_idx = bfun_sole_def(ir, positioned);
     if (shl_idx < 0 || shl_idx <= li || shl_idx >= or_idx)
       return 0;
-    int32_t src = tcc_ir_op_src1_vreg(ir, &ir->compact_instructions[shl_idx]);
+    IROperand hs1 = tcc_ir_op_get_src1(ir, &ir->compact_instructions[shl_idx]);
+    if (!irop_is_vreg_value(hs1))
+      return 0;
+    int32_t src = irop_get_vreg(hs1);
     if (bfun_match_op_imm(ir, shl_idx, TCCIR_OP_SHL, src, lsb) != positioned)
       return 0;
     if (bfun_sole_use(ir, positioned) != or_idx)
@@ -496,7 +522,8 @@ static int bfun_try_one(TCCIRState *ir, int li)
   {
     int i = ext[e].shr_idx;
     IRQuadCompact *q = &ir->compact_instructions[i];
-    if (tcc_ir_op_src1_vreg(ir, q) != tv)
+    IROperand es1 = tcc_ir_op_get_src1(ir, q);
+    if (!irop_is_vreg_value(es1) || irop_get_vreg(es1) != tv)
       return 0;
     if (lsb + width == 32 && bfun_match_op_imm(ir, i, TCCIR_OP_SHR, tv, lsb) >= 0)
       continue; /* top field: a single SHR is the whole extraction */

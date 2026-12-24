@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -139,9 +140,10 @@ void unary_take_address(void)
   {
     if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) == VT_CONST && vtop->sym != NULL)
     {
+      const int folded = indir_folded.at == vtop && indir_folded.sym == vtop->sym;
       vtop->r = VT_LVAL | VT_CONST | VT_SYM;
-      vtop->c.i = 0;
-      vtop->type = vtop->sym->type;
+      vtop->c.i = folded ? indir_folded.offset : 0;
+      vtop->type = folded ? indir_folded.type : vtop->sym->type;
       vtop->vr = -1;
     }
     test_lvalue();
@@ -170,10 +172,19 @@ void unary_take_address(void)
   }
   {
     int is_vla_struct_local = struct_has_vla_member(&vtop->type) && (vtop->r & VT_VALMASK) == VT_LOCAL;
+    if ((vtop->type.t & VT_VLA) && (vtop->r & VT_LVAL) && vtop->sym && (vtop->sym->type.t & VT_VLA))
+    {
+      /* a VLA variable: its slot holds the array's address */
+      CType vla = vtop->type;
+      vtop->type = char_pointer_type;
+      gv(RC_INT);
+      vtop->type = vla;
+      is_vla_struct_local = 1;
+    }
     mk_pointer(&vtop->type);
     if (!is_vla_struct_local)
     {
-      gaddrof();
+      gaddrof_user();
 #ifdef CONFIG_TCC_BCHECK
       /* -b: a local scalar is registered where its address is taken */
       if (tcc_state->do_bounds_check && vtop->sym && !(vtop->r & VT_SYM) && !was_array)
@@ -232,7 +243,9 @@ static __attribute__((noinline)) void unary_union_cast(CType *type)
       int u_align;
       int u_size = type_size(type, &u_align);
       int vr_tmp;
-      int tmp_loc = get_temp_local_var(u_size, u_align, &vr_tmp);
+      /* (as a struct `?:` temp: a member access takes its address, and no
+         vstack entry then names the slot -- it is pinned there) */
+      int tmp_loc = get_cond_temp_local_var(u_size, u_align, &vr_tmp);
 
       gen_cast(&mtype);
 
@@ -253,6 +266,9 @@ static __attribute__((noinline)) void unary_union_cast(CType *type)
     }
   }
 }
+
+/* how many operands of a unary `&` are being parsed */
+static int addr_operands;
 
 /* What unary_paren_type() found after '(' */
 enum
@@ -276,29 +292,50 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (!parse_btype(type, &ad, 0))
     return PAREN_NOT_TYPE;
   btype_no_auto(&ad);
+  /* The base type's declared alignment (a typedef's, or one written on the
+     type) belongs to the type itself; an outermost declarator added by
+     type_decl (a pointer, array or function) takes its alignment from
+     attributes written during type_decl instead, so `AI *` is as aligned
+     as `int *` although `AI` is aligned(16). */
+  const int base_aligned = ad.a.aligned;
+  const int base_kind = type->t & (VT_BTYPE | VT_ARRAY | VT_VLA);
+  /* yasc: its plain pointers are views in a compound literal only */
+  const int plain_mark = yasc_paren_type_begin();
   type_decl(type, &ad, &n, TYPE_ABSTRACT);
   skip(')');
+  yasc_paren_type_end(plain_mark, tok == '{');
   /* check ISOC99 compound literal */
   if (tok == '{')
   {
-    /* data is allocated locally by default */
-    if (global_expr)
+    yasc_src_object_check(type, "a compound literal");
+    /* data is allocated locally by default.  Outside a function the object
+       is static (C11 6.5.2.5p5), also when its initializer is read for the
+       size of an unsized array only: a local there would leave local_stack
+       in use, and every later global would go on it */
+    if (global_expr || !local_scope)
       r = VT_CONST;
     else
       r = VT_LOCAL;
+    const int static_literal = r == VT_CONST;
     /* all except arrays are lvalues */
     if (!(type->t & VT_ARRAY))
       r |= VT_LVAL;
+    const int aligned =
+        (type->t & (VT_BTYPE | VT_ARRAY | VT_VLA)) == base_kind || ad.a.aligned > base_aligned ? ad.a.aligned : 0;
     memset(&ad, 0, sizeof(AttributeDef));
     int lit_ir_start = tcc_state->ir ? tcc_state->ir->next_instruction_index : 0;
     /* sizeof/typeof operand at file scope: DATA_ONLY_WANTED makes the sign
      * bit win over the no-eval count, so the literal would still be laid
      * out in .data.  Drop it so only the type is completed. */
     int saved_nocode = nocode_wanted;
-    if (global_expr && unevaluated_operand)
+    if (static_literal && unevaluated_operand)
       nocode_wanted &= ~DATA_ONLY_WANTED;
     decl_initializer_alloc(type, &ad, r, 1, 0, 0);
     nocode_wanted = saved_nocode;
+    /* a vector's alignment is seen through `&` only: any other keeps the slot
+       the vector recipes know */
+    if (!static_literal && (addr_operands || !(type->t & VT_VECTOR)))
+      overaligned_literal(aligned);
     /* A fully-constant vector compound literal only ever writes its own
      * brand-new stack object, whose address nothing else can hold yet.  Mark
      * the materialising stores/copy so an in-flight vector recipe is not
@@ -310,6 +347,8 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (t == TOK_SOTYPE)
   { /* from sizeof/alignof (...) */
     vpush(type);
+    if (ad.a.aligned && ((type->t & (VT_BTYPE | VT_ARRAY | VT_VLA)) == base_kind || ad.a.aligned > base_aligned))
+      vtop->type_align = 1 << (ad.a.aligned - 1);
     return PAREN_SIZEOF;
   }
   return IS_UNION(type->t) ? PAREN_UNION_CAST : PAREN_CAST;
@@ -335,13 +374,23 @@ __attribute__((noinline)) int unary_paren(void)
     {
       /* GCC extension: (union_type) expr */
       unary();
+      if (tcc_state->yasc && tcc_warn_wanted(warn_old_style_cast))
+        tcc_warning_once(warn_old_style_cast, "C cast to a union: write a compound literal");
       unary_union_cast(&type);
     }
     else if (k == PAREN_CAST)
     {
       unary();
-      if ((type.t & VT_BTYPE) == VT_PTR)
+      /* yasc: cast<...>(x) says what may change; (void)x stays.  Said, it
+         is the C cast's diagnostic: the older cast checks would repeat it */
+      if (tcc_state->yasc && (type.t & VT_BTYPE) != VT_VOID && tcc_warn_wanted(warn_old_style_cast))
+        yasc_old_style_cast(&type);
+      else if ((type.t & VT_BTYPE) == VT_PTR)
         explicit_cast_checks(&type);
+      /* yasc: (void) drops the value as a statement does: an owned result
+         is leaked either way (@discard(...) is no way out either) */
+      if (tcc_state->yasc && (type.t & VT_BTYPE) == VT_VOID)
+        yasc_verify_discard_owned();
       gen_cast(&type);
     }
     if ((type.t & VT_BTYPE) == VT_VOID)
@@ -359,6 +408,14 @@ __attribute__((noinline)) int unary_paren(void)
     block(STMT_EXPR);
     if (saved_nocode_wanted)
       nocode_wanted = saved_nocode_wanted;
+    /* the value is an rvalue: an array or a function decays */
+    if (vtop->type.t & VT_ARRAY)
+    {
+      if (!(vtop->r & VT_LVAL))
+        vtop->r |= VT_LVAL;
+      gaddrof();
+      vtop->type.t &= ~VT_ARRAY;
+    }
     skip(')');
     uv_effects++, uv_last = UV_EFFECT;
   }
@@ -385,6 +442,14 @@ __attribute__((noinline)) void unary_generic(void)
   skip('(');
   expr_type(&controlling_type, expr_eq);
   convert_parameter_type(&controlling_type);
+  {
+    int bi = bitfield_bitint_type(&controlling_type);
+    if (bi)
+    {
+      controlling_type.t = bi;
+      controlling_type.ref = NULL;
+    }
+  }
 
   nocode_wanted = saved_nocode_wanted;
 
@@ -493,9 +558,31 @@ static void packed_member_note(CType *struct_type, Sym *field, int cumofs, int b
   packed_member_last.set = 1;
 }
 
+PackedMember array_member_last;
+
+/* After an array member access, for -Wcast-align: the alignment its place
+   guarantees -- the struct's (1 when the base is under-aligned already),
+   less where the offset is not a multiple of it.  A member's own _Alignas
+   raised the struct's. */
+static __attribute__((noinline)) void array_member_note(CType *struct_type, int cumofs, int base_underaligned)
+{
+  int align;
+  type_size(struct_type, &align);
+  if (base_underaligned)
+    align = 1;
+  if (cumofs & (align - 1))
+    align = cumofs & -cumofs;
+  array_member_last.sv = *vtop;
+  array_member_last.align = align;
+  array_member_last.set = 1;
+}
+
 /* Set by '&' for the unary() that parses its operand (see unary()). */
 int unary_addr_operand;
 /* indir() must leave its result an lvalue: the operand of '&' is built. */
+/* the array type of the last member access that was flexible-like */
+static const Sym *flex_member_ref;
+
 int indir_keep_lvalue;
 
 /* The postfix '.' / '->' of unary(): a member access (or a yasc method
@@ -539,13 +626,82 @@ static int yasc_chain_untagged(const SValue *sv)
    (`v->in.p`, `a[1].in.p`): the offset of the member the last one left from
    the object's start, and the object's size (an element of an array of
    them).  A member record holds both, so that `v->in.p` is the path in
-   place, not element 1 of an array of `in`s. */
+   place, not element 1 of an array of `in`s.  name: the member path from
+   the object (`in` after `v->in`), for the checks' messages.  The chain goes
+   on through an element of an array member: at a constant index in place
+   (`v->arr[1].p`, cum counts the element), at a variable one once (`[]` in
+   name, ixsize the element's size: `v->arr[i].p`). */
 static struct
 {
-  int set, vr, cum, esize;
+  int set, vr, cum, esize, ixsize;
   unsigned short r;
   int64_t c;
+  char name[64];
 } lt_chain;
+
+/* the chain's end before each open `[`, kept across its index expression
+   (which has chains of its own): a side stack, as unary_subscript() is on
+   the parser's recursion */
+#define LT_SUB_DEPTH 8
+static struct
+{
+  int on, cum, esize, elsize, ntok;
+} lt_sub[LT_SUB_DEPTH];
+static int lt_sub_n;
+
+/* `[` after the chain's end: an array member, its element's size */
+static __attribute__((noinline)) void lt_sub_begin(void)
+{
+  int al, n = lt_sub_n++;
+  if (n >= LT_SUB_DEPTH)
+    return;
+  lt_sub[n].on = 0;
+  if (!tcc_state->ir || !tcc_state->ir->lt_on || nocode_wanted || !lt_chain.set || lt_chain.ixsize ||
+      !lt_chain.name[0] || !(vtop->type.t & VT_ARRAY) || (vtop->type.t & VT_VLA) || vtop->vr != lt_chain.vr ||
+      (unsigned short)vtop->r != lt_chain.r || vtop->c.i != lt_chain.c)
+    return;
+  int elsize = type_size(pointed_type(&vtop->type), &al);
+  if (elsize <= 0)
+    return;
+  lt_sub[n].on = 1, lt_sub[n].cum = lt_chain.cum, lt_sub[n].esize = lt_chain.esize, lt_sub[n].elsize = elsize;
+  lt_sub[n].ntok = tok_alloc(lt_chain.name, (int)strlen(lt_chain.name))->tok;
+}
+
+/* `]`: the element (vtop) is the chain's end when `[` was after it; K the
+   index when CONSTANT is 1, a variable one when 0, -1 not an element */
+static __attribute__((noinline)) void lt_sub_end(int constant, int64_t k)
+{
+  int n = --lt_sub_n;
+  lt_chain.set = 0;
+  if (n >= LT_SUB_DEPTH || !lt_sub[n].on || constant < 0 || !tcc_state->ir || !tcc_state->ir->lt_on)
+    return;
+  if (constant && (k < 0 || k > 0xffff))
+    return;
+  char ix[24];
+  if (constant)
+    snprintf(ix, sizeof ix, "[%d]", (int)k);
+  else
+    pstrcpy(ix, sizeof ix, "[]");
+  pstrcpy(lt_chain.name, sizeof lt_chain.name, get_tok_str(lt_sub[n].ntok, NULL));
+  pstrcat(lt_chain.name, sizeof lt_chain.name, ix);
+  lt_chain.cum = lt_sub[n].cum + (constant ? (int)k * lt_sub[n].elsize : 0);
+  lt_chain.esize = lt_sub[n].esize;
+  lt_chain.ixsize = constant ? 0 : lt_sub[n].elsize;
+  lt_chain.set = 1, lt_chain.vr = vtop->vr, lt_chain.r = (unsigned short)vtop->r, lt_chain.c = vtop->c.i;
+}
+
+/* the name of member TOK from the chain's object (`in.p` for `v->in.p`), a
+   token for the checks' messages; 0 when the member starts the chain */
+static int lt_chain_ntok(int in_chain, int tok)
+{
+  char buf[sizeof lt_chain.name + 72];
+  if (!in_chain || !lt_chain.name[0])
+    return 0;
+  pstrcpy(buf, sizeof buf, lt_chain.name);
+  pstrcat(buf, sizeof buf, ".");
+  pstrcat(buf, sizeof buf, get_tok_str(tok, NULL));
+  return tok_alloc(buf, (int)strlen(buf))->tok;
+}
 
 /* yasc register fields: the member accesses of this statement that named a
    `w1c` field (whole: not a bit-field) -- vstore notes a store to one.  More
@@ -721,10 +877,13 @@ static void yasc_note_tagged(int tu, int m)
     tcc_ir_note_tagged(tcc_state->ir, 0, -1, 0, NULL, tu, m, line); /* not followed: said */
 }
 
+static int unary_member_tok; /* the member unary_member named last */
+
 static __attribute__((noinline)) int unary_member(int addr_operand)
 {
   Sym *s;
-  int qualifiers, cumofs, arrow = tok == TOK_ARROW, name_read = 0;
+  int qualifiers, arrow = tok == TOK_ARROW, name_read = 0;
+  tcc_size_t cumofs; /* the member's offset: 64-bit on LP64 */
   int member_flex = 0; /* -Warray-bounds: it named a flexible-like array */
   /* yasc: `obj.method(...)` or `p->method(...)` (decl/method.c) */
   {
@@ -751,7 +910,7 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* -Waddress-of-packed-member: `a.b.c` -- what `a.b` guaranteed */
   int pm_base_align = 0;
   CType pm_base_st = {0, NULL};
-  if (!arrow && packed_member_last.set && tcc_warn_wanted(warn_address_of_packed_member) &&
+  if (!arrow && packed_member_last.set && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) &&
       packed_member_is_vtop())
     pm_base_align = packed_member_last.align, pm_base_st = packed_member_last.st;
   /* field */
@@ -767,8 +926,16 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* expect pointer on structure */
   if (!name_read)
     next();
+  /* a yasc_src's file / func / module are its header's (builtin/misc.c) */
+  if (yasc_src_header_member(tok))
+    qualifiers = vtop->type.t & (VT_CONSTANT | VT_VOLATILE);
+  /* yasc `alias st_atime = st_atim.tv_sec;` in the struct: the path */
+  if (yasc_nb_member_aliases)
+    yasc_member_alias_use(&vtop->type);
   CType struct_type = vtop->type; /* save before find_field/type changes */
-  s = find_field(&vtop->type, tok, &cumofs);
+  unary_member_tok = tok;          /* `p->arr[i] = v` names arr (unary) */
+  int via_anon_union = 0;          /* the field was reached through an anonymous union member */
+  s = find_field(&vtop->type, tok, &cumofs, &via_anon_union);
   if (s && s->a.attr_facts)
     attr_deprecated_use(s); /* a deprecated member */
   /* 64-bit deref alignment tracking: the member access is possibly
@@ -778,6 +945,7 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
    * mark is consumed by svalue_to_iroperand to keep 64-bit accesses off
    * the LDRD/STRD path, which faults on unaligned addresses. */
   int member_underaligned;
+  const int base_underaligned = vtop->underaligned;
   {
     int salign;
     type_size(&struct_type, &salign);
@@ -790,8 +958,9 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
    * above — the array-member offset arithmetic below mutates this SValue
      in place but never rebuilds it. */
   /* the access chain crossed a union: this member, or one it is part of
-     (`x.u.st.p`); `->` starts a new chain (indir() left no mark) */
-  const int via_union = IS_UNION(struct_type.t) || vtop->union_member;
+     (`x.u.st.p`), or one find_field reached through an anonymous union
+     member; `->` starts a new chain (indir() left no mark) */
+  const int via_union = IS_UNION(struct_type.t) || vtop->union_member || (via_anon_union & 1);
   /* where this member's struct starts in the object the chain began at */
   const int lt_in_chain = !arrow && lt_chain.set && vtop->vr == lt_chain.vr &&
                           (unsigned short)vtop->r == lt_chain.r && vtop->c.i == lt_chain.c;
@@ -806,15 +975,20 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   const int chain_untagged =
       tcc_state->yasc && ((!arrow && yasc_chain_untagged(vtop)) || (IS_UNION(struct_type.t) && ytm < 0));
   const int chain_tagged = tcc_state->yasc && (ytm >= 0 || (!arrow && yasc_tchain_is(vtop)));
-  if (IS_UNION(struct_type.t))
+  if (via_union)
     vtop->union_member = 1;
   /* -Warray-bounds: a trailing array member is taken as flexible (as gcc
      does), unless it has two or more elements and the struct is a named
      object, not reached through a pointer */
-  if (s && (s->type.t & VT_ARRAY) && !s->next)
+  if (s && (s->type.t & VT_ARRAY) && !s->next && !(via_anon_union & 2))
     member_flex = arrow || (s->type.t & VT_VLA) || s->type.ref->c <= 1 ||
                   !((vtop->r & VT_LVAL) && ((vtop->r & VT_VALMASK) == VT_LOCAL ||
                                             (vtop->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM)));
+  /* A struct `?:` temp base: pin its slot before the address below
+   * replaces the VT_LOCAL entry with a LEA vreg, so a later temp in the
+   * same full expression cannot reuse it while this member's pointer is
+   * still live. */
+  pin_cond_temp_slot(vtop);
   /* add field offset to pointer */
   if (struct_has_vla_member(&vtop->type) && (vtop->r & VT_VALMASK) == VT_LOCAL)
   {
@@ -824,6 +998,10 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
        or not (e.g. from declaration context). */
     vtop->type = char_pointer_type;
     vtop->r |= VT_LVAL;
+    /* the pointer as a value: for a member at offset 0 the `+ 0` below
+       folds away, and the slot itself became the member (`s.a = 'A'`
+       overwrote the data pointer) */
+    gv(RC_INT);
   }
   else
   {
@@ -834,86 +1012,35 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
      compile-time cumofs does not account for VLA field sizes and we
      must compute the full offset dynamically at runtime. */
   {
-    int has_preceding_vla = 0;
-    if ((struct_type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&struct_type) &&
-        struct_type.ref->type.t != VT_UNION)
-    {
-      Sym *f;
-      for (f = sym_first(struct_type.ref); f && f != s; f = f->next)
-      {
-        if (f->type.t & VT_VLA)
-        {
-          has_preceding_vla = 1;
-          break;
-        }
-      }
-    }
+    const int has_preceding_vla = (struct_type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&struct_type) &&
+                                  vla_offset_is_variable(&struct_type, s);
     if (has_preceding_vla)
     {
-      /* Walk all fields in order, computing the cumulative byte
-         offset at runtime.  For each field we align to its
-         required alignment, then (unless it is the target) add
-         its runtime or compile-time size. */
-      Sym *f;
-      vpushi(0); /* running integer offset */
-      for (f = sym_first(struct_type.ref); f; f = f->next)
-      {
-        int f_align, f_size;
-        if (f->type.t & VT_VLA)
-        {
-          f_size = 0; /* determined at runtime */
-          type_size(&f->type.ref->type, &f_align);
-        }
-        else
-        {
-          f_size = type_size(&f->type, &f_align);
-          if (f_size < 0)
-            f_size = 0;
-        }
-        /* honour explicit alignment attribute on the field */
-        if (f->a.aligned)
-        {
-          int ea = 1 << (f->a.aligned - 1);
-          if (ea > f_align)
-            f_align = ea;
-        }
-        /* runtime: offset = (offset + align-1) & -align */
-        if (f_align > 1)
-        {
-          vpushi(f_align - 1);
-          gen_op('+');
-          vpushi(~(f_align - 1));
-          gen_op('&');
-        }
-        if (f == s)
-          break; /* aligned to target field — done */
-        /* add this field's size to the running offset */
-        if (f->type.t & VT_VLA)
-        {
-          vset(&int_type, VT_LOCAL | VT_LVAL, f->type.ref->c);
-        }
-        else
-        {
-          vpushi(f_size);
-        }
-        gen_op('+');
-      }
+      vpush_vla_struct_offset(&struct_type, s);
       gen_op('+'); /* pointer + computed_offset */
     }
     else
     {
+#if PTR_SIZE == 8
+      vpushll(cumofs);
+#else
       vpushi(cumofs);
+#endif
       gen_op('+');
     }
   }
   /* change type to field type, and set to lvalue */
   vtop->type = s->type;
   vtop->type.t |= qualifiers;
-  /* yasc: a member through a union holds what another member wrote, as far
-     as the checks know (yasc_union_member_end after the member's name).
-     The mark is kept for the members below it: the offset arithmetic above
-     may have rebuilt the value (yasc only, so regular C compiles as before). */
-  if (via_union && tcc_state->yasc)
+  /* The mark must survive the offset arithmetic above: for a member not at
+     offset 0 on a register base the arithmetic ends in tcc_ir_gen_i(), which
+     rebuilds the value with r = 0 and drops union_member with it (a member at
+     offset 0, or on a symbol base, takes an in-place path that keeps it --
+     re-setting is idempotent).  Without this a union-member access at a
+     nonzero offset reaches put.c unmarked and is classified as a pointer read
+     / non-pointer write it must not be (docs/bugs/anon-union-member-not-marked-union.md).
+     yasc reads the mark too (yasc_union_member_end after the member's name). */
+  if (via_union)
     vtop->union_member = 1;
   const int yasc_union = chain_untagged && yasc_type_holds_annotated(&s->type, 0, 0);
   if (ytm >= 0 && tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted)
@@ -928,6 +1055,12 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
    * SValue into pointer decay and gen_op('+') propagates it, so
    * packed->arr[i] still reaches the deref marked. */
   vtop->underaligned = member_underaligned;
+  /* The member's declared alignment (_Alignas / aligned attribute), which the
+   * member's type does not carry: __alignof__ of this lvalue reads it here
+   * (the __alignof__ site cannot reach the field's sym from the member's
+   * type).  Set (or cleared) on every access, like the marks above: the base
+   * may itself have been a marked member. */
+  vtop->member_align = (s && s->a.aligned) ? (1 << (s->a.aligned - 1)) : 0;
   /* A scalar member of a big-endian scalar_storage_order aggregate, or an
    * array of them, is stored byte-reversed.  Set (or cleared) on every
    * access, like the alignment mark: the base may itself have been one. */
@@ -940,11 +1073,13 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   /* ... and so is an `int owned(close) maybe fd` handle member: maybe
      there is "may be < 0", refined by the handle tests (LT_MEMBER_HANDLE) */
   /* ... and an owned member that is never null, for ownership only
-     (LT_MEMBER_NOTMAYBE: no null checks) */
+     (LT_MEMBER_NOTMAYBE: no null checks), and a view pointer member that is
+     never null (a plain one: `struct s { char *p; }`), so that null stored
+     in either is said */
   const int lt_q = type_yasc(&s->type);
-  const int lt_followed = !yasc_union &&
-                          ((s->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || type_is_handle(&s->type)) &&
-                          !(lt_q & YASC_UNCHECKED) && (lt_q & (YASC_MAYBE | YASC_OWNED));
+  const int lt_ptr = (s->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR;
+  const int lt_followed = !yasc_union && (lt_ptr || type_is_handle(&s->type)) && !(lt_q & YASC_UNCHECKED) &&
+                          ((lt_q & (YASC_MAYBE | YASC_OWNED)) || (lt_ptr && (lt_q & YASC_VIEW)));
   const int lt_kind = ((lt_q & YASC_OWNED) ? LT_MEMBER_OWNED : 0) | (type_is_handle(&s->type) ? LT_MEMBER_HANDLE : 0) |
                       (!(lt_q & YASC_MAYBE) ? LT_MEMBER_NOTMAYBE : 0);
   if (tcc_state->ir && tcc_state->ir->lt_on && (struct_type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT)
@@ -952,19 +1087,36 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   if (lt_base_esize >= 0)
     lt_esize = lt_base_esize; /* the outermost object's */
   const int lt_cum = lt_base_cum + cumofs;
+  /* in an element at a variable index (`v->arr[i].p`): the element's size */
+  const int lt_ix = lt_in_chain ? lt_chain.ixsize : 0;
+  if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted &&
+      (struct_type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT)
+  {
+    int ma, ms = type_size(&s->type, &ma);
+    if (ms > 0)
+      tcc_ir_lt_note_rmember(tcc_state->ir, tcc_state->ir->next_instruction_index, cumofs, ms);
+  }
   if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && lt_followed &&
       (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
-    tcc_ir_lt_note_member(tcc_state->ir, vtop->vr, lt_cum, s->v & ~SYM_FIELD, lt_kind, lt_esize);
+    tcc_ir_lt_note_member(tcc_state->ir, vtop->vr, lt_cum, s->v & ~SYM_FIELD,
+                          lt_chain_ntok(lt_in_chain, s->v & ~SYM_FIELD), lt_kind | (lt_ix ? LT_MEMBER_INNER_IX : 0),
+                          lt_ix ? lt_ix : lt_esize);
   /* ... of a global struct (`g.next`): the address is a symbol plus an
      offset, used in place */
-  else if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && lt_followed &&
+  else if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && lt_followed && !lt_ix &&
            (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM) && vtop->sym)
-    tcc_ir_lt_note_gmember(tcc_state->ir, vtop->sym, (int)vtop->c.i, s->v & ~SYM_FIELD, lt_kind, lt_cum, lt_esize);
+    tcc_ir_lt_note_gmember(tcc_state->ir, vtop->sym, (int)vtop->c.i, s->v & ~SYM_FIELD,
+                           lt_chain_ntok(lt_in_chain, s->v & ~SYM_FIELD), lt_kind, lt_cum, lt_esize);
   /* ... and a borrows(member) member: reads of it are checked against
      its source member being freed or changed */
   if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && !yasc_union && type_borrows_field(&s->type) >= 0 &&
       (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
     tcc_ir_lt_note_field_load(tcc_state->ir, vtop->vr, type_borrows_field(&s->type));
+  /* ... and a member others borrow from: their entries are this function's */
+  if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && tcc_state->yasc && yasc_field_borrows(0) &&
+      (struct_type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && struct_type.ref &&
+      (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
+    yasc_note_field_sources(struct_type.ref, s->v & ~SYM_FIELD, vtop->vr);
   uv_last = UV_VALUE;
   /* an array (or VLA) is never an lvalue */
   if (!(vtop->type.t & (VT_ARRAY | VT_VLA)))
@@ -981,7 +1133,13 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   if (tcc_state->ir && tcc_state->ir->lt_on)
   {
     lt_chain.set = 1, lt_chain.vr = vtop->vr, lt_chain.r = (unsigned short)vtop->r, lt_chain.c = vtop->c.i;
-    lt_chain.cum = lt_cum, lt_chain.esize = lt_esize;
+    lt_chain.cum = lt_cum, lt_chain.esize = lt_esize, lt_chain.ixsize = lt_ix;
+    /* this member's name from the object; a chain begins again at `->` */
+    if (!lt_in_chain)
+      lt_chain.name[0] = 0;
+    if (lt_chain.name[0])
+      pstrcat(lt_chain.name, sizeof lt_chain.name, ".");
+    pstrcat(lt_chain.name, sizeof lt_chain.name, get_tok_str(s->v & ~SYM_FIELD, NULL));
   }
   /* ... and the tag of one: `switch (v->k)` */
   yasc_last_tag.set = 0;
@@ -1002,8 +1160,10 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
         yasc_last_tag.vr = vtop->vr, yasc_last_tag.r = (unsigned short)vtop->r, yasc_last_tag.c = vtop->c.i;
         break;
       }
-  if (member_underaligned && tcc_warn_wanted(warn_address_of_packed_member))
+  if (member_underaligned && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc))
     packed_member_note(&struct_type, s, cumofs, pm_base_align, &pm_base_st);
+  if (s && (s->type.t & VT_ARRAY) && !(s->type.t & VT_VLA) && (tcc_warn_wanted(warn_cast_align) || tcc_state->yasc))
+    array_member_note(&struct_type, cumofs, base_underaligned);
   if (member_flex && tcc_state->warn_array_bounds)
     fe_note_flex_member(); /* `s.tail + 4` is not checked either */
   if (uu_base)
@@ -1032,6 +1192,8 @@ typedef struct SubscriptState
   int pm_align;      /* struct and what its place guarantees, when pm_set */
   unsigned char flex, addr_operand, uu_nr, pm_set;
   unsigned char via_union; /* yasc: an array member reached through a union */
+  unsigned lval_tok : 24;  /* fe_lval_tok of the base, which the index's parse moves (in
+                              the padding: unary_subscript is on the parser's recursion) */
 } SubscriptState;
 
 /* The index of base[index] while __builtin_object_size follows a pointer:
@@ -1055,6 +1217,10 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
   char bounds_type[64];
   int pm_k = ss->pm_set && fe_int_const(vtop), big;
   int64_t pm_idx = pm_k ? fe_const_value(vtop, &big) : 0;
+  /* -Wlifetime: the member chain goes on through the element */
+  const int lt_k = fe_int_const(vtop) && !is_vector_type(&vtop[-1].type) ? 1 : 0;
+  const int lt_kind = is_vector_type(&vtop[-1].type) ? -1 : lt_k;
+  const int64_t lt_idx = lt_k ? fe_const_value(vtop, &big) : 0;
   if (tcc_state->warn_array_bounds && !flex && fe_eval_checks_wanted() && !(nocode_wanted & CODE_OFF_BIT))
     bounds_n = fe_subscript_bounds(&bounds_idx, bounds_type, sizeof bounds_type);
   /* ... and a loop's last trip: a[i] for (i = 0; i <= N; i++) (objsize.c) */
@@ -1063,7 +1229,7 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
   if (is_vector_type(&vtop[-1].type))
   {
     /* GCC vector subscript: vec[i] -> element of the vector. */
-    gen_vec_subscript();
+    gen_vec_subscript(addr_operand);
   }
   else
   {
@@ -1089,11 +1255,17 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
     if (tcc_state->ir && tcc_state->ir->ab_on && !flex && !nocode_wanted && !tcc_state->in_inline_expansion &&
         fe_eval_checks_wanted())
       ab_site = fe_ab_site_begin();
-    gen_op('+');
+    {
+      int saved_subscript_decay = const_init_subscript_decay;
+      const_init_subscript_decay = 1;
+      gen_op('+');
+      const_init_subscript_decay = saved_subscript_decay;
+    }
     if (ab_site >= 0)
       tcc_ir_ab_site_mid(tcc_state->ir, ab_site);
     indir();
   }
+  lt_sub_end(lt_kind, lt_idx);
   if (ss->uu_base)
     unused_part_end(ss->uu_base, ss->uu_nr, 1);
   if (ss->pm_set)
@@ -1129,6 +1301,24 @@ static __attribute__((noinline)) void unary_subscript_end(const SubscriptState *
   uv_last = UV_VALUE;
 }
 
+static __attribute__((noinline)) int unary_subscript_yasc(const SubscriptState *ss)
+{
+  ObjRec os_saved = objsize_rec;
+  const int os_ctx = objsize_ctx;
+  objsize_ctx = 0;
+  const int done = yasc_subscript();
+  objsize_ctx = os_ctx;
+  objsize_rec = os_saved;
+  if (done)
+  {
+    lt_sub_end(-1, 0);
+    fe_lval_tok = ss->lval_tok;
+    if (ss->uu_base)
+      unused_part_end(ss->uu_base, ss->uu_nr, 1);
+  }
+  return done;
+}
+
 /* The postfix '[' of unary(): base[index].  FLEX: the base is a
    flexible-like array member; ADDR_OPERAND: the operand of '&'.  Its frame
    is on the recursive path of an index expression: what the rest needs
@@ -1144,40 +1334,36 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
   ss.addr_operand = addr_operand;
   ss.via_union = tcc_state->yasc && (vtop->type.t & VT_ARRAY) && yasc_chain_untagged(vtop) &&
                  yasc_type_holds_annotated(&vtop->type, 0, 0);
+  /* plain C: an element of an array member of a union is still reached through the union (the alias class of
+     its access depends on it: ir_put_lvalue_reads_pointer) */
+  const int c_via_union = !tcc_state->yasc && (vtop->type.t & VT_ARRAY) && vtop->union_member;
   const int sub_tagged = tcc_state->yasc && (vtop->type.t & VT_ARRAY) && yasc_tchain_is(vtop);
   const int sub_untagged = tcc_state->yasc && yasc_chain_untagged(vtop);
   /* -Waddress-of-packed-member: an element of a packed array member
      (`&p->arr[i]`, `&p->items[i].x`) is no better aligned than it */
   ss.pm_set = packed_member_last.set && (vtop->type.t & VT_ARRAY) &&
-              tcc_warn_wanted(warn_address_of_packed_member) && packed_member_is_vtop();
+              (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) && packed_member_is_vtop();
   ss.pm_align = 0;
   ss.pm_st.t = 0, ss.pm_st.ref = NULL;
   if (ss.pm_set)
     ss.pm_st = packed_member_last.st, ss.pm_align = packed_member_last.align;
   ss.uu_nr = 0;
   ss.uu_base = tcc_state->unused_on ? unused_part_begin(&ss.uu_nr, 1) : NULL; /* `a[i] = 0` */
+  ss.lval_tok = fe_lval_tok;
+  lt_sub_begin();
   next();
   /* yasc: s[i] of a slice, and slicing x[a:b]; the index is not the
      pointer __builtin_object_size follows (subscript_index_objsize) */
   if (tcc_state->yasc)
   {
-    ObjRec os_saved = objsize_rec;
-    const int os_ctx = objsize_ctx;
-    objsize_ctx = 0;
-    const int done = yasc_subscript();
-    objsize_ctx = os_ctx;
-    objsize_rec = os_saved;
-    if (done)
-    {
-      if (ss.uu_base)
-        unused_part_end(ss.uu_base, ss.uu_nr, 1);
+    if (unary_subscript_yasc(&ss))
       return;
-    }
   }
   else if (objsize_ctx)
     subscript_index_objsize();
   else
     gexpr();
+  fe_lval_tok = ss.lval_tok;
   unary_subscript_end(&ss);
   /* `v->u.arr[i].p`: the chain goes on through the element */
   if (tcc_state->yasc)
@@ -1187,19 +1373,76 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
     vtop->union_member = 1;
     yasc_union_member_end(addr_operand);
   }
+  else if (c_via_union)
+    vtop->union_member = 1;
+}
+
+/* yasc: how the lvalue the last unary() left was reached -- FE_LVAL_ELEM
+   (`a[i]`), FE_LVAL_DEREF (`*p`), else 0 -- and the name it starts from:
+   `= ...` asks the lifetime check about a null stored there (infix.c).
+   Set as each part of it is parsed, after what nests in it: no local of
+   unary()'s on the parser's recursion (tests/selfhost/test_parser_stack_frames.py) */
+int fe_lval_kind, fe_lval_tok;
+
+/* `-x` of a half-precision scalar, computed in float.  Out of line, as
+ * unary_plus: no frame growth on the recursive parse path. */
+static __attribute__((noinline)) void half_negate(void)
+{
+  CType orig = vtop->type;
+  gen_cast_s(VT_FLOAT);
+  gen_opif(TOK_NEG);
+  gen_cast(&orig);
+}
+
+/* `+x`: 0 + x for an integer; no arithmetic for a floating, vector or complex
+ * operand (-0.0 stays), but still an unqualified rvalue. */
+static __attribute__((noinline)) void unary_plus(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  int fp_vector = 0;
+  if ((vtop->type.t & VT_VECTOR) && vtop->type.ref)
+  {
+    const int et = vtop->type.ref->type.t & VT_BTYPE;
+    fp_vector = is_float(et) || et == VT_HALF || et == VT_BF16;
+  }
+  if (fp_vector || (vtop->type.t & VT_COMPLEX))
+    vtop->not_lvalue = 1;
+  else if (!is_float(vtop->type.t) && bt != VT_HALF && bt != VT_BF16)
+  {
+    vpushi_of_type(&vtop->type, 0);
+    gen_op('+');
+    return;
+  }
+  else if (vtop->r & VT_LVAL)
+    gv(RC_TYPE(vtop->type.t));
+  vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
 }
 
 ST_FUNC HOT void unary(void)
 {
+  /* `__extension__ -z`, `__extension__ &a[1]`: the operator is the one after it, handled by the arms below */
+  while (tok == TOK_EXTENSION)
+    next();
+  /* yasc `alias f = __builtin_x`: a use of F reads as the builtin, a call of
+     `alias f(a, b) = g(b, a)` as `g((b), (a))` (decl/module.c) */
+  if (yasc_nb_tok_aliases && tok >= TOK_IDENT)
+  {
+    const int i = yasc_tok_alias_find(tok);
+    if (i >= 0)
+      yasc_tok_alias_use(i);
+  }
+  fe_lval_kind = 0, fe_lval_tok = tok >= TOK_UIDENT ? tok : 0;
   /* This is the operand of '&': it stays the lvalue it names -- indir()
      folds no load into a constant, a __rodata_relative pointer stays a word.
      The flag is the caller's: the expressions nested in this one get 0. */
   const int addr_operand = unary_addr_operand;
+  int paren_flex = 0;
   const int saved_keep_lvalue = indir_keep_lvalue;
   unary_addr_operand = 0;
   indir_keep_lvalue = addr_operand;
   /* a new operand: the last packed member access is not what it will leave */
   packed_member_last.set = 0;
+  array_member_last.set = 0;
 
   /* generate line number info */
   if (debug_modes)
@@ -1211,6 +1454,12 @@ ST_FUNC HOT void unary(void)
       yasc_unary())
   {
     uv_effects++, uv_last = UV_EFFECT;
+    goto postfix;
+  }
+  /* yasc: cast<...>(x), unsafe_cast<...>(x) (type/yasc_cast.c) */
+  if (tcc_state->yasc && (tok == TOK_cast || tok == TOK_unsafe_cast) && yasc_cast_expr())
+  {
+    uv_last = UV_VALUE;
     goto postfix;
   }
   /* yasc: move(p), borrow(p) */
@@ -1232,6 +1481,7 @@ ST_FUNC HOT void unary(void)
       fe_check_deref_bounds(addr_operand); /* `*(a + 4)` */
     indir();
     uv_last = UV_VALUE;
+    fe_lval_kind = FE_LVAL_DEREF; /* the operand's name stays */
     goto postfix;
   case '!':
     next();
@@ -1255,7 +1505,21 @@ ST_FUNC HOT void unary(void)
   case '-':
     next();
     unary();
-    if (is_float(vtop->type.t))
+    /* A complex operand keeps its own complex type: gen_complex_negate
+       negates both parts in the element type, for integer and floating
+       complex alike (0 - z with an int zero gave _Complex int). */
+    if (vtop->type.t & VT_COMPLEX)
+      gen_complex_negate();
+    else if ((vtop->type.t & VT_VECTOR) && vtop->type.ref &&
+             (is_float(vtop->type.ref->type.t) ||
+              (vtop->type.ref->type.t & VT_BTYPE) == VT_HALF ||
+              (vtop->type.ref->type.t & VT_BTYPE) == VT_BF16))
+    {
+      gen_vec_fneg();
+    }
+    else if ((vtop->type.t & VT_BTYPE) == VT_HALF || (vtop->type.t & VT_BTYPE) == VT_BF16)
+      half_negate();
+    else if (is_float(vtop->type.t))
     {
       gen_opif(TOK_NEG);
     }
@@ -1263,7 +1527,7 @@ ST_FUNC HOT void unary(void)
     {
       fe_check_neg();
       fe_narrow_pend_begin(NULL); /* -Wconversion: `uc = -uc` is quiet, as gcc */
-      vpushi(0);
+      vpushi_of_type(&vtop->type, 0); /* of the operand's type: see vstack.c */
       vswap();
       if (!(tcc_state->sanitize && ubsan_gen_neg()))
         gen_op('-');
@@ -1280,7 +1544,9 @@ ST_FUNC HOT void unary(void)
     }
     else
     {
-      vpushi(-1);
+      /* ~ of the promoted operand: a bit-precise one is not promoted, so the
+         -1 it is xor-ed with stands in that type (see vstack.c) */
+      vpushi_of_type(&vtop->type, -1);
       gen_op('^');
     }
     uv_last = UV_VALUE;
@@ -1290,11 +1556,10 @@ ST_FUNC HOT void unary(void)
     unary();
     if ((vtop->type.t & VT_BTYPE) == VT_PTR)
       tcc_error("pointer not accepted for unary plus");
-    if (!is_float(vtop->type.t))
-    {
-      vpushi(0);
-      gen_op('+');
-    }
+    /* A complex operand keeps its own complex type: 0 + z would convert a
+       narrow integer complex to _Complex int (floating complex is already a
+       no-op here, as 0 + z would also turn -0.0 into +0.0). */
+    unary_plus();
     uv_last = UV_VALUE;
     goto postfix;
   case '&':
@@ -1302,8 +1567,12 @@ ST_FUNC HOT void unary(void)
     int packed;
     next();
     unary_addr_operand = 1;
+    addr_operands++;
     unary();
-    packed = packed_member_last.set && tcc_warn_wanted(warn_address_of_packed_member) && packed_member_is_vtop();
+    addr_operands--;
+    if ((vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL))
+      self_rel_addr_error();
+    packed = packed_member_last.set && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) && packed_member_is_vtop();
     unary_take_address();
     vtop->packed_addr = packed;
     if (packed)
@@ -1315,7 +1584,8 @@ ST_FUNC HOT void unary(void)
   case '(':
     if (unary_paren())
       goto done;
-    goto postfix;
+    paren_flex = (vtop->type.t & VT_ARRAY) && vtop->type.ref == flex_member_ref;
+    goto postfix; /* `(*p)`: what the expression inside left */
   default:
     break;
   }
@@ -1325,12 +1595,16 @@ ST_FUNC HOT void unary(void)
        have effects; sizeof, _Alignof, _Generic and constants do not */
     const int t0 = tok;
     uv_ident = 0;
+    /* a new object: the member chain of an earlier expression ends (the
+       next `g.p` is not a member of the last one's `g.p`) */
+    lt_chain.set = 0;
     if (unary_primary())
       goto done;
     if (t0 < TOK_UIDENT ? !TOK_HAS_VALUE(t0) : uv_ident != t0)
     {
       if (t0 == TOK_SIZEOF || t0 == TOK_ALIGNOF1 || t0 == TOK_ALIGNOF2 || t0 == TOK_ALIGNOF3 || t0 == TOK_GENERIC ||
-          t0 == TOK_LAND || t0 == TOK_builtin_constant_p || t0 == TOK_builtin_types_compatible_p)
+          t0 == TOK_LAND || t0 == TOK_builtin_constant_p || t0 == TOK_builtin_types_compatible_p ||
+          t0 == TOK_REAL || t0 == TOK_REAL_GCC || t0 == TOK_IMAG || t0 == TOK_IMAG_GCC || t0 == TOK_EXTENSION)
         uv_last = UV_VALUE;
       else
         uv_effects++, uv_last = UV_EFFECT;
@@ -1339,7 +1613,7 @@ ST_FUNC HOT void unary(void)
 
 postfix:
   /* post operations */
-  int member_flex = 0; /* -Warray-bounds: the last '.'/'->' named a flexible-like array */
+  int member_flex = paren_flex; /* -Warray-bounds: the last '.'/'->' named a flexible-like array */
   while (1)
   {
     const int flex = member_flex;
@@ -1352,6 +1626,9 @@ postfix:
       if (tok == TOK_ARROW || tok == '[' || tok == '(')
         rodata_rel_rvalue();
     }
+    /* a yasc_src name (@src(), builtin/misc.c): const, only ever read */
+    if ((vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL) && (tok == TOK_ARROW || tok == '[' || tok == '('))
+      self_rel_rvalue();
     if (tok == TOK_INC || tok == TOK_DEC)
     {
       Sym *lhs = unused_lhs();
@@ -1364,21 +1641,26 @@ postfix:
     {
       next();
       yasc_slice_member(); /* s.ptr, s.len */
+      fe_lval_kind = 0;
     }
     else if (tok == '.' || tok == TOK_ARROW)
     {
       const int mf = unary_member(addr_operand);
+      fe_lval_kind = 0, fe_lval_tok = unary_member_tok;
       if (mf < 0)
         continue;
       member_flex = mf;
+      flex_member_ref = mf && (vtop->type.t & VT_ARRAY) ? vtop->type.ref : NULL;
     }
     else if (tok == '[')
     {
       unary_subscript(flex, addr_operand);
+      fe_lval_kind = FE_LVAL_ELEM;
     }
     else if (tok == '(')
     {
       unary_funcall();
+      fe_lval_kind = 0;
       uv_effects++, uv_last = UV_EFFECT;
     }
     else
@@ -1395,4 +1677,6 @@ done:
       rodata_rel_store_error();
     rodata_rel_rvalue();
   }
+  if (!addr_operand && (vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL))
+    self_rel_rvalue();
 }

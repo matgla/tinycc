@@ -9,6 +9,7 @@ in the new layout.
 
 import functools
 import re
+import shutil
 import subprocess
 from struct import pack_into, unpack_from
 from pathlib import Path
@@ -1036,6 +1037,18 @@ def test_shared_library_input_definition_of_linker_symbol_stays_exported(tinycc_
 
 @pytest.mark.linker
 @pytest.mark.linker_section
+def test_asm_set_boundary_symbols_are_kept(tinycc_root):
+    src = LINKER_DIR / "sections" / "17_asm_set_boundary_symbols.c"
+    out = BUILD_DIR / "sections" / "17_asm_set_boundary_symbols.elf"
+    result, cmd = _gc_link(tinycc_root, [src], out, ["-Wl,-e,entry", "-Wl,-oformat=elf32-littlearm"])
+    assert result.returncode == 0, f"link failed: {cmd}\n{result.stdout}\n{result.stderr}"
+    syms = {s["name"]: s for s in _readelf_syms(out)}
+    assert int(syms["_edata"]["value"], 16) == 0x1234
+    assert int(syms["__text_end__"]["value"], 16) == 0x5678
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
 def test_gc_sections_per_object_data(tinycc_root):
     """Each object's .data/.rodata/.bss is its own GC node.
 
@@ -1700,10 +1713,9 @@ def test_segment_sizes_stop_at_file_contents():
     in it (zero fill over the .text after the vector table)."""
     obj = _compile_to_object("15_segment_sizes", "sections")
     elf = BUILD_DIR / "sections" / "15_segment_sizes.elf"
-    # linked as tests/ir_tests/qemu/mps2-an505 links (no -static: with it the
-    # orphan .got lands after .bss in .data's segment, docs/bugs/
-    # linker_static_got_after_bss.md)
-    extra = ["-Wl,-oformat=elf32-littlearm", "-T", str(LINKER_DIR / "sections" / "15_segment_sizes.ld")]
+    # -static: the orphan .got must not land after .bss in .data's segment,
+    # where its file offset was .bss's and a loader put its bytes at .bss
+    extra = ["-static", "-Wl,-oformat=elf32-littlearm", "-T", str(LINKER_DIR / "sections" / "15_segment_sizes.ld")]
     result = _link(ROOT, [obj], elf, extra)
     assert result.returncode == 0, f"link failed: {result.cmd}\n{result.stdout}\n{result.stderr}"
     loads = _readelf_loads(elf)
@@ -1717,6 +1729,17 @@ def test_segment_sizes_stop_at_file_contents():
         )
         assert filesz == file_end - vaddr, f"PT_LOAD at {vaddr:#x}: p_filesz {filesz:#x}, file contents end {file_end:#x}"
         assert memsz == end - vaddr, f"PT_LOAD at {vaddr:#x}: p_memsz {memsz:#x}, sections end {end:#x}"
+    # a section with file contents sits in its segment's file image at the
+    # same distance from the start as in memory
+    phdrs = subprocess.run([READELF, "-lW", str(elf)], stdout=subprocess.PIPE, text=True, errors="replace").stdout
+    for m in re.finditer(r"^\s*LOAD\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x[0-9a-f]+\s+0x([0-9a-f]+)", phdrs, re.M):
+        offset, vaddr, filesz = (int(g, 16) for g in m.groups())
+        for s in sections:
+            addr = int(s["addr"], 16)
+            if s["type"] != "NOBITS" and vaddr <= addr < vaddr + filesz:
+                assert int(s["off"], 16) - offset == addr - vaddr, (
+                    f"{s['name']} at {addr:#x}: file offset {s['off']}, segment {offset:#x} at {vaddr:#x}"
+                )
     # what a loader writes at the load addresses must not overlap
     images = sorted((paddr, paddr + memsz) for _, paddr, _, memsz in loads if memsz)
     for (a0, a1), (b0, b1) in zip(images, images[1:]):
@@ -1749,3 +1772,181 @@ def test_loadaddr_nonlinear_is_refused():
     result = _link(ROOT, [obj], out, extra)
     assert result.returncode != 0, f"expected a link error: {result.cmd}\n{result.stdout}\n{result.stderr}"
     assert "data_load_rhs: LOADADDR() can only have a constant added to or subtracted from it" in result.stderr
+
+
+@pytest.mark.linker
+@pytest.mark.linker_symbol
+def test_script_symbols_assigned_from_symbols():
+    """`end = __end__;` follows __end__ to its address after layout.  It kept
+    the value __end__ had while the script was parsed (0): the yasos kernel's
+    heap started at a null `end`.  The same for differences, ALIGN(sym, n), a
+    symbol assigned further down, and '.' between output sections."""
+    obj = _compile_to_object("16_symbol_expressions", "sections")
+    elf = BUILD_DIR / "sections" / "16_symbol_expressions.elf"
+    extra = ["-static", "-g", "-Wl,-oformat=elf32-littlearm", "-T", str(LINKER_DIR / "sections" / "16_symbol_expressions.ld")]
+    result = _link(ROOT, [obj], elf, extra)
+    assert result.returncode == 0, f"link failed: {result.cmd}\n{result.stdout}\n{result.stderr}"
+    syms = {s["name"]: int(s["value"], 16) for s in _readelf_syms(elf)}
+    heap = syms["__end__"]
+    assert heap >= syms["__bss_end__"] > 0x20000000 and heap % 8 == 0
+    text = next(s for s in _readelf_sections(elf) if s["name"] == ".text")
+    data = next(s for s in _readelf_sections(elf) if s["name"] == ".data")
+    expected = {
+        "end": heap,
+        "provided": heap,
+        "__heap_start__": heap,
+        "heap_stop": heap + 0x100,
+        "forward": heap + 0x100,
+        "aligned_dot": heap + 0x100,
+        "heap_size": 0x100,
+        "heap_dot_size": 0x100,
+        "end_aligned": ((heap + 0xFF) & ~0xFF) + 0x40,
+        "after_bss": syms["__bss_end__"],
+        "provided_after_bss": syms["__bss_end__"],
+        "data_load_pad": _load_address(elf, syms["__data_start__"]) + 0x100,
+        "reserve": 0x40,
+        "constant": 0x80,
+        # not named by the script: the linker's defaults, after layout
+        "_edata": int(data["addr"], 16) + int(data["size"], 16),
+    }
+    assert {n: hex(syms[n]) for n in expected} == {n: hex(v) for n, v in expected.items()}
+    assert syms["after_text"] >= int(text["addr"], 16) + int(text["size"], 16) - 3
+    assert 0x10000000 < syms["_etext"] <= syms["after_text"]
+    assert syms["_end"] >= syms["__bss_end__"]
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
+@pytest.mark.skipif(not shutil.which("arm-none-eabi-ld"), reason="needs GNU ld")
+def test_ld_script_dot_moves_after_inputs(tmp_path):
+    """`. = . + N` and `. = ALIGN(n)` after input sections move '.' from the end
+    of those inputs, as in GNU ld, and the space is kept: the inputs and the
+    output sections that follow are placed behind it.  '.' was replayed as if
+    the inputs were empty, so the advance was lost in the symbols and nothing
+    was reserved."""
+    obj = _compile_to_object("18_dot_after_inputs", "sections")
+    script = str(LINKER_DIR / "sections" / "18_dot_after_inputs.ld")
+    elf = BUILD_DIR / "sections" / "18_dot_after_inputs.elf"
+    result = _link(ROOT, [obj], elf, ["-static", "-g", "-Wl,-oformat=elf32-littlearm", "-T", script])
+    assert result.returncode == 0, f"link failed: {result.cmd}\n{result.stdout}\n{result.stderr}"
+    gnu = tmp_path / "gnu.elf"
+    subprocess.run(["arm-none-eabi-ld", "-T", script, str(obj), "-o", str(gnu)], check=True, capture_output=True)
+    got, want = ({s["name"]: int(s["value"], 16) for s in _readelf_syms(e)} for e in (elf, gnu))
+    names = [
+        "data0", "data1", "data2", "data3", "data4", "data4_plus", "data5", "bss0", "bss1", "top", "end_pad",
+        "noinit_end", "bss_end", "heap0", "heap1", "words", "tail", "zeroed", "aligned_zeroed",
+    ]
+    assert {n: hex(got[n]) for n in names} == {n: hex(want[n]) for n in names}
+    lma = _load_address(elf, got["data0"])
+    assert _load_address(elf, got["tail"]) - lma == got["tail"] - got["data0"]
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
+@pytest.mark.parametrize(
+    "where, text, ok",
+    [
+        ("sections", 'ASSERT(1 - 1, "must fail")', False),
+        ("sections", 'ASSERT(1, "must hold");', True),
+        ("top", 'ASSERT(limit <= start, "must fail")', False),
+        ("top", 'ASSERT(start <= limit, "must hold")', True),
+        ("sections", 'ASSERT(start == ORIGIN(flash) && limit != start || 0, "must hold")', True),
+        ("sections", 'ASSERT((start > limit ? 0 : 2) >= 3, "must fail")', False),
+        ("sections", 'ASSERT(_start < start, "must fail")', False),
+        ("section", 'ASSERT(. - start <= 4K, "must hold");', True),
+        ("section", 'ASSERT(. - start == 0, "must fail");', False),
+        ("sections", 'x = ASSERT(limit < start, "must fail");', False),
+    ],
+)
+def test_ld_script_assert(tmp_path, where, text, ok):
+    """ASSERT(expr, "message") is checked after layout and stops the link with
+    its message.  It was taken for an output section called ASSERT."""
+    src = tmp_path / "s.c"
+    src.write_text("int _start(void) { return 0; }\n")
+    script = tmp_path / "s.ld"
+    at = {"section": "", "sections": "", "top": "", where: text}
+    script.write_text(
+        "ENTRY(_start)\nMEMORY { flash (rx) : ORIGIN = 0x10000000, LENGTH = 64K }\nSECTIONS\n{\n"
+        f"  .text : {{ start = .; *(.text*) {at['section']} }} > flash\n"
+        f"  limit = ORIGIN(flash) + LENGTH(flash);\n  {at['sections']}\n  after = 7;\n}}\n{at['top']}\n"
+    )
+    obj = tmp_path / "s.o"
+    subprocess.run([str(TCC), "-ccompat", "-c", str(src), "-o", str(obj)], check=True, capture_output=True)
+    elf = tmp_path / "s.elf"
+    result = _link(ROOT, [obj], elf, ["-static", "-g", "-Wl,-oformat=elf32-littlearm", "-T", str(script)])
+    if ok:
+        assert result.returncode == 0, result.stderr
+        assert {s["name"]: int(s["value"], 16) for s in _readelf_syms(elf)}["after"] == 7
+    else:
+        assert result.returncode != 0 and "must fail" in result.stderr, f"{result.returncode}: {result.stderr}"
+
+
+@pytest.mark.linker
+@pytest.mark.linker_symbol
+@pytest.mark.parametrize("strong_first", [None, True, False])
+def test_weak_reference_does_not_extract_archive_member(tmp_path, strong_first):
+    """A weak undefined symbol pulls no member out of an archive (ELF gABI); a
+    strong reference to the same symbol does, whichever object comes first."""
+    files = {
+        "weak.c": "extern int opt(void) __attribute__((weak));\nint _start(void) { return opt ? opt() : 0; }\n",
+        "strong.c": "extern int opt(void);\nint use(void) { return opt(); }\n",
+        "opt.c": "int opt(void) { return 1; }\n",
+    }
+    objs = {}
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+        objs[name] = tmp_path / (name[:-1] + "o")
+        subprocess.run([str(TCC), "-ccompat", "-c", str(tmp_path / name), "-o", str(objs[name])], check=True)
+    lib = tmp_path / "libopt.a"
+    subprocess.run([str(TCC), "-ar", "rcs", str(lib), str(objs["opt.c"])], check=True)
+    order = [objs["weak.c"]]
+    if strong_first is not None:
+        order.insert(0 if strong_first else 1, objs["strong.c"])
+    elf = tmp_path / "w.elf"
+    result = _link(ROOT, order + [lib], elf, ["-static", "-g", "-Wl,-oformat=elf32-littlearm"])
+    assert result.returncode == 0, result.stderr
+    opt = [s for s in _readelf_syms(elf) if s["name"] == "opt"]
+    assert opt and (opt[0]["ndx"] == "UND") == (strong_first is None), opt
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
+def test_ld_script_symbol_assigned_from_symbol_takes_its_final_value(tinycc_root, tmp_path):
+    """`end = __end__;` has no address while the script is parsed: it is copied
+    after layout, inside a section and at top level.  A constant the script
+    assigns to a boundary name stays."""
+    src = tmp_path / "s.c"
+    src.write_text("int zeroed[3];\nint data = 1;\nvoid _start(void) { zeroed[0] = data; }\n")
+    script = tmp_path / "s.ld"
+    script.write_text(
+        "ENTRY(_start)\n"
+        "MEMORY\n"
+        "{\n"
+        "  flash (rx) : ORIGIN = 0x10000000, LENGTH = 64K\n"
+        "  ram (rwx) : ORIGIN = 0x20000000, LENGTH = 64K\n"
+        "}\n"
+        "SECTIONS\n"
+        "{\n"
+        "  .text : { *(.text*) *(.rodata*) } > flash\n"
+        "  .data : { *(.data*) } > ram AT> flash\n"
+        "  .bss : { *(.bss*) *(COMMON) } > ram\n"
+        "  .heap (NOLOAD) : { . = ALIGN(8); __end__ = .; end = __end__; inner = __end__; } > ram\n"
+        "}\n"
+        "_etext = 0x1234;\n"
+        "top = __end__;\n"
+        "again = top;\n"
+    )
+    obj = tmp_path / "s.o"
+    subprocess.run([str(TCC), "-ccompat", *_base_cflags(), "-c", str(src), "-o", str(obj)], check=True)
+    result = _link(tinycc_root, [obj], tmp_path / "s.elf", ["-g", "-static", "-Wl,-oformat=elf32-littlearm", "-T", str(script)])
+    assert result.returncode == 0, result.stderr
+    syms = subprocess.run([READELF, "-sW", str(tmp_path / "s.elf")], stdout=subprocess.PIPE, text=True, check=True)
+    values = {}
+    for line in syms.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[0][:-1].isdigit():
+            values[fields[-1]] = int(fields[1], 16)
+    assert values["__end__"] >= 0x20000000
+    for name in ("end", "inner", "top", "again"):
+        assert values[name] == values["__end__"], (name, values)
+    assert values["_etext"] == 0x1234

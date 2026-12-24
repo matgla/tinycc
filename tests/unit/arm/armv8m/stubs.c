@@ -89,8 +89,11 @@ void *tcc_realloc_at(void *ptr, unsigned long size, const char *file, int line)
   return tcc_realloc(ptr, size);
 }
 
+static void stub_sections_forget(void *ptr);
+
 void tcc_free(void *ptr)
 {
+  stub_sections_forget(ptr);
   free(ptr);
 }
 
@@ -314,12 +317,54 @@ int ind;
  * the data_offset/prev fields they set up themselves. */
 struct Section;
 struct TCCState;
+struct StubSectionEntry
+{
+  const struct TCCState *s1;
+  char name[64];
+  struct Section *sec;
+};
+static struct StubSectionEntry stub_sections[64];
+
+static void stub_sections_forget(void *ptr)
+{
+  size_t i;
+  if (!ptr)
+    return;
+  for (i = 0; i < sizeof(stub_sections) / sizeof(stub_sections[0]); i++)
+  {
+    if (stub_sections[i].sec == ptr)
+      stub_sections[i].sec = NULL;
+  }
+}
+
 struct Section *find_section(struct TCCState *s1, const char *name)
 {
+  size_t i;
   struct Section *sec;
-  (void)s1;
-  (void)name;
+  const char *key = name ? name : "";
+  /* Unnamed/unknown token placeholder "?" must not alias unrelated sections. */
+  if (strcmp(key, "?") != 0)
+  {
+    for (i = 0; i < sizeof(stub_sections) / sizeof(stub_sections[0]); i++)
+    {
+      if (stub_sections[i].sec && stub_sections[i].s1 == s1 && strcmp(stub_sections[i].name, key) == 0)
+        return stub_sections[i].sec;
+    }
+  }
   sec = (struct Section *)tcc_mallocz(1024);
+  if (strcmp(key, "?") != 0)
+  {
+    for (i = 0; i < sizeof(stub_sections) / sizeof(stub_sections[0]); i++)
+    {
+      if (!stub_sections[i].sec)
+      {
+        stub_sections[i].s1 = s1;
+        snprintf(stub_sections[i].name, sizeof(stub_sections[i].name), "%s", key);
+        stub_sections[i].sec = sec;
+        break;
+      }
+    }
+  }
   return sec;
 }
 
@@ -439,6 +484,13 @@ typedef struct CType
 /* From tccgen.c / tccpp.c — global state touched by tcc_ir_put(). */
 int nocode_wanted = 0;
 int yasc_nreg; /* yasc register types in the unit: none */
+/* init/initializer.c: no initializer is being parsed */
+int init_self_on;
+struct SValue;
+void init_self_ir(int op, const struct SValue *src1, const struct SValue *src2, const struct SValue *dest)
+{
+  (void)op, (void)src1, (void)src2, (void)dest;
+}
 struct BufferedFile *file = NULL;
 CType func_old_type;
 
@@ -583,7 +635,7 @@ void *elfsym(void *s)
   return 0;
 }
 
-/* opt_memory.c's entry_store_prop calls read32le() on rodata bytes when
+/* flat/memory passes call read32le() on rodata bytes when
  * expanding a BLOCK_COPY's constant source; hand-built IR tests don't exercise
  * that path but the linker still needs the symbol (--gc-sections keeps it
  * reachable from the pass entry point). Same little-endian semantics as the
@@ -818,4 +870,32 @@ int type_is_errunion(struct CType *type)
 
 void yasc_errunion_misuse(void)
 {
+}
+
+/* global_init_prop.c and const_eval.c ask these of a section before they read
+ * a constant out of it; the unit tests build no label differences and no
+ * relocations there. */
+struct Section;
+int label_diff_pending(struct Section *sec, unsigned long off, int size)
+{
+  (void)sec;
+  (void)off;
+  (void)size;
+  return 0;
+}
+
+int section_range_relocated(struct Section *sec, unsigned off, unsigned len) /* addr_t: 32 bits */
+{
+  (void)sec;
+  (void)off;
+  (void)len;
+  return 0;
+}
+
+/* tccld.c: a symbol of the input objects read by an ASSERT; none here. */
+int find_elf_sym(struct Section *s, const char *name)
+{
+  (void)s;
+  (void)name;
+  return 0;
 }

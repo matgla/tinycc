@@ -196,7 +196,7 @@ UT_TEST(test_noreturn_collapse_self_loop_with_store_collapses)
   UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_dest(ir, store)), 0);
   UT_ASSERT_EQ(utb_op(ir, back), TCCIR_OP_NOP);
   UT_ASSERT_EQ(ir->noreturn, 1);
-  UT_ASSERT_EQ((int)func_ref.f.func_noreturn, 1);
+  UT_ASSERT(sym_func_noreturn(&func_sym));
 
   utb_free(ir);
   reset_state();
@@ -361,7 +361,7 @@ UT_TEST(test_infinite_self_recursion_unconditional_call_collapses)
    * the source's irop_make_imm32(-1, 0, ...) encodes a jump target of 0. */
   UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_dest(ir, call)), 0);
   UT_ASSERT_EQ(ir->noreturn, 1);
-  UT_ASSERT_EQ((int)func_ref.f.func_noreturn, 1);
+  UT_ASSERT(sym_func_noreturn(&func_sym));
 
   utb_free(ir);
   reset_state();

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "ir.h"
@@ -89,11 +99,13 @@ static int ptr_iv_find_init(TCCIRState *ir, int vreg, int preheader_idx,
 {
   for (int j = preheader_idx; j >= 0; j--) {
     IRQuadCompact *q = &ir->compact_instructions[j];
-    if (j < preheader_idx && q->is_jump_target) /* a NOP can be the join */
-      return 0;
     int lval;
     if (!piv_is_def_of(ir, q, vreg, &lval))
+    {
+      if (q->is_jump_target) /* another way in; a NOP can be the join */
+        return 0;
       continue;
+    }
     if (q->op != TCCIR_OP_ASSIGN)
       return 0;
     IROperand src1 = tcc_ir_op_get_src1(ir, q);
@@ -243,10 +255,55 @@ static int piv_fold_substituted_cmp(TCCIRState *ir, int cmp_idx, int exit_target
   return 1;
 }
 
+/* exit_target is reached only by the loop's counted exit: from nowhere else
+ * does a pointer hold init + step * trips there.  The zero-trip guard (its CMP
+ * at GUARD) and a compare of constants that never branches are no way in. */
+static int piv_exit_only_from_loop(TCCIRState *ir, int jmpif_idx, int guard, int exit_target)
+{
+  int lo = exit_target;
+  while (lo > 0 && ir->compact_instructions[lo - 1].op == TCCIR_OP_NOP)
+    lo--;
+  if (tcc_ir_hidden_entry(ir, lo, exit_target))
+    return 0;
+  if (lo > 0 && lo - 1 != jmpif_idx)
+  {
+    int op = ir->compact_instructions[lo - 1].op;
+    if (op != TCCIR_OP_JUMP && op != TCCIR_OP_RETURNVALUE && op != TCCIR_OP_RETURNVOID && op != TCCIR_OP_TRAP)
+      return 0;
+  }
+  for (int k = 0; k < ir->next_instruction_index; k++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[k];
+    if ((q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF) || k == jmpif_idx || (guard >= 0 && k == guard + 1))
+      continue;
+    int t = (int)tcc_ir_op_dest_imm(ir, q);
+    if (t < lo || t > exit_target)
+      continue;
+    if (q->op == TCCIR_OP_JUMPIF && k > 0 && ir->compact_instructions[k - 1].op == TCCIR_OP_CMP)
+    {
+      IRQuadCompact *cq = &ir->compact_instructions[k - 1];
+      if (!tcc_ir_barrel_shift_at(ir, cq) && irop_is_immediate(tcc_ir_op_get_src1(ir, cq)) &&
+          tcc_ir_op_src2_is_imm(ir, cq) &&
+          evaluate_compare_condition(tcc_ir_op_src1_imm(ir, cq), tcc_ir_op_src2_imm(ir, cq),
+                                     (int)tcc_ir_op_src1_imm(ir, q)) == 0)
+        continue;
+    }
+    return 0;
+  }
+  return 1;
+}
+
 /* Must confirm the matched IV self-add executes exactly once per iteration. */
 typedef int (*ptr_iv_instr_check_fn)(void *ctx, int instr_idx);
+/* Must confirm a pointer step and the counter's def run the same number of
+ * times before the exit branch: the pointer is stepped once per body
+ * traversal, the counter trip_count times, and the two only agree when the
+ * exit traversal executes both or neither (both steps on the same side of the
+ * exit branch). */
+typedef int (*ptr_iv_side_check_fn)(void *ctx, int jmpif_idx, int instr_a, int instr_b);
 static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
                                   ptr_iv_instr_check_fn step_ok, void *step_ok_ctx,
+                                  ptr_iv_side_check_fn side_ok, void *side_ok_ctx,
                                   int *out_cfg_changes)
 {
   if (out_cfg_changes)
@@ -279,8 +336,8 @@ static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
    * pointer, so the counted exit must be the loop's only way out. */
   for (int j = loop->start_idx; j <= loop->end_idx; j++) {
     IRQuadCompact *lq = &ir->compact_instructions[j];
-    if (lq->op == TCCIR_OP_IJUMP || lq->op == TCCIR_OP_SWITCH_TABLE)
-      return 0;
+    if (lq->op == TCCIR_OP_IJUMP || lq->op == TCCIR_OP_SWITCH_TABLE || lq->op == TCCIR_OP_INLINE_ASM)
+      return 0; /* an asm goto leaves the loop too */
     if ((lq->op != TCCIR_OP_JUMP && lq->op != TCCIR_OP_JUMPIF) || j == jmpif_idx)
       continue;
     int lt = (int)irop_get_imm64_ex(ir, tcc_ir_op_get_dest(ir, lq));
@@ -302,10 +359,18 @@ static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
     if (is_counter)
       continue;
 
+    /* The exit test can sit mid-loop: when the pointer step is before it and
+     * the counter step after it, the exit traversal steps the pointer but not
+     * the counter, so the pointer runs trip_count + 1 times and the
+     * init + step * trip_count substitution is off by one step. */
+    if (side_ok && !side_ok(side_ok_ctx, jmpif_idx, j, primary->def_idx))
+      continue;
+
     if (step_ok && !step_ok(step_ok_ctx, j))
       continue;
 
-    if (!ptr_iv_unique_loop_def(ir, loop, v_vr, j))
+    /* A call or a store through &p writes it unseen. */
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, v_vr) || !ptr_iv_unique_loop_def(ir, loop, v_vr, j))
       continue;
 
     int init_off, is_llocal, is_param, init_idx, btype;
@@ -331,37 +396,28 @@ static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
   if (n_pivs == 0)
     return 0;
 
-  /* Trip count > 0 proves a rotated loop's zero-trip guard never fires. */
-  for (int g = primary->init_idx + 1; g < loop->start_idx; g++) {
-    IRQuadCompact *gq = &ir->compact_instructions[g];
-    if (gq->op != TCCIR_OP_CMP)
-      continue;
-    int32_t gs1_vr = tcc_ir_op_src1_vreg(ir, gq);
-    if (gs1_vr != primary->vreg)
-      continue;
-    if (g + 1 >= loop->start_idx)
-      break;
-    IRQuadCompact *gjq = &ir->compact_instructions[g + 1];
-    if (gjq->op != TCCIR_OP_JUMPIF)
-      continue;
-    int64_t gjd_imm = tcc_ir_op_dest_imm(ir, gjq);
-    int gjt = (int)gjd_imm;
-    if (gjt < loop->end_idx)
-      continue; /* entry guard must target past the loop */
-    gq->op = TCCIR_OP_NOP;
-    gjq->op = TCCIR_OP_NOP;
+  int guard = -1;
+  for (int g = primary->init_idx + 1; g + 1 < loop->start_idx && guard < 0; g++)
+    if (loop_is_zero_trip_guard(ir, g, primary->vreg, limit, cond, exit_target))
+      guard = g;
+  if (!piv_exit_only_from_loop(ir, jmpif_idx, guard, exit_target))
+    return 0;
+
+  /* Trip count > 0 proves the rotated loop's zero-trip guard never fires. */
+  if (guard >= 0)
+  {
+    int gjt = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[guard + 1]);
+    ir->compact_instructions[guard].op = TCCIR_OP_NOP;
+    ir->compact_instructions[guard + 1].op = TCCIR_OP_NOP;
     if (out_cfg_changes)
       (*out_cfg_changes)++;
-    if (gjt >= 0 && gjt < ir->next_instruction_index) {
+    if (gjt >= 0 && gjt < ir->next_instruction_index)
+    {
       int has_other_in_edge = 0;
-      for (int s = 0; s < ir->next_instruction_index && !has_other_in_edge; s++) {
-        if (s == g + 1) continue;
+      for (int s = 0; s < ir->next_instruction_index && !has_other_in_edge; s++)
+      {
         IRQuadCompact *sq = &ir->compact_instructions[s];
-        if (sq->op != TCCIR_OP_JUMP && sq->op != TCCIR_OP_JUMPIF)
-          continue;
-        int64_t sd_imm = tcc_ir_op_dest_imm(ir, sq);
-        int st = (int)sd_imm;
-        if (st == gjt)
+        if ((sq->op == TCCIR_OP_JUMP || sq->op == TCCIR_OP_JUMPIF) && (int)tcc_ir_op_dest_imm(ir, sq) == gjt)
           has_other_in_edge = 1;
       }
       if (!has_other_in_edge)
@@ -440,8 +496,37 @@ static int ptr_iv_exit_subst_loop(TCCIRState *ir, IRLoop *loop,
 typedef struct {
   IRCFG *cfg;
   const uint8_t *member;
+  int header_b;
   int latch_b;
 } PivStepCtx;
+
+/* Is block B on a cycle that does not pass through HEADER, i.e. inside a loop
+ * nested in the candidate? */
+static int piv_on_inner_cycle(const IRCFG *cfg, const uint8_t *member, int header_b, int b)
+{
+  uint8_t *seen = tcc_mallocz(cfg->num_blocks);
+  int *stack = tcc_malloc(sizeof(int) * cfg->num_blocks);
+  int top = 0, found = 0;
+  stack[top++] = b;
+  while (top && !found)
+  {
+    const IRBasicBlock *bb = &cfg->blocks[stack[--top]];
+    for (int i = 0; i < bb->num_succs; i++)
+    {
+      int n = bb->succs[i];
+      if (n == b)
+        found = 1;
+      else if (n >= 0 && n < cfg->num_blocks && n != header_b && member[n] && !seen[n])
+      {
+        seen[n] = 1;
+        stack[top++] = n;
+      }
+    }
+  }
+  tcc_free(seen);
+  tcc_free(stack);
+  return found;
+}
 
 static int piv_step_dominates_latch(void *vctx, int instr_idx)
 {
@@ -451,7 +536,25 @@ static int piv_step_dominates_latch(void *vctx, int instr_idx)
   int b = ctx->cfg->instr_to_block[instr_idx];
   if (b < 0 || b >= ctx->cfg->num_blocks || !ctx->member[b])
     return 0;
+  if (b != ctx->header_b && piv_on_inner_cycle(ctx->cfg, ctx->member, ctx->header_b, b))
+    return 0;
   return tcc_ir_cfg_dominates(ctx->cfg, b, ctx->latch_b);
+}
+
+/* A step runs on the exit traversal exactly when its block dominates the exit
+ * branch's block (the loop is single-entry with the exit branch as its only
+ * way out, so the traversal ends there).  Two steps run the same number of
+ * times before the exit iff both dominate it or neither does. */
+static int piv_same_exit_side(void *vctx, int jmpif_idx, int instr_a, int instr_b)
+{
+  PivStepCtx *ctx = vctx;
+  int b_exit = ctx->cfg->instr_to_block[jmpif_idx];
+  int b_a = ctx->cfg->instr_to_block[instr_a];
+  int b_b = ctx->cfg->instr_to_block[instr_b];
+  if (b_exit < 0 || b_a < 0 || b_b < 0)
+    return 0;
+  return tcc_ir_cfg_dominates(ctx->cfg, b_a, b_exit) ==
+         tcc_ir_cfg_dominates(ctx->cfg, b_b, b_exit);
 }
 
 /* `member` must be num_blocks bytes of caller-owned scratch. */
@@ -502,52 +605,31 @@ static int piv_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   }
   loop.preheader_idx = preheader;
 
-  PivStepCtx sctx = {cfg, member, latch_b};
+  PivStepCtx sctx = {cfg, member, header_b, latch_b};
   return ptr_iv_exit_subst_loop(ir, &loop, piv_step_dominates_latch, &sctx,
+                                piv_same_exit_side, &sctx,
                                 out_cfg_changes);
+}
+
+static int piv_cand_step(TCCIRState *ir, IRCFG *cfg, const FieCand *cand,
+                         uint8_t *member, int *out_stop_pass, int *out_repeat)
+{
+  int cfg_changes = 0;
+  int subs = piv_try_candidate(ir, cfg, cand->header_b, cand->latch_b, member,
+                               &cfg_changes);
+  if (subs > 0 || cfg_changes > 0)
+    LOG_LOOP_OPT("ssa:ptr_iv_exit_subst: header_b=%d latch_b=%d "
+                 "subs=%d cfg_changes=%d",
+                 cand->header_b, cand->latch_b, subs, cfg_changes);
+  if (cfg_changes > 0) {
+    *out_stop_pass = 1;
+    *out_repeat = 1;
+  }
+  return subs + cfg_changes;
 }
 
 int ssa_opt_ptr_iv_exit_subst(TCCIRState *ir)
 {
-  if (!ir || ir->next_instruction_index == 0)
-    return 0;
-  if (!tcc_ir_cfg_flat_has_backedge(ir))
-    return 0;
-
-  int total = 0;
-  for (int pass = 0; pass < SSA_PTR_IV_EXIT_SUBST_MAX_PASSES; pass++) {
-    IRCFG *cfg = tcc_ir_cfg_build(ir);
-    if (!cfg || cfg->num_blocks <= 1) {
-      tcc_ir_cfg_free(cfg);
-      break;
-    }
-    tcc_ir_cfg_compute_dominators(cfg);
-
-    int nc;
-    FieCand *cands = fie_collect_cands(cfg, &nc);
-
-    int cfg_changed = 0;
-    if (nc > 0) {
-      uint8_t *member = tcc_malloc((size_t)cfg->num_blocks);
-      for (int i = 0; i < nc && !cfg_changed; i++) {
-        int cfg_changes = 0;
-        int subs = piv_try_candidate(ir, cfg, cands[i].header_b,
-                                     cands[i].latch_b, member, &cfg_changes);
-        if (subs > 0 || cfg_changes > 0)
-          LOG_LOOP_OPT("ssa:ptr_iv_exit_subst: header_b=%d latch_b=%d "
-                       "subs=%d cfg_changes=%d",
-                       cands[i].header_b, cands[i].latch_b, subs, cfg_changes);
-        total += subs + cfg_changes;
-        if (cfg_changes > 0)
-          cfg_changed = 1;
-      }
-      tcc_free(member);
-    }
-    tcc_free(cands);
-    tcc_ir_cfg_free(cfg);
-
-    if (!cfg_changed)
-      break;
-  }
-  return total;
+  return fie_run_cands(ir, SSA_PTR_IV_EXIT_SUBST_MAX_PASSES, piv_cand_step,
+                       NULL);
 }

@@ -13,6 +13,10 @@
 #undef USING_GLOBALS
 #include "../opt/util/expr_equal.c"
 #undef USING_GLOBALS
+#include "../opt/util/helper_eval.c"
+#undef HE_ARITH
+#undef HE_D
+#undef USING_GLOBALS
 #include "../opt/util/ir_insert.c"
 #undef USING_GLOBALS
 #include "../opt/util/pass_disable.c"

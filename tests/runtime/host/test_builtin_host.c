@@ -16,6 +16,11 @@
 
 #include "../../../lib/builtin.c"
 
+#if defined(__x86_64__) /* lib/x86_64_vsum.S, linked in */
+void *__tcc_memmove(void *dst, const void *src, unsigned long n);
+void *__tcc_mempcpy(void *dst, const void *src, unsigned long n);
+#endif
+
 static int test_count = 0;
 static int fail_count = 0;
 

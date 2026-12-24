@@ -81,7 +81,9 @@ int *ra_build_call_prefix(TCCIRState *ir)
     IRQuadCompact *q = &ir->compact_instructions[i];
     TccIrOp op = q->op;
     int is_call = ((op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL) && !tcc_ir_call_clobbers_nothing(ir, q)) ||
-                  op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op);
+                  op == TCCIR_OP_BUILTIN_APPLY || ir_op_is_implicit_call_ra(op) ||
+                  /* a longjmp back here restores only the callee-saved registers */
+                  op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP;
     /* A large BLOCK_COPY lowers to a memcpy() call in the backend, clobbering
      * the caller-saved registers.  The (small) lowering saves/restores
      * everything it touches, so only the memcpy-sized copies count as calls. */
@@ -111,7 +113,7 @@ static int *ra_build_real_call_prefix(TCCIRState *ir)
     IRQuadCompact *q = &ir->compact_instructions[i];
     TccIrOp op = q->op;
     int is_call = ((op == TCCIR_OP_FUNCCALLVOID || op == TCCIR_OP_FUNCCALLVAL) && !tcc_ir_call_clobbers_nothing(ir, q)) ||
-                  op == TCCIR_OP_BUILTIN_APPLY;
+                  op == TCCIR_OP_BUILTIN_APPLY || op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP;
     if (!is_call && op == TCCIR_OP_BLOCK_COPY) {
       int bc_size = (int)tcc_ir_op_src2_imm(ir, q);
       if (bc_size >= TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES)
@@ -293,6 +295,49 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
           int header = cost_cfg->instr_to_block[lp->header_idx];
           latch = cost_cfg->instr_to_block[lp->end_idx];
           discount = tcc_ir_cfg_dominates(cost_cfg, header, latch);
+          /* A backward jump whose target does not dominate it may be an
+           * out-of-line cold arm rejoining an earlier latch (e.g. cold
+           * `if` arm laid out after the loop latch and jumping back to it)
+           * rather than a nested loop of its own.  Keep the loop only if
+           * `latch` is reachable from `header` within [start_idx, body_end]. */
+          if (!discount && header >= 0 && latch >= 0 && header != latch &&
+              lp->num_body_instrs > 0 && cost_cfg->num_blocks > 0) {
+            int body_end = lp->body_instrs[lp->num_body_instrs - 1];
+            int nb = cost_cfg->num_blocks;
+            uint8_t stk_vis[64];
+            uint8_t *vis = nb <= (int)sizeof(stk_vis)
+                             ? (memset(stk_vis, 0, (size_t)nb), stk_vis)
+                             : tcc_mallocz((size_t)nb);
+            int stk_q[64];
+            int *q = nb <= 64 ? stk_q : tcc_malloc(sizeof(int) * (size_t)nb);
+            int qh = 0, qt = 0, reached = 0;
+            vis[header] = 1;
+            q[qt++] = header;
+            while (qh < qt && !reached) {
+              int b = q[qh++];
+              const IRBasicBlock *blk = &cost_cfg->blocks[b];
+              for (int sx = 0; sx < blk->num_succs; sx++) {
+                int sb = blk->succs[sx];
+                if (sb < 0 || sb >= nb || vis[sb])
+                  continue;
+                int bs = cost_cfg->blocks[sb].start_idx;
+                if (bs < lp->start_idx || bs > body_end)
+                  continue;
+                if (sb == latch) {
+                  reached = 1;
+                  break;
+                }
+                vis[sb] = 1;
+                q[qt++] = sb;
+              }
+            }
+            if (q != stk_q)
+              tcc_free(q);
+            if (vis != stk_vis)
+              tcc_free(vis);
+            if (!reached)
+              continue;
+          }
         }
         for (int bi = 0; bi < lp->num_body_instrs; bi++) {
           int idx = lp->body_instrs[bi];
@@ -1065,6 +1110,26 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   SSAInterval *intervals = tcc_mallocz(sizeof(SSAInterval) * (count > 0 ? count : 1));
   int wi = 0;
 
+#ifdef TCC_TARGET_X86_64
+  /* A vreg something dereferences holds an address, whatever FP type the
+   * frontend gave it (an lvalue's address is typed as the object): it stays
+   * GPR class -- an xmm operand carries no dereference. */
+  uint8_t *derefd = tcc_mallocz(table_size > 0 ? table_size : 1);
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    for (int k = 0; k < 3; k++) {
+      if (k == 0 && !irop_config[q->op].has_dest)
+        continue;
+      IROperand o = k == 0 ? tcc_ir_op_get_dest(ir, q) : k == 1 ? tcc_ir_op_get_src1(ir, q) : tcc_ir_op_get_src2(ir, q);
+      if (o.tag != IROP_TAG_VREG || !o.is_lval)
+        continue;
+      int x = ra_vidx(&vx, irop_get_vreg(o));
+      if (x >= 0 && x < table_size)
+        derefd[x] = 1;
+    }
+  }
+#endif
+
   for (int type = 1; type <= 3; type++) {
     int limit = (type == TCCIR_VREG_TYPE_VAR) ? local_count :
                 (type == TCCIR_VREG_TYPE_TEMP) ? temp_count : param_count;
@@ -1095,7 +1160,12 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       IRLiveInterval *li = tcc_ir_vreg_live_interval(ir, vreg);
       iv->addrtaken = li->addrtaken;
       iv->is_volatile = li->is_volatile;
+      iv->align = li->align;
       iv->reg_type = tcc_ir_vreg_type_get(ir, vreg);
+#ifdef TCC_TARGET_X86_64
+      if (iv->reg_type == LS_REG_TYPE_FLOAT && derefd[idx])
+        iv->reg_type = LS_REG_TYPE_INT;
+#endif
 
       /* Static chain vreg */
       if (ir->has_static_chain && vreg == ir->static_chain_vreg) {
@@ -1183,13 +1253,22 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
       if (type == TCCIR_VREG_TYPE_PARAM) {
         iv->start = 0;
         if (!iv->crosses_call && li->incoming_reg0 >= 0) {
-          /* GPR params: up to 4 argument registers (r0-r3).  Hard-float float
-           * params arrive in VFP argument registers (s0-s15) — precolor those
-           * too so they land in their incoming register. */
+          /* GPR params: up to the target's argument registers (r0-r3 on ARM,
+           * six on x86_64).  Hard-float float params arrive in VFP argument
+           * registers (s0-s15) — precolor those too so they land in their
+           * incoming register. */
           if (LS_IS_VFP_REG(li->incoming_reg0)) {
+#ifdef TCC_TARGET_X86_64
+            /* A double is GPR class here (LS_REG_TYPE_DOUBLE_SOFT, its bits in
+             * a 64-bit register): an xmm precolor would be returned to the
+             * GPR pool when it expires -- 1 << (LS_VFP_REG_BASE + n) wraps to
+             * GPR n, rsp for xmm4.  The prologue loads it from its xmm park
+             * slot instead. */
+            if (iv->reg_type == LS_REG_TYPE_FLOAT || iv->reg_type == LS_REG_TYPE_DOUBLE)
+#endif
             if (LS_VFP_REG_NUM(li->incoming_reg0) < 16)
               iv->precolored = li->incoming_reg0;
-          } else if (pos < 4) {
+          } else if (pos < tcc_gen_machine_regalloc_target()->param_regs) {
             iv->precolored = li->incoming_reg0;
           }
         }
@@ -1206,6 +1285,9 @@ void ra_build_intervals(TCCIRState *ir, IRCFG *cfg, IRSSAState *ssa,
   }
 
   tcc_free(live_in_at_start);
+#ifdef TCC_TARGET_X86_64
+  tcc_free(derefd);
+#endif
   tcc_free(starts);
   tcc_free(ends);
   tcc_free(uses);
@@ -1485,6 +1567,89 @@ void ra_build_bfi_hints(SSAInterval *intervals, int count,
   #undef BFI_VREG_IDX
 }
 
+#ifdef TCC_TARGET_X86_64
+/* x86 is two-address: `d = a op b` is `mov d, a; op d, b` unless d and a share
+ * a register.  Hint d toward the operand whose interval ends at this
+ * instruction (a, or b for a commutative op), so the scan's boundary case
+ * hands d that register and the mov disappears -- as ra_build_bfi_hints does
+ * for ARM's one two-address op.  Soft: an unavailable register only costs
+ * the mov it would have cost anyway. */
+void ra_build_two_address_hints(SSAInterval *intervals, int count, TCCIRState *ir, int max_vreg_pos)
+{
+  if (max_vreg_pos <= 0)
+    return;
+  const int table_size = 4 * max_vreg_pos;
+  int *vreg_to_iv = tcc_malloc(sizeof(int) * table_size);
+  for (int i = 0; i < table_size; i++)
+    vreg_to_iv[i] = -1;
+#define TA_VREG_IDX(vr) ((TCCIR_DECODE_VREG_TYPE(vr) * max_vreg_pos) + TCCIR_DECODE_VREG_POSITION(vr))
+  for (int i = 0; i < count; i++)
+  {
+    int idx = TA_VREG_IDX(intervals[i].vreg);
+    if (idx >= 0 && idx < table_size)
+      vreg_to_iv[idx] = i;
+  }
+  const int n = ir->next_instruction_index;
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    int commutative;
+    switch (q->op)
+    {
+    case TCCIR_OP_ADD:
+    case TCCIR_OP_AND:
+    case TCCIR_OP_OR:
+    case TCCIR_OP_XOR:
+    case TCCIR_OP_MUL:
+      commutative = 1;
+      break;
+    case TCCIR_OP_SUB:
+    case TCCIR_OP_SHL:
+    case TCCIR_OP_SHR:
+    case TCCIR_OP_SAR:
+    case TCCIR_OP_UBFX:
+    case TCCIR_OP_SBFX:
+    case TCCIR_OP_FADD: /* (the FP emitter only reuses the first operand's xmm) */
+    case TCCIR_OP_FSUB:
+    case TCCIR_OP_FMUL:
+    case TCCIR_OP_FDIV:
+      commutative = 0;
+      break;
+    default:
+      continue;
+    }
+    const IROperand d = tcc_ir_op_get_dest(ir, q);
+    const int32_t dest_vr = irop_get_vreg(d);
+    if (dest_vr < 0 || d.is_lval)
+      continue;
+    const int dest_tbl = TA_VREG_IDX(dest_vr);
+    if (dest_tbl < 0 || dest_tbl >= table_size || vreg_to_iv[dest_tbl] < 0)
+      continue;
+    SSAInterval *div = &intervals[vreg_to_iv[dest_tbl]];
+    if (div->hint_vreg >= 0)
+      continue;
+    int32_t pick = -1;
+    for (int k = 0; k < (commutative ? 2 : 1) && pick < 0; k++)
+    {
+      const IROperand o = k == 0 ? tcc_ir_op_get_src1(ir, q) : tcc_ir_op_get_src2(ir, q);
+      const int32_t vr = irop_get_vreg(o);
+      if (vr < 0 || o.is_lval || irop_is_immediate(o))
+        continue;
+      const int t = TA_VREG_IDX(vr);
+      if (t < 0 || t >= table_size || vreg_to_iv[t] < 0)
+        continue;
+      const SSAInterval *siv = &intervals[vreg_to_iv[t]];
+      if ((int)siv->end == i && siv->reg_type == div->reg_type)
+        pick = vr;
+    }
+    if (pick >= 0)
+      div->hint_vreg = pick;
+  }
+#undef TA_VREG_IDX
+  tcc_free(vreg_to_iv);
+}
+#endif
+
 /* ============================================================================
  * Outgoing-PARAM Register Affinity
  *
@@ -1502,6 +1667,41 @@ void ra_build_bfi_hints(SSAInterval *intervals, int count,
  * loaded value goes into the arg at codegen time, not T itself) and
  * 64-bit args (need a register pair which single-reg affinity can't
  * express). */
+/* `D <- PACK64 lo, hi; RETURNVALUE D`: the return wants D in r0:r1, so lo
+ * prefers r0 and hi r1 -- the halves are computed where the return reads them
+ * instead of moved there (an 8-byte struct returned in registers). */
+static void ra_pack64_return_hint(SSAInterval *intervals, TCCIRState *ir, int i,
+                                  const int *vreg_to_iv, int table_size, int max_vreg_pos)
+{
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  int n = ir->next_instruction_index, j = i + 1;
+  while (j < n && ir->compact_instructions[j].op == TCCIR_OP_NOP)
+    j++;
+  if (j >= n || ir->compact_instructions[j].op != TCCIR_OP_RETURNVALUE)
+    return;
+  IROperand ret = tcc_ir_op_get_src1(ir, &ir->compact_instructions[j]);
+  IROperand dest = tcc_ir_op_get_dest(ir, q);
+  if (ret.is_lval || dest.is_lval || irop_get_vreg(ret) != irop_get_vreg(dest) ||
+      irop_get_btype(dest) != IROP_BTYPE_INT64)
+    return;
+  for (int half = 0; half < 2; half++) {
+    IROperand src = half ? tcc_ir_op_get_src2(ir, q) : tcc_ir_op_get_src1(ir, q);
+    int32_t vr = irop_get_vreg(src);
+    if (src.is_lval || src.tag != IROP_TAG_VREG || vr < 0 || irop_is_64bit(src))
+      continue;
+    int t = TCCIR_DECODE_VREG_TYPE(vr);
+    if (t != TCCIR_VREG_TYPE_TEMP && t != TCCIR_VREG_TYPE_VAR)
+      continue;
+    int idx = t * max_vreg_pos + TCCIR_DECODE_VREG_POSITION(vr);
+    if (idx < 0 || idx >= table_size || vreg_to_iv[idx] < 0)
+      continue;
+    SSAInterval *iv = &intervals[vreg_to_iv[idx]];
+    if (iv->reg_type != LS_REG_TYPE_INT || iv->precolored >= 0 || iv->crosses_call || iv->pref_reg >= 0)
+      continue;
+    iv->pref_reg = (int8_t)half;
+  }
+}
+
 void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
                                            TCCIRState *ir, int max_vreg_pos)
 {
@@ -1524,6 +1724,10 @@ void ra_build_outgoing_param_hints(SSAInterval *intervals, int count,
   int n = ir->next_instruction_index;
   for (int i = 0; i < n; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_PACK64) {
+      ra_pack64_return_hint(intervals, ir, i, vreg_to_iv, table_size, max_vreg_pos);
+      continue;
+    }
     if (q->op != TCCIR_OP_FUNCPARAMVAL) continue;
 
     IROperand src = tcc_ir_op_get_src1(ir, q);

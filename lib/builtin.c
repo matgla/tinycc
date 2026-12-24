@@ -7,8 +7,10 @@
 #define BUILTINN(x) "__tcc_builtin_" #x
 #endif
 
+#if defined(__arm__) || defined(__x86_64__)
+unsigned long __tcc_strlen(const char *s); /* x86_64: lib/x86_64_vsum.S */
+#endif
 #if defined(__arm__)
-unsigned long __tcc_strlen(const char *s);
 char *__tcc_strcpy(char *d, const char *s);
 #endif
 
@@ -290,10 +292,17 @@ unsigned long __tcc_ulabsu(long x)
 /* Soft-float FP classification and manipulation functions.
  * Override newlib/libm versions that have ABI issues with TCC soft-float.
  * Uses pure integer bit manipulation — no FP instructions needed.
+ *
+ * These are C library names (tcc lowers __builtin_isinf, __builtin_fmax and
+ * @min/@max on floats to calls of them), kept here for a link that has no C
+ * library of its own.  weak: where there is one -- the YasOS libc defines
+ * fmax/fmin (math_runtime), libm fabs/floor/copysign -- its definitions win,
+ * instead of a "defined twice" clash when this object comes in for the
+ * __tcc_* helpers beside them.
  */
 #if defined(__TINYC__) && defined(__arm__)
 
-int isnan(double x)
+__attribute__((weak)) int isnan(double x)
 {
   union
   {
@@ -306,7 +315,7 @@ int isnan(double x)
   return (exp == 0x7FF && mant != 0);
 }
 
-int isnanf(float x)
+__attribute__((weak)) int isnanf(float x)
 {
   union
   {
@@ -319,7 +328,7 @@ int isnanf(float x)
   return (exp == 0xFF && mant != 0);
 }
 
-int isinf(double x)
+__attribute__((weak)) int isinf(double x)
 {
   union
   {
@@ -332,7 +341,7 @@ int isinf(double x)
   return (exp == 0x7FF && mant == 0);
 }
 
-int isinff(float x)
+__attribute__((weak)) int isinff(float x)
 {
   union
   {
@@ -345,7 +354,7 @@ int isinff(float x)
   return (exp == 0xFF && mant == 0);
 }
 
-int finite(double x)
+__attribute__((weak)) int finite(double x)
 {
   union
   {
@@ -357,7 +366,7 @@ int finite(double x)
   return (exp != 0x7FF);
 }
 
-int finitef(float x)
+__attribute__((weak)) int finitef(float x)
 {
   union
   {
@@ -369,7 +378,7 @@ int finitef(float x)
   return (exp != 0xFF);
 }
 
-double copysign(double x, double y)
+__attribute__((weak)) double copysign(double x, double y)
 {
   union
   {
@@ -382,7 +391,7 @@ double copysign(double x, double y)
   return vx.d;
 }
 
-float copysignf(float x, float y)
+__attribute__((weak)) float copysignf(float x, float y)
 {
   union
   {
@@ -395,7 +404,7 @@ float copysignf(float x, float y)
   return vx.f;
 }
 
-double fabs(double x)
+__attribute__((weak)) double fabs(double x)
 {
   union
   {
@@ -407,7 +416,7 @@ double fabs(double x)
   return v.d;
 }
 
-float fabsf(float x)
+__attribute__((weak)) float fabsf(float x)
 {
   union
   {
@@ -419,7 +428,7 @@ float fabsf(float x)
   return v.f;
 }
 
-double fmax(double x, double y)
+__attribute__((weak)) double fmax(double x, double y)
 {
   if (isnan(x))
   {
@@ -436,7 +445,7 @@ double fmax(double x, double y)
   return y;
 }
 
-double fmin(double x, double y)
+__attribute__((weak)) double fmin(double x, double y)
 {
   if (isnan(x))
     return y;
@@ -447,7 +456,7 @@ double fmin(double x, double y)
   return y;
 }
 
-float fmaxf(float x, float y)
+__attribute__((weak)) float fmaxf(float x, float y)
 {
   if (isnanf(x))
     return y;
@@ -458,7 +467,7 @@ float fmaxf(float x, float y)
   return y;
 }
 
-float fminf(float x, float y)
+__attribute__((weak)) float fminf(float x, float y)
 {
   if (isnanf(x))
     return y;
@@ -469,7 +478,7 @@ float fminf(float x, float y)
   return y;
 }
 
-double floor(double x)
+__attribute__((weak)) double floor(double x)
 {
   union
   {
@@ -489,6 +498,8 @@ double floor(double x)
   /* |x| < 1 */
   if (exp < 0)
   {
+    if ((v.u << 1) == 0)
+      return x; /* a zero is its own floor, with its sign */
     if (sign)
       return -1.0;
     return 0.0;
@@ -508,7 +519,7 @@ double floor(double x)
   return v.d;
 }
 
-float floorf(float x)
+__attribute__((weak)) float floorf(float x)
 {
   union
   {
@@ -525,6 +536,8 @@ float floorf(float x)
     return x;
   if (exp < 0)
   {
+    if ((v.u << 1) == 0)
+      return x;
     if (sign)
       return -1.0f;
     return 0.0f;
@@ -565,6 +578,7 @@ int __tcc_memcmp1(const void *lhs, const void *rhs)
 /* memcmp for calls the compiler binds here instead of libc's (see
  * thumb_local_libc_helper): word steps while both sides are word-aligned and
  * equal, bytes to find the first difference. */
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 int __tcc_memcmp(const void *lhs, const void *rhs, unsigned long n)
 {
   const unsigned char *a = (const unsigned char *)lhs;
@@ -582,6 +596,7 @@ int __tcc_memcmp(const void *lhs, const void *rhs, unsigned long n)
       return (int)*a - (int)*b;
   return 0;
 }
+#endif
 
 int __tcc_strncmp(const char *lhs, const char *rhs, unsigned long n)
 {
@@ -600,6 +615,7 @@ int __tcc_strncmp(const char *lhs, const char *rhs, unsigned long n)
   return 0;
 }
 
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 void *__tcc_memmove(void *dst, const void *src, unsigned long n)
 {
   unsigned char *dstp = (unsigned char *)dst;
@@ -618,12 +634,16 @@ void *__tcc_memmove(void *dst, const void *src, unsigned long n)
 
   return dst;
 }
+#endif
 
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 void __tcc_bcopy(const void *src, void *dst, unsigned long n)
 {
   __tcc_memmove(dst, src, n);
 }
+#endif
 
+#if !defined(__x86_64__) /* x86_64: lib/x86_64_vsum.S */
 void *__tcc_mempcpy(void *dst, const void *src, unsigned long n)
 {
   unsigned char *dstp = (unsigned char *)dst;
@@ -634,6 +654,7 @@ void *__tcc_mempcpy(void *dst, const void *src, unsigned long n)
 
   return dstp;
 }
+#endif
 
 int __tcc_strcpy_count(char *dst, const char *src)
 {
@@ -662,9 +683,12 @@ char *__tcc_strcat(char *dst, const char *src)
 
 char *__tcc_strchr(const char *s, int c)
 {
+  /* C converts c to char before the search */
+  const char ch = (char)c;
+
   for (;;)
   {
-    if (*s == c)
+    if (*s == ch)
       return (char *)s;
     if (*s == '\0')
       return 0;
@@ -687,10 +711,10 @@ int __tcc_strcmp(const char *s1, const char *s2)
   p2++;
 
   /* Try word-at-a-time if both pointers share the same alignment */
-  if (((unsigned long)p1 & 3) == ((unsigned long)p2 & 3))
+  if (((unsigned long)p1 & (sizeof(unsigned long) - 1)) == ((unsigned long)p2 & (sizeof(unsigned long) - 1)))
   {
     /* Byte-compare to reach word alignment */
-    while ((unsigned long)p1 & 3)
+    while ((unsigned long)p1 & (sizeof(unsigned long) - 1))
     {
       if (*p1 != *p2 || *p1 == 0)
         return (int)*p1 - (int)*p2;
@@ -740,8 +764,8 @@ int __tcc_strcmp(const char *s1, const char *s2)
 
 #endif /* !defined(__arm__) - strcmp */
 
-/* On ARM, this is provided by arm_string.S */
-#if !defined(__arm__)
+/* On ARM, this is provided by arm_string.S, on x86_64 by x86_64_vsum.S */
+#if !defined(__arm__) && !defined(__x86_64__)
 
 unsigned long __tcc_strlen(const char *s)
 {
@@ -783,8 +807,23 @@ unsigned long __tcc_strlen(const char *s)
 /* How many __tcc_*_chk calls ran (gcc's builtins chk tests read it).  Weak, so
    a program's own definition -- gcc's builtins/lib/chk.c has one -- wins. */
 volatile int chk_calls __attribute__((weak)) = 0;
-extern void __chk_fail(void) __attribute__((weak));
 extern void abort(void);
+extern long write(int fd, const void *buf, unsigned long n);
+
+/* What a failed check runs: -ffortify's string check, the __tcc_*_chk
+   functions below, and a C library's __memcpy_chk ... (glibc's name, so
+   objects from gcc or clang call it too).  The message goes out through
+   write(2), not stdio: the overflow may have been into stdio's own state.
+   Weak: a program's or a C library's own definition wins (gcc's
+   builtins/lib/chk.c has one). */
+__attribute__((weak, noreturn)) void __chk_fail(void)
+{
+  static const char msg[] = "*** buffer overflow detected ***: terminated\n";
+  write(2, msg, sizeof msg - 1);
+  abort();
+  for (;;)
+    ;
+}
 
 static void __tcc_chk_record_call(void)
 {
@@ -793,9 +832,7 @@ static void __tcc_chk_record_call(void)
 
 static void __tcc_chk_fail_or_abort(void)
 {
-  if (__chk_fail)
-    __chk_fail();
-  abort();
+  __chk_fail();
 }
 
 unsigned long __tcc_strnlen(const char *s, unsigned long n)
@@ -817,6 +854,23 @@ void __tcc_fortify_str(const char *s, unsigned long n)
     __tcc_chk_fail_or_abort();
 }
 
+/* -ffortify's strcpy / stpcpy (builtin/fortify.c): the source's string and
+   its NUL fit the destination's N bytes */
+void __tcc_fortify_strcpy(const char *s, unsigned long n)
+{
+  if (__tcc_strnlen(s, n) == n)
+    __tcc_chk_fail_or_abort();
+}
+
+/* ... strcat: the destination's string, the source's and the NUL fit its N
+   bytes (a destination with no NUL in them fails too) */
+void __tcc_fortify_strcat(const char *d, const char *s, unsigned long n)
+{
+  unsigned long dl = __tcc_strnlen(d, n);
+  if (dl == n || __tcc_strnlen(s, n - dl) == n - dl)
+    __tcc_chk_fail_or_abort();
+}
+
 char *__tcc_strpbrk(const char *s1, const char *s2)
 {
   while (*s1)
@@ -835,10 +889,11 @@ char *__tcc_strpbrk(const char *s1, const char *s2)
 char *__tcc_strrchr(const char *s, int c)
 {
   const char *last = 0;
+  const char ch = (char)c;
 
   do
   {
-    if (*s == c)
+    if (*s == ch)
       last = s;
   } while (*s++ != '\0');
 
@@ -931,10 +986,10 @@ char *__tcc_strcpy(char *d, const char *s)
   char *r = d;
 
   /* Align both pointers if they share the same alignment offset */
-  if (((unsigned long)d & 3) == ((unsigned long)s & 3))
+  if (((unsigned long)d & (sizeof(unsigned long) - 1)) == ((unsigned long)s & (sizeof(unsigned long) - 1)))
   {
-    /* Copy up to 3 bytes to reach word alignment */
-    while ((unsigned long)d & 3)
+    /* Copy bytes to reach word alignment */
+    while ((unsigned long)d & (sizeof(unsigned long) - 1))
     {
       char c = *s;
       *d = c;
@@ -1019,73 +1074,64 @@ char *__tcc_stpncpy(char *dst, const char *src, unsigned long n)
 
 char *__tcc_strcpy_chk(char *d, const char *s, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (__tcc_strlen(s) >= size)
+  if (size != (unsigned long)-1 && __tcc_strlen(s) >= size)
     __tcc_chk_fail_or_abort();
   return __tcc_strcpy(d, s);
 }
 
 char *__tcc_stpcpy_chk(char *d, const char *s, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (__tcc_strlen(s) >= size)
+  if (size != (unsigned long)-1 && __tcc_strlen(s) >= size)
     __tcc_chk_fail_or_abort();
   return __tcc_stpcpy(d, s);
 }
 
 char *__tcc_stpncpy_chk(char *s1, const char *s2, unsigned long n, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (n > size)
+  if (size != (unsigned long)-1 && n > size)
     __tcc_chk_fail_or_abort();
   return __tcc_stpncpy(s1, s2, n);
 }
 
 char *__tcc_strncpy_chk(char *s1, const char *s2, unsigned long n, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (n > size)
+  if (size != (unsigned long)-1 && n > size)
     __tcc_chk_fail_or_abort();
   return __tcc_strncpy(s1, s2, n);
 }
 
 char *__tcc_strcat_chk(char *d, const char *s, unsigned long size)
 {
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  if (__tcc_strlen(d) + __tcc_strlen(s) >= size)
+  if (size != (unsigned long)-1 && __tcc_strlen(d) + __tcc_strlen(s) >= size)
     __tcc_chk_fail_or_abort();
   return __tcc_strcat(d, s);
 }
 
 char *__tcc_strncat_chk(char *d, const char *s, unsigned long n, unsigned long size)
 {
-  unsigned long len = __tcc_strlen(d);
-  unsigned long n1 = n;
-  const char *s1 = s;
-
-  if (size == (unsigned long)-1)
-    __tcc_chk_fail_or_abort();
   __tcc_chk_record_call();
-  while (len < size && n1 > 0)
+  if (size != (unsigned long)-1)
   {
-    if (*s1++ == '\0')
-      break;
-    ++len;
-    --n1;
-  }
+    unsigned long len = __tcc_strlen(d);
+    unsigned long n1 = n;
+    const char *s1 = s;
 
-  if (len >= size)
-    __tcc_chk_fail_or_abort();
+    while (len < size && n1 > 0)
+    {
+      if (*s1++ == '\0')
+        break;
+      ++len;
+      --n1;
+    }
+
+    if (len >= size)
+      __tcc_chk_fail_or_abort();
+  }
   return __tcc_strncat(d, s, n);
 }
 

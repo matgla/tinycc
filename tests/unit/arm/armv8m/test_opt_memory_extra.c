@@ -1,7 +1,7 @@
 /*
  *  test_opt_memory_extra.c - suite for the remaining ir/opt_memory.c passes not
  *  already covered by test_opt_memory.c (sl_forward guard cases) or
- *  test_opt_store_fwd.c (entry_store, byte_store_merge, store_redundant,
+ *  test_opt_store_fwd.c (byte_store_merge, store_redundant,
  *  dead_static_store, dead_local_slot, dead_temp_local, global_base_share) or
  *  test_opt_global_sl_fwd.c (global_sl_fwd).  (deref_fwd was retired 2026-07-14 —
  *  subsumed by ssa:load_cse.)

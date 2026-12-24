@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -22,6 +23,7 @@
  * including section garbage collection and function-section coalescing. */
 
 #include "tccelf_priv.h"
+#include <sys/stat.h> /* after tcc.h: it sets _GNU_SOURCE */
 
 /* Create an ELF file on disk.
    This function handle ELF specific layout requirements */
@@ -204,6 +206,15 @@ static int tcc_output_binary(TCCState *s1, FILE *f)
   return 0;
 }
 
+/* removes output file FILENAME; `-o /dev/null` or a pipe is written, and
+   stays (as root unlink would take it away) */
+static void output_unlink(const char *filename)
+{
+  struct stat st;
+  if (stat(filename, &st) != 0 || S_ISREG(st.st_mode))
+    unlink(filename);
+}
+
 /* Write an elf, coff or "binary" file */
 static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, ElfW(Phdr) * phdr)
 {
@@ -215,7 +226,7 @@ static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, Elf
     mode = 0666;
   else
     mode = 0777;
-  unlink(filename);
+  output_unlink(filename);
   fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, mode);
   if (fd < 0 || (f = fdopen(fd, "wb")) == NULL)
     return tcc_error_noabort("could not write '%s: %s'", filename, strerror(errno));
@@ -235,11 +246,17 @@ static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, Elf
     ret = tcc_output_elf(s1, f, phnum, phdr);
   else
     ret = tcc_output_binary(s1, f);
-  fclose(f);
+  /* The writers ignore fwrite's result; the stream's error flag is sticky,
+     so a short write (full disk, file size limit) shows up here. */
+  if (fflush(f) || ferror(f)) {
+    ret = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
+    fclose(f);
+  } else if (fclose(f))
+    ret = tcc_error_noabort("could not write '%s': %s", filename, strerror(errno));
   /* A writer that reported errors left a half-valid image; never leave it
      where a build would install it. */
   if (ret < 0 || (ret && s1->nb_errors))
-    unlink(filename);
+    output_unlink(filename);
 
   return ret;
 }
@@ -402,6 +419,11 @@ static int gc_root_section_name(const char *name)
   size_t k;
   if (name[0] != '.')
     return 0;
+  /* prioritized .init_array.%05d / .fini_array.%05d / .preinit_array.%05d */
+  if ((strncmp(name, ".init_array", 11) == 0 && (name[11] == '\0' || name[11] == '.')) ||
+      (strncmp(name, ".fini_array", 11) == 0 && (name[11] == '\0' || name[11] == '.')) ||
+      (strncmp(name, ".preinit_array", 14) == 0 && (name[14] == '\0' || name[14] == '.')))
+    return 1;
   switch (name[1])
   {
   case 'i': case 'f': case 'p': case 'c': case 'd': case 'g': case 'e': case 'A':
@@ -943,14 +965,16 @@ static int coalesce_split_sections(TCCState *s1)
 
     /* Thumb literal pools are PC-relative loads with PC aligned down to 4;
      * every function must therefore start 4-aligned, exactly as it would
-     * have in a monolithic .text.  A whole object's .text keeps the
-     * alignment it asked for, as the loader's concatenation gave it. */
+     * have in a monolithic .text.  Beyond that, a folded section's offset
+     * is a multiple of its own sh_addralign: a function's aligned(N)
+     * (N > 4) must survive the fold, as it did in a monolithic .text. */
     align = s->sh_addralign ? s->sh_addralign : 1;
-    if (t == text_section)
-      align = strncmp(s->name, ".text..", 7) ? 4 : (align > 4 ? align : 4);
+    if (t == text_section && align < 4)
+      align = 4;
     if (pass && !s1->hot_text_end)
     {
-      align = 8; /* the copy keeps the literal pools' word alignment, and more */
+      if (align < 8)
+        align = 8; /* the copy keeps the literal pools' word alignment, and more */
       grow[g].end += -grow[g].end & (align - 1);
       s1->hot_text_start = grow[g].end;
     }
@@ -963,9 +987,11 @@ static int coalesce_split_sections(TCCState *s1)
     if (pass)
       s1->hot_text_end = grow[g].end;
 
-    /* Move the section's relocations into the target's, rebased.  Addends
-     * live in the copied bytes (REL format), so only r_offset changes;
-     * symbol indices are global to symtab and stay valid. */
+    /* Move the section's relocations into the target's, rebased.  Under REL
+     * the addends live in the copied bytes, so only r_offset changes; under
+     * RELA (x86_64) the addend moves with the entry -- dropping it put every
+     * rip-relative reference of a -ffunction-sections link 4 bytes off.
+     * Symbol indices are global to symtab and stay valid. */
     if (s->reloc)
     {
       Section *sr = s->reloc;
@@ -975,8 +1001,13 @@ static int coalesce_split_sections(TCCState *s1)
         ElfW_Rel *rel = (ElfW_Rel *)sr->data;
         int r;
         for (r = 0; r < nb; r++)
+#if SHT_RELX == SHT_RELA
+          put_elf_reloca(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
+                        ELFW(R_SYM)(rel[r].r_info), rel[r].r_addend);
+#else
           put_elf_reloc(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
                         ELFW(R_SYM)(rel[r].r_info));
+#endif
       }
       s1->sections[sr->sh_num] = NULL;
       free_section(sr);
@@ -990,8 +1021,13 @@ static int coalesce_split_sections(TCCState *s1)
       if (!rel)
         ret = -1;
       for (r = 0; rel && r < nb; r++)
+#if SHT_RELX == SHT_RELA
+        put_elf_reloca(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
+                      ELFW(R_SYM)(rel[r].r_info), rel[r].r_addend);
+#else
         put_elf_reloc(symtab_section, t, rel[r].r_offset + base_of[i], ELFW(R_TYPE)(rel[r].r_info),
                       ELFW(R_SYM)(rel[r].r_info));
+#endif
       tcc_free(rel);
       lazy_rels_free(s);
     }
@@ -1376,11 +1412,19 @@ static int elf_output_file(TCCState *s1, const char *filename)
       const char *elfint = getenv("LD_SO");
       if (elfint == NULL)
         elfint = DEFAULT_ELFINTERP(s1);
-      /* add interpreter section only if executable */
-      // interp = new_section(s1, ".interp", SHT_PROGBITS, SHF_ALLOC);
-      // interp->sh_addralign = 1;
-      // ptr = section_ptr_add(interp, 1 + strlen(elfint));
-      // strcpy(ptr, elfint);
+      /* add interpreter section only if executable.  YasOS's loader needs
+       * none; a Linux executable names ld.so in PT_INTERP. */
+#ifndef TCC_TARGET_X86_64
+      (void)elfint;
+#else
+      {
+        char *ptr;
+        interp = new_section(s1, ".interp", SHT_PROGBITS, SHF_ALLOC);
+        interp->sh_addralign = 1;
+        ptr = section_ptr_add(interp, 1 + strlen(elfint));
+        strcpy(ptr, elfint);
+      }
+#endif
       dyninf.interp = interp;
     }
 
@@ -1563,6 +1607,8 @@ static int elf_output_file(TCCState *s1, const char *filename)
     relocate_sections(s1);
     if (s1->do_bench)
       s1->bench_output_reloc_us += tcc_getclock_us() - t;
+    if (s1->nb_errors != 0)
+      goto the_end;
   }
   if (dynamic)
   {
@@ -1729,8 +1775,42 @@ ST_FUNC void split_pad_note(TCCState *s1, unsigned off)
   s1->split_pads[i] = off;
 }
 
+/* A function emitted into .text at START with alignment ALIGN (see
+ * TCCState.split_align_starts).  A duplicate start keeps the larger
+ * alignment: a re-emitted function is noted again at its new start. */
+ST_FUNC void split_align_note(TCCState *s1, unsigned start, unsigned align)
+{
+  int i;
+  if (s1->nb_split_aligns == s1->cap_split_aligns)
+  {
+    s1->cap_split_aligns = s1->cap_split_aligns ? s1->cap_split_aligns * 2 : 64;
+    s1->split_align_starts = tcc_realloc(s1->split_align_starts, sizeof(unsigned) * s1->cap_split_aligns);
+    s1->split_aligns = tcc_realloc(s1->split_aligns, sizeof(unsigned) * s1->cap_split_aligns);
+  }
+  i = s1->nb_split_aligns++;
+  while (i > 0 && s1->split_align_starts[i - 1] > start)
+  {
+    s1->split_align_starts[i] = s1->split_align_starts[i - 1];
+    s1->split_aligns[i] = s1->split_aligns[i - 1];
+    i--;
+  }
+  if (i > 0 && s1->split_align_starts[i - 1] == start)
+  {
+    if (align > s1->split_aligns[i - 1])
+      s1->split_aligns[i - 1] = align;
+    s1->nb_split_aligns--;
+  }
+  else
+  {
+    s1->split_align_starts[i] = start;
+    s1->split_aligns[i] = align;
+  }
+}
+
 /* .text lost [START, START + SIZE), the tail moving down by SHIFT: the pads
- * follow, those inside go, and filler the erase leaves becomes one. */
+ * follow, those inside go, and filler the erase leaves becomes one.  The
+ * per-function alignments follow the same way; one inside the erased range
+ * goes, and the function's re-emission notes it again. */
 ST_FUNC void split_pads_erased(TCCState *s1, unsigned start, unsigned size, unsigned shift)
 {
   int k = 0;
@@ -1745,6 +1825,26 @@ ST_FUNC void split_pads_erased(TCCState *s1, unsigned start, unsigned size, unsi
   s1->nb_split_pads = k;
   if (size - shift == 2)
     split_pad_note(s1, start);
+  {
+    int j = 0;
+    for (int i = 0; i < s1->nb_split_aligns; i++)
+    {
+      unsigned st = s1->split_align_starts[i];
+      if (st >= start + size)
+      {
+        s1->split_align_starts[j] = st - shift;
+        s1->split_aligns[j] = s1->split_aligns[i];
+        j++;
+      }
+      else if (st < start)
+      {
+        s1->split_align_starts[j] = st;
+        s1->split_aligns[j] = s1->split_aligns[i];
+        j++;
+      }
+    }
+    s1->nb_split_aligns = j;
+  }
 }
 
 static int split_is_pad(TCCState *s1, unsigned off)
@@ -1785,6 +1885,32 @@ static void split_pads_free(TCCState *s1)
   s1->nb_split_pads = s1->cap_split_pads = 0;
 }
 
+static void split_aligns_free(TCCState *s1)
+{
+  tcc_free(s1->split_align_starts);
+  tcc_free(s1->split_aligns);
+  s1->split_align_starts = s1->split_aligns = NULL;
+  s1->nb_split_aligns = s1->cap_split_aligns = 0;
+}
+
+/* The alignment a function at START in .text asked for, or 4 (the word
+ * literal pools assume) when none was noted. */
+static unsigned split_align_for(TCCState *s1, addr_t start)
+{
+  int lo = 0, hi = s1->nb_split_aligns - 1;
+  while (lo <= hi)
+  {
+    int mid = (lo + hi) >> 1;
+    if (s1->split_align_starts[mid] == start)
+      return s1->split_aligns[mid];
+    if (s1->split_align_starts[mid] < start)
+      lo = mid + 1;
+    else
+      hi = mid - 1;
+  }
+  return 4;
+}
+
 static void split_text_by_function(TCCState *s1)
 {
   Section *text = text_section, *rel = text_section->reloc;
@@ -1796,7 +1922,7 @@ static void split_text_by_function(TCCState *s1)
 
   for (int i = 1; i < nsyms; i++)
     if (syms[i].st_shndx == text->sh_num && ELFW(ST_TYPE)(syms[i].st_info) == STT_FUNC)
-      starts[n++] = syms[i].st_value & ~(addr_t)1;
+      starts[n++] = syms[i].st_value & TCC_CODE_ADDR_MASK;
   tcc_qsort(starts, n, sizeof(addr_t), split_cmp_addr);
   int k = 0;
   for (int i = 0; i < n; i++)
@@ -1810,6 +1936,7 @@ static void split_text_by_function(TCCState *s1)
   {
     tcc_free(starts);
     split_pads_free(s1);
+    split_aligns_free(s1);
     return;
   }
   starts[n] = end;
@@ -1819,7 +1946,7 @@ static void split_text_by_function(TCCState *s1)
   {
     if (syms[i].st_shndx != text->sh_num || ELFW(ST_TYPE)(syms[i].st_info) != STT_FUNC)
       continue;
-    addr_t a = syms[i].st_value & ~(addr_t)1;
+    addr_t a = syms[i].st_value & TCC_CODE_ADDR_MASK;
     int lo = 0, hi = n - 1;
     while (lo < hi)
     {
@@ -1839,7 +1966,10 @@ static void split_text_by_function(TCCState *s1)
     char name[300];
     snprintf(name, sizeof name, ".text.%s", strtab + syms[first[r]].st_name);
     Section *sec = new_section(s1, name, SHT_PROGBITS, text->sh_flags);
-    sec->sh_addralign = text->sh_addralign > 4 ? text->sh_addralign : 4;
+    /* Only this function's own alignment: text->sh_addralign is the
+     * largest of every function generated into .text, and giving it to
+     * all of them made the link pad every function to it. */
+    sec->sh_addralign = split_align_for(s1, starts[r]);
     unsigned long size = starts[r + 1] - starts[r];
     /* a pad before the next function (or at the end) is no part of this one */
     if (size >= 2 && split_is_pad(s1, starts[r + 1] - 2))
@@ -1854,7 +1984,7 @@ static void split_text_by_function(TCCState *s1)
     ElfW(Sym) *e = &syms[i];
     if (e->st_shndx != text->sh_num)
       continue;
-    addr_t a = ELFW(ST_TYPE)(e->st_info) == STT_FUNC ? e->st_value & ~(addr_t)1 : e->st_value;
+    addr_t a = ELFW(ST_TYPE)(e->st_info) == STT_FUNC ? e->st_value & TCC_CODE_ADDR_MASK : e->st_value;
     if (a < starts[0])
       continue;
     int lo = 0, hi = n - 1;
@@ -1905,6 +2035,7 @@ static void split_text_by_function(TCCState *s1)
   }
   text->data_offset = starts[0];
   split_pads_free(s1);
+  split_aligns_free(s1);
   tcc_free(secs);
   tcc_free(first);
   tcc_free(starts);

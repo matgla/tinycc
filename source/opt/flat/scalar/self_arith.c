@@ -8,7 +8,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -71,25 +81,21 @@ OPT_GEN_FLAT(self_arith_umod, TCCIR_OP_UMOD) {
   return self_arith(ctx, i, 0);
 }
 
-const IROptGen self_arith_gens[] = {
-    OPT_GEN_ENTRY_FLAT(self_arith_div, TCCIR_OP_DIV),
-    OPT_GEN_ENTRY_FLAT(self_arith_udiv, TCCIR_OP_UDIV),
-    OPT_GEN_ENTRY_FLAT(self_arith_imod, TCCIR_OP_IMOD),
-    OPT_GEN_ENTRY_FLAT(self_arith_umod, TCCIR_OP_UMOD),
-};
-
-const int self_arith_gens_count = sizeof(self_arith_gens) / sizeof(self_arith_gens[0]);
-
 int tcc_ir_opt_self_arith_fold_ex(IROptCtx *ctx)
 {
-  return tcc_ir_opt_run_gens(ctx, self_arith_gens, self_arith_gens_count);
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_DIV:  _comb_changes += opt_dsl_dispatch_self_arith_div_flat(ctx, i); break;
+    case TCCIR_OP_UDIV: _comb_changes += opt_dsl_dispatch_self_arith_udiv_flat(ctx, i); break;
+    case TCCIR_OP_IMOD: _comb_changes += opt_dsl_dispatch_self_arith_imod_flat(ctx, i); break;
+    case TCCIR_OP_UMOD: _comb_changes += opt_dsl_dispatch_self_arith_umod_flat(ctx, i); break;
+  );
 }
 
 int tcc_ir_opt_self_arith_fold(TCCIRState *ir)
 {
   IROptCtx ctx;
   tcc_ir_opt_ctx_init(&ctx, ir);
-  int changes = tcc_ir_opt_run_gens(&ctx, self_arith_gens, self_arith_gens_count);
+  int changes = tcc_ir_opt_self_arith_fold_ex(&ctx);
   tcc_ir_opt_ctx_free(&ctx);
   return changes;
 }

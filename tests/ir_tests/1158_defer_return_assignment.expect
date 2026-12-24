@@ -1,0 +1,10 @@
+int 4
+add 42
+ll 1234567890123
+double 2.25
+schar -56
+plain 7
+preinc 6
+postinc 6
+global 8
+inline 4

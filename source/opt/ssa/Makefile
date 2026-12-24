@@ -16,18 +16,13 @@ SSA_OPT_INC = -I$(TOP)/source/opt/ssa -I$(TOP)/source/opt/ssa/include \
 # Compilation units — appended to IR_FILES in the top-level Makefile.
 SSA_OPT_SRC = \
 	source/opt/ssa/string/const_string_fold.c \
-	source/opt/ssa/string/str_strlen.c \
-	source/opt/ssa/string/str_fortify.c \
-	source/opt/ssa/string/str_strcmp.c \
-	source/opt/ssa/string/str_strcpy.c \
-	source/opt/ssa/string/str_strspn.c \
-	source/opt/ssa/string/str_strchr.c \
-	source/opt/ssa/string/str_strstr.c \
-	source/opt/ssa/string/str_memchr.c \
 	source/opt/ssa/memory/global_addr_hoist.c \
 	source/opt/ssa/memory/load_combine.c \
+	source/opt/ssa/memory/deref_indexed.c \
+	source/opt/ssa/memory/addr_reassoc.c \
 	source/opt/ssa/memory/load_cse.c \
 	source/opt/ssa/memory/diamond_store_fwd.c \
+	source/opt/ssa/memory/slot_const.c \
 	source/opt/ssa/scalar/bitop_const_fold.c \
 	source/opt/ssa/scalar/strength.c \
 	source/opt/ssa/scalar/reassoc.c \
@@ -42,17 +37,10 @@ SSA_OPT_SRC = \
 	source/opt/ssa/cfg/phi.c \
 	source/opt/ssa/cfg/branch.c \
 	source/opt/ssa/cfg/switch_fold.c \
-	source/opt/ssa/cfg/or_bool_diamond.c \
 	source/opt/ssa/cfg/cmp_eq.c \
 	source/opt/ssa/cfg/dup_diamond.c \
 	source/opt/ssa/cfg/vrp.c \
-	source/opt/ssa/dce/temp_worklist.c \
-	source/opt/ssa/dce/unreachable.c \
-	source/opt/ssa/dce/dead_var_stores.c \
 	source/opt/ssa/dce/stackloc_stores.c \
-	source/opt/ssa/dce/dce_common.c \
-	source/opt/ssa/dce/orphan_params.c \
-	source/opt/ssa/dce/ret_path_frame_store.c \
 	source/opt/ssa/dce/dead_phi_cycles.c \
 	source/opt/ssa/dce/dead_overwrite_stores.c \
 	source/opt/ssa/dce/dead_global_stores.c \
@@ -62,8 +50,10 @@ SSA_OPT_SRC = \
 	source/opt/ssa/loop/first_iter_exit.c \
 	source/opt/ssa/loop/loop_cand.c \
 	source/opt/ssa/loop/ptr_iv_exit_subst.c \
+	source/opt/ssa/loop/early_unroll.c \
 	source/opt/ssa/loop/loop_const_sim.c \
 	source/opt/ssa/loop/loop_unroll.c \
+	source/opt/ssa/loop/loop_unroll_partial.c \
 	source/opt/ssa/loop/iv_strength_reduction.c \
 	source/opt/ssa/loop/decrement_to_zero.c \
 	source/opt/ssa/loop/decrement_carry.c \
@@ -75,6 +65,7 @@ SSA_OPT_SRC = \
 	source/opt/ssa/memory/copy_fwd.c \
 	source/opt/ssa/cfg/guard_collapse.c \
 	source/opt/ssa/engine/use_def.c \
+	source/opt/ssa/engine/block_layout.c \
 	source/opt/ssa/engine/rewrite.c \
 	source/opt/ssa/engine/stack_resolve.c \
 	source/opt/ssa/engine/driver.c

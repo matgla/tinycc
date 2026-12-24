@@ -7,6 +7,7 @@
 
  *  Copyright (c) 2001, 2002 Fabrice Bellard
  *  Copyright (c) 2020 Danny Milosavljevic
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -56,6 +57,8 @@
 #include "source/backend/arch/arm/thumb/thumb.h"
 #include "tcc.h"
 #include "tccir.h"
+#include "source/backend/arch/arm/thumb/arm-thumb-gen.h"
+#include "source/backend/arch/arm/thumb/thop_bitfield.h"
 
 /* Frame offsets as the IR backend computes them (arm-thumb-gen.c). */
 int fp_adjust_local_offset(int frame_offset, int is_param);
@@ -69,8 +72,12 @@ int param_frame_offset(int param_off);
 extern int asm_save_sp_bias;
 
 /* Forward declarations for MOP-based load/store from arm-thumb-gen.c */
+extern uint32_t scratch_global_exclude; /* arm-thumb-gen.h; the operand-load
+                                         * sequence excludes its registers */
 void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
+MachineOperand mach_make_lo_half(const MachineOperand *op);
+MachineOperand mach_make_hi_half(const MachineOperand *op);
 
 enum
 {
@@ -81,8 +88,9 @@ enum
   OPT_IM32,
   OPT_VREG32,
   OPT_VREG64,
-  OPT_COPROC, /* p0..p15   */
-  OPT_CREG,   /* c0..c15   */
+  OPT_COPROC,  /* p0..p15   */
+  OPT_CREG,    /* c0..c15   */
+  OPT_IM32SYM, /* half of a symbol: MOVW/MOVT only */
 };
 #define OP_REG32 (1 << OPT_REG32)
 #define OP_VREG32 (1 << OPT_VREG32)
@@ -96,6 +104,7 @@ enum
 #define OP_VREGSETD32 (OP_VREG64 | OP_REGSET32)
 #define OP_COPROC (1 << OPT_COPROC)
 #define OP_CREG (1 << OPT_CREG)
+#define OP_IM32SYM (1 << OPT_IM32SYM)
 
 /* Is ESYM's distance from here known while assembling?  It is in this section,
  * and -- in an object whose .text is split by function when written
@@ -147,6 +156,11 @@ typedef struct Operand
     uint32_t regset;
     ExprValue e;
   };
+  /* OP_IM32SYM only: the half the `:lower16:` / `:upper16:` modifier named
+   * (0 = low, 1 = high).  The encoder picks the relocation from it
+   * (R_ARM_THM_MOVW_ABS_NC / R_ARM_THM_MOVT_ABS), so movw with :upper16:
+   * and movt with :lower16: carry the half they name (LLVM's behaviour). */
+  uint8_t sym_half;
 } Operand;
 
 ST_FUNC void g(int c)
@@ -195,11 +209,30 @@ ST_FUNC void gen_le32(int i)
 
 ST_FUNC void gen_expr32(ExprValue *pe)
 {
-  if (pe->sym)
+  if (pe->sym && pe->pcrel)
   {
-    /* Emit relocation for symbol reference */
-    greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, pe->v);
-    gen_le32(0); /* Placeholder, will be filled by relocation */
+    /* `sym - <label in the current section>` (asm_expr_sum): the word must
+       end up as sym - ., not sym.  As for R_ARM_ABS32 below, ARM's ELF is
+       REL: the addend lives in the section word itself and the relocation
+       entry must carry 0.  The linker's R_ARM_REL32 adds (S - P) to the word
+       already there, so the constant part of the expression relative to this
+       word (pe->v + ind) goes into the word: the result is sym + pe->v - .,
+       which is what the expression computed.  This is what the x86_64
+       gen_expr32 does with gen_addrpc32. */
+    greloca(cur_text_section, pe->sym, ind, R_ARM_REL32, 0);
+    gen_le32(pe->v + ind);
+  }
+  else if (pe->sym)
+  {
+    /* ARM's ELF is REL: the addend lives in the section word itself and the
+       relocation entry must carry 0 (put_elf_reloca refuses a non-zero addend
+       on REL).  So the constant part of the expression goes into the word and
+       the relocation to the symbol is emitted with addend 0; the linker's
+       R_ARM_ABS32 adds the symbol value to the word already there (add32le
+       in relocate()), and the YAFF writer carries the word as the entry's
+       `from` addend. */
+    greloca(cur_text_section, pe->sym, ind, R_ARM_ABS32, 0);
+    gen_le32(pe->v);
   }
   else
   {
@@ -207,16 +240,20 @@ ST_FUNC void gen_expr32(ExprValue *pe)
   }
 }
 
-/* ELF32 has no 64-bit relocation: a symbol cannot be emitted here. */
+/* ELF32 has no 64-bit relocation: a symbol cannot be emitted here, and neither
+   can a PC-relative expression (sym - .): refuse both. */
 ST_FUNC void gen_expr64(ExprValue *pe)
 {
-  if (pe->sym)
+  if (pe->sym || pe->pcrel)
     expect("constant");
   gen_le32((int) pe->v);
   gen_le32((int) (pe->v >> 32));
 }
 
 int is_valid_opcode(thumb_opcode op);
+/* Emit an already-encoded instruction through ot(), so the register-content
+ * caches see what it writes (arm-thumb-gen.c). */
+int ot_check(thumb_opcode op);
 
 static void thumb_emit_opcode(thumb_opcode op)
 {
@@ -262,7 +299,7 @@ ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
       if ((uint32_t)sv->c.i == 0)
         goto no_offset;
     }
-    val = sv->c.i;
+    val = modifier == 'R' ? sv->c.i >> 32 : sv->c.i;
     if (modifier == 'n')
       val = -val;
     /* Separate a symbol from a positive offset with '+'; a negative offset
@@ -302,6 +339,8 @@ ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
     reg = r & VT_VALMASK;
     if (reg >= VT_CONST)
       tcc_internal_error("");
+    if (modifier == 'R' || modifier == 'H')
+      reg++; /* a pair: subst_asm_operands checks */
 
     /* choose register operand size */
     if ((sv->type.t & VT_BTYPE) == VT_BYTE || (sv->type.t & VT_BTYPE) == VT_BOOL)
@@ -361,6 +400,289 @@ static IROperand asm_operand_irop(const SValue *sv)
   return src;
 }
 
+/* Is the operand's own value 64-bit?  In a register constraint it then lives
+ * in the pair (reg, reg+1), and both words have to be moved between that pair
+ * and the value's home (a register pair, a spill slot, a global, a constant). */
+static int operand_is_64bit(const ASMOperand *op)
+{
+  if (!op->vt)
+    return 0;
+  const int bt = op->vt->type.t & VT_BTYPE;
+  return bt == VT_LLONG || bt == VT_DOUBLE || bt == VT_LDOUBLE;
+}
+
+/* Must the register operand `i` be given the pair (reg, reg+1)?  A 64-bit
+ * output: the epilogue stores both words back, and a matching input shares the
+ * pair.  A single register would leave the high half as the neighbour's value,
+ * so with no pair free the constraint cannot be satisfied.  The same for an
+ * input whose second register the text names. */
+static int operand_needs_reg_pair(ASMOperand *operands, int i, int nb_outputs)
+{
+  return (i < nb_outputs || operands[i].names_pair) && operand_is_64bit(&operands[i]);
+}
+
+/* A 64-bit input is best given a pair (that is what it names), but a single
+ * register still satisfies it: no store of this operand reads its high half. */
+static int operand_prefers_reg_pair(ASMOperand *operands, int i)
+{
+  return operand_is_64bit(&operands[i]);
+}
+
+/* Must a read/write bit-field operand wider than 32 bits be given a register
+ * pair?  A single register cannot hold the whole field, so the prolog would
+ * extract only the low word and the epilogue would insert only that back,
+ * losing the high bits (docs/bugs/asm-plus-r-bitfield-over-32-bits.md).  A
+ * pair holds the two halves separately, mirroring asm_bfx_extract's size>32
+ * path.  Only a value operand: a memory constraint hands the asm the object,
+ * and a write-only output has no value to extract. */
+static const char *skip_constraint_modifiers(const char *p);
+static int asm_bitfield_info(const SValue *sv, int *pos, int *size, int *container_bits);
+
+static int operand_needs_bf_pair(ASMOperand *operands, int i)
+{
+  int pos, size, bits;
+  if (!operands[i].is_rw || !operands[i].vt)
+    return 0;
+  if (strpbrk(operands[i].constraint, "mQoV<>"))
+    return 0;
+  {
+    const char *cs = skip_constraint_modifiers(operands[i].constraint);
+    if (*cs == 'p')
+      return 0;
+  }
+  if (!asm_bitfield_info(operands[i].vt, &pos, &size, &bits))
+    return 0;
+  return bits == 64 && size > 32;
+}
+
+/* Bit-field info of an asm operand's lvalue, from its SValue type (the IR
+ * operand built from it keeps only the container's btype).  *container_bits
+ * is the container width; 0 when the operand is not a bit-field.  The
+ * container is the field's storage unit, not necessarily its declared
+ * type: struct_layout rewrites BIT_POS to the absolute position in that
+ * unit and records a wider unit (e.g. VT_LLONG for a 10-bit field
+ * crossing the 32-bit boundary) in type.ref->auxtype, so use it when
+ * present; without it a cross-boundary field looks wider than its
+ * declared 32-bit type and is rejected below. */
+static int asm_bitfield_info(const SValue *sv, int *pos, int *size, int *container_bits)
+{
+  if (!sv || !(sv->type.t & VT_BITFIELD))
+    return 0;
+  int container = sv->type.t & VT_BTYPE;
+  if (sv->type.ref)
+  {
+    const int aux = sv->type.ref->auxtype;
+    if (aux == VT_BYTE || aux == VT_SHORT || aux == VT_INT || aux == VT_LLONG)
+      container = aux;
+  }
+  int bits;
+  switch (container)
+  {
+  case VT_BYTE:
+    bits = 8;
+    break;
+  case VT_SHORT:
+    bits = 16;
+    break;
+  case VT_INT:
+    bits = 32;
+    break;
+  case VT_LLONG:
+    bits = 64;
+    break;
+  default:
+    return 0;
+  }
+  *pos = BIT_POS(sv->type.t);
+  *size = BIT_SIZE(sv->type.t);
+  if (*size < 1 || *pos < 0 || *pos + *size > bits)
+  {
+    *pos = -1;
+    *size = 0;
+    *container_bits = 0;
+    return 0;
+  }
+  *container_bits = bits;
+  return 1;
+}
+
+/* Store a register value to a memory home at the home's own width.
+ * tcc_gen_mach_store_from_reg stores a word for every memory kind except a
+ * narrow local spill slot, so a char/short output through a pointer, to a
+ * global, a parameter or a struct member overwrote its neighbours.  The
+ * STORE path (tcc_gen_machine_store_mop) stores by dest.btype -- narrow
+ * for INT8/INT16, word-extended for a private spill slot -- so use it for
+ * narrow homes.  VFP homes keep the old path (assign_mop there is not the
+ * deref store this is replacing). */
+static void asm_store_reg_mop(int src_reg, const MachineOperand *home)
+{
+  if ((home->btype == IROP_BTYPE_INT8 || home->btype == IROP_BTYPE_INT16) && home->kind != MACH_OP_VFP_REG)
+  {
+    MachineOperand src;
+    memset(&src, 0, sizeof(src));
+    src.kind = MACH_OP_REG;
+    src.btype = home->btype;
+    src.is_unsigned = home->is_unsigned;
+    src.u.reg.r0 = src_reg;
+    src.u.reg.r1 = -1;
+    tcc_gen_machine_store_mop(*home, src, TCCIR_OP_STORE);
+  }
+  else
+    tcc_gen_mach_store_from_reg(src_reg, home);
+}
+
+/* Insert the low `size` bits of src into the container held in lo (and hi,
+ * for a 64-bit container) at bit `pos`: BFI clears the field first, so the
+ * other fields survive.  A field crossing the 32-bit boundary is inserted
+ * in two halves, shifting src after the low half has read it. */
+static void asm_bfi_insert(int lo, int hi, int src, int pos, int size, int container_bits)
+{
+  if (container_bits <= 32)
+  {
+    ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+    return;
+  }
+  if (pos + size <= 32)
+    ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+  else if (pos >= 32)
+    ot_check(th_bfi((uint32_t)hi, (uint32_t)src, (uint32_t)(pos - 32), (uint32_t)size));
+  else
+  {
+    ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)(32 - pos)));
+    ot_check(th_mov_reg((uint32_t)src, (uint32_t)src, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                        (thumb_shift){THUMB_SHIFT_LSR, (uint32_t)(32 - pos), THUMB_SHIFT_IMMEDIATE},
+                        ENFORCE_ENCODING_NONE, false));
+    ot_check(th_bfi((uint32_t)hi, (uint32_t)src, 0, (uint32_t)(size - (32 - pos))));
+  }
+}
+
+/* Insert one 32-bit half of a >32-bit bit-field held in a register pair:
+ * the low half (bits [pos, 32) of the field) from `src` into `lo`, and the
+ * high half (field bits [32, pos+size), shifted down to bit 0) from `src_hi`
+ * into `hi`.  The two halves are inserted independently: the asm body sees
+ * only the low register, so the high half is preserved, not shifted. */
+static void asm_bfi_insert_low_half(int lo, int src, int pos)
+{
+  ot_check(th_bfi((uint32_t)lo, (uint32_t)src, (uint32_t)pos, (uint32_t)(32 - pos)));
+}
+
+static void asm_bfi_insert_high_half(int hi, int src_hi, int pos, int size)
+{
+  ot_check(th_bfi((uint32_t)hi, (uint32_t)src_hi, 0, (uint32_t)(size - (32 - pos))));
+}
+
+/* Insert `src`'s field bits into the copy of callee-saved register
+ * `home_reg` in its asm save slot, which the epilogue's LDMIA then restores. */
+static void asm_bfi_store_save_slot(int src, int home_reg, int bf_pos, int bf_size,
+                                    uint32_t saved_regset)
+{
+  const int slot = 4 * __builtin_popcount(saved_regset & ((1u << home_reg) - 1));
+  const int bias0 = scratch_push_sp_bias();
+  ScratchRegAlloc cont = get_scratch_reg_with_save(1u << (uint32_t)src);
+  const int adj_slot = slot + (scratch_push_sp_bias() - bias0);
+  ot_check(th_ldr_imm((uint32_t)cont.reg, R_SP, (uint32_t)adj_slot, 6, ENFORCE_ENCODING_NONE));
+  ot_check(th_bfi((uint32_t)cont.reg, (uint32_t)src, (uint32_t)bf_pos, (uint32_t)bf_size));
+  gen_le16(0xf8cd);
+  gen_le16((uint16_t)((cont.reg << 12) | adj_slot));
+  restore_scratch_reg(&cont);
+}
+
+/* Extract one 32-bit piece of a bit-field: `dest` gets bits [pos, pos+size)
+ * of `src`, sign-extended when `is_unsigned` is false (SBFX), else
+ * zero-extended (UBFX). */
+static void asm_bfx_one(int dest, int src, int pos, int size, int is_unsigned)
+{
+  if (is_unsigned)
+    ot_check(th_ubfx((uint32_t)dest, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+  else
+    ot_check(th_sbfx((uint32_t)dest, (uint32_t)src, (uint32_t)pos, (uint32_t)size));
+}
+
+/* Sign-extend a value in `dest` that occupies its low `size` bits
+ * (size < 32) from bit size-1, as SBFX would have. */
+static void asm_bfx_sign_extend(int dest, int size)
+{
+  const uint32_t shift = (uint32_t)(32 - size);
+  ot_check(th_mov_reg((uint32_t)dest, (uint32_t)dest, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                      (thumb_shift){THUMB_SHIFT_LSL, shift, THUMB_SHIFT_IMMEDIATE},
+                      ENFORCE_ENCODING_NONE, false));
+  ot_check(th_mov_reg((uint32_t)dest, (uint32_t)dest, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                      (thumb_shift){THUMB_SHIFT_ASR, shift, THUMB_SHIFT_IMMEDIATE},
+                      ENFORCE_ENCODING_NONE, false));
+}
+
+/* Extract a bit-field from the container held in `dest` (and `dest_hi`,
+ * for a 64-bit container) into `dest`.  A field of at most 32 bits fits
+ * in one register, so a 64-bit field crossing the word boundary is
+ * combined into `dest` (unsigned halves, then sign-extended); a wider
+ * field keeps its low half in `dest` and its high half in `dest_hi`,
+ * mirroring asm_bfi_insert.  When `dest_hi` is -1 only the low word was
+ * loaded, so a field wholly in the high word cannot be recovered here;
+ * the caller handles that case by reloading the high half first. */
+static void asm_bfx_extract(int dest, int dest_hi, int pos, int size, int container_bits,
+                            int is_unsigned)
+{
+  if (container_bits <= 32 || size <= 32)
+  {
+    if (pos + size <= 32)
+    {
+      asm_bfx_one(dest, dest, pos, size, is_unsigned);
+      return;
+    }
+    if (pos >= 32)
+    {
+      asm_bfx_one(dest, dest_hi, pos - 32, size, is_unsigned);
+      return;
+    }
+    /* Crossing the 32-bit boundary: combine the unsigned halves, then
+     * sign-extend from the field's top bit. */
+    const int low_bits = 32 - pos;
+    asm_bfx_one(dest, dest, pos, low_bits, 1);
+    asm_bfx_one(dest_hi, dest_hi, 0, size - low_bits, 1);
+    ot_check(th_orr_reg((uint32_t)dest, (uint32_t)dest, (uint32_t)dest_hi,
+                        FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                        (thumb_shift){THUMB_SHIFT_LSL, (uint32_t)low_bits, THUMB_SHIFT_IMMEDIATE},
+                        ENFORCE_ENCODING_NONE));
+    if (!is_unsigned && size < 32)
+      asm_bfx_sign_extend(dest, size);
+    return;
+  }
+  /* size > 32 in a 64-bit container: keep the halves separate. */
+  asm_bfx_one(dest, dest, pos, 32 - pos, 1);
+  asm_bfx_one(dest_hi, dest_hi, 0, size - (32 - pos), 1);
+}
+
+/* Emit a VPUSH/VPOP for each contiguous run of callee-saved VFP registers
+ * (s16-s31) in `mask` (bit s = s-register s).  The VSTMDB/VLDMIA encoding
+ * packs one starting register and a count, so a non-contiguous set (s16 and
+ * s31) needs one transfer per run; a single transfer would save the registers
+ * after the first instead of the ones named.  A "d" clobber sets both of its
+ * s halves, so it falls out as one run of two. */
+static void asm_emit_vfp_save(uint32_t mask, int load)
+{
+  uint32_t runs[16];
+  int nruns = 0;
+  int s;
+  for (s = 16; s <= 31; s++)
+  {
+    if (!(mask & (1u << s)))
+      continue;
+    uint32_t run = 0;
+    while (s <= 31 && (mask & (1u << s)))
+    {
+      run |= 1u << s;
+      s++;
+    }
+    s--;
+    runs[nruns++] = run;
+  }
+  /* Push in ascending order; pop in reverse: each VPUSH lands below the
+   * previous one, so the last-pushed run is at the lowest address and the
+   * first VLDMIA must take it. */
+  for (int r = 0; r < nruns; r++)
+    ot_check(load ? th_vpop(runs[nruns - 1 - r], 0) : th_vpush(runs[r], 0));
+}
+
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs, int is_output, uint8_t *clobber_regs,
                           int out_reg)
 {
@@ -368,6 +690,18 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
   ASMOperand *op;
   int i, reg;
   uint32_t saved_regset = 0;
+  /* Callee-saved VFP registers (s16-s31) the statement clobbers, bit s =
+   * s-register s.  asm_clobber records them in clobber_regs[16+s] (a "d"
+   * clobber sets both halves).  s0-s15 are caller-saved and need no save.
+   * Asked of the encodings, not of the unit the file started with: an option
+   * pragma or .fpu lets the body use s16-s31 later (arm_fpu_option_changed). */
+  uint32_t vfp_saved = 0;
+  if (tcc_target_has(TCC_CAP_HW_FP_SP) && !(tcc_state && TCC_FP_ABI_SOFT(tcc_state)))
+  {
+    for (i = 16; i <= 31; i++)
+      if (clobber_regs[16 + i])
+        vfp_saved |= 1u << i;
+  }
 
   // TODO: Check non-E ABI.
   // Note: Technically, r13 (sp) is also callee-saved--but that does not matter
@@ -380,7 +714,11 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
   {
     op = &operands[i];
     if (op->reg >= 0)
+    {
       regs_allocated[op->reg] = 1;
+      if (op->reg_pair && op->reg + 1 < 16)
+        regs_allocated[op->reg + 1] = 1;
+    }
   }
   for (i = 0; i < sizeof(reg_saved) / sizeof(reg_saved[0]); i++)
   {
@@ -391,13 +729,17 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
 
   if (!is_output)
   { // prolog
+    /* Save clobbered callee-saved VFP registers first, above the GPR save
+     * below, so the GPR save-slot offsets (measured from the SP at the
+     * bottom of the GPR area) are unchanged. */
+    if (vfp_saved)
+      asm_emit_vfp_save(vfp_saved, 0);
     /* generate reg save code */
     if (saved_regset)
     {
-      gen_le16(0xe92d);       /* STMDB SP!, first halfword */
-      gen_le16(saved_regset); /* register list second halfword */
+      ot_check(th_push((uint16_t)saved_regset));
     }
-    asm_save_sp_bias = 4 * __builtin_popcount(saved_regset);
+    asm_save_sp_bias = 4 * __builtin_popcount(saved_regset) + 4 * __builtin_popcount(vfp_saved);
 
     /* Sequence the operand loads.  Emitting them in declaration order is wrong
      * as soon as one operand's destination register still holds another
@@ -416,12 +758,22 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     struct
     {
       int dest;         /* register being written */
+      int dest_hi;      /* second register of a 64-bit operand's pair, or -1 */
       int src;          /* register read, or -1 if this load reads none */
+      int src2;         /* second register read (64-bit GPR pair), or -1 */
       int done;         /* already emitted */
-      int from_stack;   /* source was pushed; satisfy with a pop */
+      int from_stack;   /* stack push sequence if low half was parked, 0 otherwise */
+      int from_stack2;  /* stack push sequence if high half was parked, 0 otherwise */
+      int vfp_dest;     /* 't'/'w' operand: VFP register moved into after load, or -1 */
+      uint8_t vfp_double;
+      int bf_pos;       /* bit-field position in its container, or -1 */
+      int bf_size;      /* bit-field width in bits, or 0 when not a bit-field */
+      int bf_bits;      /* container width in bits (8/16/32/64) */
+      uint8_t bf_unsigned;
       IROperand ir_src; /* what to load, when not from_stack */
     } loads[MAX_ASM_OPERANDS];
     int nb_loads = 0;
+    int stack_seq = 0;
 
     for (i = 0; i < nb_operands; i++)
     {
@@ -434,11 +786,13 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       {
         /* memory reference case (for both input and
            output cases) */
-        /* Convert LLOCAL stack slot to a pointer in a LOCAL stack slot.
-          This matches the old SValue rewrite to VT_LOCAL|VT_LVAL with VT_PTR type. */
-        src = asm_operand_irop(op->vt);
-        src.is_lval = 1;
-        src.btype = IROP_BTYPE_INT32; /* pointers are 32-bit on ARMv8-M */
+        /* The pointer lives in the operand's spill slot and c.i is final:
+         * load that slot's word -- the pointer itself -- into op->reg and the
+         * template's [rN] dereferences it.  svalue_to_iroperand rejects
+         * VT_LLOCAL (the frontend lowers those before the IR), so the slot is
+         * named directly, as x86_64's asm_llocal_slot does
+         * (docs/bugs/asm-input-memory-source-rejects-spilled-pointer.md). */
+        src = irop_make_stackoff(-1, (int32_t)op->vt->c.i, /*is_lval*/ 1, /*is_param*/ 0, IROP_BTYPE_INT32);
       }
       else if (op->is_memory)
       {
@@ -458,19 +812,64 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         continue; /* write-only output: nothing to load */
       }
 
+      /* A non-memory bit-field operand (a "+r" output, or an input whose
+       * frontend extraction did not run) loads its whole container; the
+       * extraction is emitted after the load below.  Memory operands hand
+       * the asm the object address and stay unextracted. */
+      int bf_pos = -1, bf_size = 0, bf_bits = 0;
+      const int bf_unsigned = op->vt && (op->vt->type.t & VT_UNSIGNED) != 0;
+      if (!op->is_memory && op->vt)
+        asm_bitfield_info(op->vt, &bf_pos, &bf_size, &bf_bits);
+
       /* Only a plain register source can be destroyed by another load: the
        * other kinds read sp/fp/r10 or an immediate, and the constraint solver
        * hands out r0-r8 only, so they cannot collide with a destination. */
       MachineOperand probe = machine_op_from_ir(tcc_state->ir, &src);
       const int src_reg = (probe.kind == MACH_OP_REG && !probe.needs_deref) ? probe.u.reg.r0 : -1;
+      const int src_reg2 = (probe.kind == MACH_OP_REG && !probe.needs_deref && probe.u.reg.r1 >= 0) ? probe.u.reg.r1 : -1;
+
+      /* A 64-bit operand holds its value in (reg, reg+1); the solver reserved
+       * the pair for it, so both words are loaded.  A narrower input matched to
+       * a 64-bit output has only its own low word to give. */
+      const int dest_hi = (op->reg_pair && (operand_is_64bit(op) || op->vfp_double)) ? op->reg + 1 : -1;
 
       loads[nb_loads].dest = op->reg;
+      loads[nb_loads].dest_hi = dest_hi;
       loads[nb_loads].src = src_reg;
+      loads[nb_loads].src2 = src_reg2;
       loads[nb_loads].done = 0;
       loads[nb_loads].from_stack = 0;
+      loads[nb_loads].from_stack2 = 0;
+      loads[nb_loads].vfp_dest = op->vfp_reg;
+      loads[nb_loads].vfp_double = op->vfp_double;
+      loads[nb_loads].bf_pos = bf_pos;
+      loads[nb_loads].bf_size = bf_size;
+      loads[nb_loads].bf_bits = bf_bits;
+      loads[nb_loads].bf_unsigned = bf_unsigned;
       loads[nb_loads].ir_src = src;
       nb_loads++;
     }
+
+    /* The operand registers are physical registers the constraint solver
+     * handed out; IR liveness does not know about them, so the scratch
+     * allocator would otherwise hand one out while materializing an address,
+     * a chain base or a large stack offset for a later operand — clobbering
+     * an input the asm body still reads, or one an earlier load already
+     * wrote.  Exclude every loaded destination (and pair high) and every
+     * pending source register for the whole load sequence. */
+    uint32_t load_regs = 0;
+    for (int m = 0; m < nb_loads; m++)
+    {
+      if (loads[m].dest >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].dest;
+      if (loads[m].dest_hi >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].dest_hi;
+      if (loads[m].src >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].src;
+      if (loads[m].src2 >= 0)
+        load_regs |= 1u << (uint32_t)loads[m].src2;
+    }
+    scratch_global_exclude |= load_regs;
 
     int remaining = nb_loads;
     while (remaining > 0)
@@ -486,27 +885,176 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         {
           if (m == l || loads[m].done)
             continue;
-          blocked = (loads[m].src >= 0 && loads[m].src == loads[l].dest);
+          /* A pair load writes two registers: whoever still reads either of
+           * them goes first. */
+          blocked = (loads[m].src >= 0 &&
+                     (loads[m].src == loads[l].dest || loads[m].src == loads[l].dest_hi)) ||
+                    (loads[m].src2 >= 0 &&
+                     (loads[m].src2 == loads[l].dest || loads[m].src2 == loads[l].dest_hi));
         }
         if (blocked)
           continue;
 
-        if (loads[l].from_stack)
+        if (loads[l].dest_hi >= 0)
         {
-          /* LDMIA SP!, {dest, lr} -- same raw encoding idiom as the register
-           * save/restore above.  lr rides along purely to keep the transfer two
-           * registers wide: a single-register STMDB/LDMIA SP! is UNPREDICTABLE,
-           * and operand registers reach r8, past what the 16-bit push/pop
-           * encodes.  lr comes back with the value it was pushed with, and
-           * dest < lr always, so the register-number-to-address order pairs
+          MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
+          if ((mop.kind == MACH_OP_REG || mop.kind == MACH_OP_VFP_REG) && mop.needs_deref)
+          {
+            /* Pointer in GPR or VFP to 64-bit value (e.g. "w"(*p)): load [base, #0] and [base, #4]. */
+            uint32_t base;
+            if (mop.kind == MACH_OP_VFP_REG)
+            {
+              ot_check(th_vmov_gp_sp((uint16_t)loads[l].dest_hi, (uint16_t)mop.u.reg.r0, 1));
+              base = (uint32_t)loads[l].dest_hi;
+              ot_check(th_ldr_imm((uint32_t)loads[l].dest, base, 0, 0x6, ENFORCE_ENCODING_NONE));
+              ot_check(th_ldr_imm((uint32_t)loads[l].dest_hi, base, 4, 0x6, ENFORCE_ENCODING_NONE));
+            }
+            else
+            {
+              base = (uint32_t)mop.u.reg.r0;
+              MachineOperand lo = mop;
+              lo.is_64bit = false;
+              lo.btype = IROP_BTYPE_INT32;
+              tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
+              ot_check(th_ldr_imm((uint32_t)loads[l].dest_hi, base, 4, 0x6, ENFORCE_ENCODING_NONE));
+            }
+          }
+          else
+          {
+            MachineOperand lo = mach_make_lo_half(&mop);
+            MachineOperand hi = mach_make_hi_half(&mop);
+            if (loads[l].from_stack || loads[l].from_stack2)
+            {
+              /* Pop in reverse push order to maintain stack LIFO across both halves. */
+              if (loads[l].from_stack > loads[l].from_stack2)
+              {
+                ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
+                if (loads[l].from_stack2)
+                {
+                  ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR))));
+                }
+                else
+                  tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
+              }
+              else
+              {
+                ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR))));
+                if (loads[l].from_stack)
+                {
+                  ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
+                }
+                else
+                  tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
+              }
+            }
+            else if (hi.kind == MACH_OP_REG && !hi.needs_deref && loads[l].dest == hi.u.reg.r0)
+            {
+              tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
+              tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
+            }
+            else
+            {
+              tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
+              tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
+            }
+          }
+        }
+        else if (loads[l].from_stack)
+        {
+          /* LDMIA SP!, {dest, lr}, through ot() so that the register-content
+           * caches see the write.  lr rides along purely to keep the transfer
+           * two registers wide: a single-register STMDB/LDMIA.W SP! is
+           * UNPREDICTABLE, and operand registers reach r8, past what the 16-bit
+           * push/pop encodes.  lr comes back with the value it was pushed with,
+           * and dest < lr always, so the register-number-to-address order pairs
            * them correctly. */
-          gen_le16(0xe8bd);
-          gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+          ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
         }
         else
         {
           MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
           tcc_gen_mach_load_to_reg(loads[l].dest, &mop);
+        }
+        if (loads[l].bf_size)
+        {
+          /* The load above brought in the whole container (or, for a
+           * parked load, the pop just did): extract the field into the
+           * destination before the asm body sees it. */
+          if (loads[l].bf_bits <= 32 || loads[l].dest_hi >= 0)
+            asm_bfx_extract(loads[l].dest, loads[l].dest_hi, loads[l].bf_pos, loads[l].bf_size,
+                            loads[l].bf_bits, loads[l].bf_unsigned);
+          else if (loads[l].bf_pos + loads[l].bf_size <= 32)
+            asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos, loads[l].bf_size,
+                        loads[l].bf_unsigned);
+          else
+          {
+            /* 64-bit container with a single destination: only the low
+             * word was loaded.  Reload the high half when its encoding
+             * can be formed safely, and extract / combine from it. */
+            MachineOperand mop = machine_op_from_ir(tcc_state->ir, &loads[l].ir_src);
+            /* The high half is at +4 for every kind except a bare register
+             * (whose high half is r1) and a VFP register. */
+            const int hi_ok = (mop.kind != MACH_OP_REG && mop.kind != MACH_OP_VFP_REG) ||
+                              (mop.kind == MACH_OP_REG && mop.needs_deref) ||
+                              (mop.kind == MACH_OP_REG && thumb_is_hw_reg(mop.u.reg.r1));
+            if (hi_ok && loads[l].bf_size <= 32)
+            {
+              if (loads[l].bf_pos >= 32)
+              {
+                if (mop.kind == MACH_OP_REG && mop.needs_deref)
+                  load_from_base(loads[l].dest, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0,
+                                 (uint32_t)mop.u.reg.r0);
+                else
+                {
+                  MachineOperand hi = mach_make_hi_half(&mop);
+                  hi.btype = IROP_BTYPE_INT32;
+                  tcc_gen_mach_load_to_reg(loads[l].dest, &hi);
+                }
+                asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos - 32, loads[l].bf_size,
+                            loads[l].bf_unsigned);
+              }
+              else
+              {
+                const int low_bits = 32 - loads[l].bf_pos;
+                /* Load the high half before extracting from dest: dest may
+                 * be the address base the high half is read through. */
+                ScratchRegAlloc hi_reg = get_scratch_reg_with_save(1u << (uint32_t)loads[l].dest);
+                if (mop.kind == MACH_OP_REG && mop.needs_deref)
+                  load_from_base(hi_reg.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0,
+                                 (uint32_t)mop.u.reg.r0);
+                else
+                {
+                  MachineOperand hi = mach_make_hi_half(&mop);
+                  hi.btype = IROP_BTYPE_INT32;
+                  tcc_gen_mach_load_to_reg(hi_reg.reg, &hi);
+                }
+                asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos, low_bits, 1);
+                asm_bfx_one(hi_reg.reg, hi_reg.reg, 0, loads[l].bf_size - low_bits, 1);
+                ot_check(th_orr_reg((uint32_t)loads[l].dest, (uint32_t)loads[l].dest,
+                                    (uint32_t)hi_reg.reg, FLAGS_BEHAVIOUR_NOT_IMPORTANT,
+                                    (thumb_shift){THUMB_SHIFT_LSL, (uint32_t)low_bits,
+                                                  THUMB_SHIFT_IMMEDIATE},
+                                    ENFORCE_ENCODING_NONE));
+                restore_scratch_reg(&hi_reg);
+                if (!loads[l].bf_unsigned && loads[l].bf_size < 32)
+                  asm_bfx_sign_extend(loads[l].dest, loads[l].bf_size);
+              }
+            }
+            else if (loads[l].bf_pos < 32)
+              asm_bfx_one(loads[l].dest, loads[l].dest, loads[l].bf_pos,
+                          loads[l].bf_size < 32 - loads[l].bf_pos ? loads[l].bf_size
+                                                                   : 32 - loads[l].bf_pos,
+                          1);
+            /* else: field wholly in the unloaded high word; leave dest as loaded. */
+          }
+        }
+        if (loads[l].vfp_dest >= 0)
+        {
+          if (loads[l].vfp_double)
+            ot_check(th_vmov_2gp_dp((uint16_t)loads[l].dest, (uint16_t)loads[l].dest_hi,
+                                    (uint16_t)loads[l].vfp_dest, 0));
+          else
+            ot_check(th_vmov_gp_sp((uint16_t)loads[l].dest, (uint16_t)loads[l].vfp_dest, 0));
         }
         loads[l].done = 1;
         remaining--;
@@ -524,18 +1072,28 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       int broke = 0;
       for (int l = 0; l < nb_loads && !broke; l++)
       {
-        if (loads[l].done || loads[l].src < 0)
+        if (loads[l].done)
           continue;
-        /* STMDB SP!, {src, lr}; see the pop above for why lr is paired in. */
-        gen_le16(0xe92d);
-        gen_le16((1u << (uint32_t)loads[l].src) | (1u << R_LR));
-        loads[l].src = -1;
-        loads[l].from_stack = 1;
-        broke = 1;
+        if (loads[l].src >= 0)
+        {
+          /* STMDB SP!, {src, lr}; see the pop above for why lr is paired in. */
+          ot_check(th_push((1u << (uint32_t)loads[l].src) | (1u << R_LR)));
+          loads[l].src = -1;
+          loads[l].from_stack = ++stack_seq;
+          broke = 1;
+        }
+        else if (loads[l].src2 >= 0)
+        {
+          ot_check(th_push((1u << (uint32_t)loads[l].src2) | (1u << R_LR)));
+          loads[l].src2 = -1;
+          loads[l].from_stack2 = ++stack_seq;
+          broke = 1;
+        }
       }
       if (!broke)
         tcc_ice("cannot sequence inline asm operand loads");
     }
+    scratch_global_exclude &= ~load_regs;
   }
   else
   { // epilog
@@ -548,69 +1106,511 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     tcc_gen_machine_mov_equiv_reset();
     tcc_gen_machine_strldr_cache_reset();
 
-    /* generate save code */
+    /* Unpack VFP outputs into their disjoint GP transfer register(s) before
+     * sequencing stores, so the parallel-move solver handles VFP outputs just
+     * like GPR outputs (including cycle-breaking across registers). */
     for (i = 0; i < nb_outputs; i++)
     {
       op = &operands[i];
-      if (op->reg >= 0)
+      if (op->reg < 0 || op->vfp_reg < 0 || op->is_memory)
+        continue;
+      if (op->vfp_double)
+        ot_check(th_vmov_2gp_dp((uint16_t)op->reg, (uint16_t)(op->reg + 1), (uint16_t)op->vfp_reg, 1));
+      else
+        ot_check(th_vmov_gp_sp((uint16_t)op->reg, (uint16_t)op->vfp_reg, 1));
+    }
+
+    /* generate save code
+     *
+     * The write-backs are a parallel move, exactly like the loads above, and
+     * need the same sequencing.  Each store moves the value the asm left in
+     * op->reg to that operand's home, and a home is an ordinary allocated
+     * register: with a call right after the asm the homes are its argument
+     * registers, in the order the *call* names them rather than the order of the
+     * constraints.  Storing in operand order is wrong as soon as one output's
+     * home is a register the asm used for a later output -- `mov r1, r0` (t's
+     * home) erases u, which the body wrote in r1, before u's own store reads it.
+     * So emit a store only once no pending store still reads its destination,
+     * and break a cycle through the stack.
+     *
+     * A store that writes no register -- a spilled or stack home, a global, a
+     * store through a pointer, the save-slot case, an "m" operand the asm wrote
+     * itself -- is never a destination anyone reads, so it is never blocked and
+     * goes first.  It reads only its own asm register plus the address register
+     * of an lvalue operand, which is the home of a value live across the
+     * statement and so never another output's home. */
+    enum
+    {
+      ST_LLOCAL, /* the pointer is in a frame slot: load it, store through it */
+      ST_MEM,    /* the asm wrote the memory itself, through op->reg */
+      ST_SLOT,   /* the home is a callee-saved register the asm saved: its save slot */
+      ST_MOVE,   /* the home is a register: a mov */
+      ST_HOME,   /* a frame slot, a stack slot or a global: reads the source, writes no register */
+      ST_PTR64   /* pointer in GPR to 64-bit home: store (src, src_hi) at [base, #0/#4] */
+    };
+    struct
+    {
+      int op_index;    /* the operand whose value is stored back */
+      int src;         /* the register the asm left it in; -1 once parked */
+      int src_hi;      /* high register for 64-bit ST_LLOCAL/ST_PTR64, or -1 */
+      int dst;         /* the register the store writes, -1 when it writes memory */
+      int kind;        /* ST_... above */
+      int done;        /* already emitted */
+      int from_stack;  /* the source was parked; satisfy the store with a pop */
+      uint8_t is_64bit;/* true for ST_LLOCAL/ST_PTR64 storing 2 words */
+      int bf_pos;      /* bit-field position in its container, or -1 */
+      int bf_size;     /* bit-field width in bits, or 0 when not a bit-field */
+      int bf_bits;     /* container width in bits (8/16/32/64) */
+      MachineOperand home; /* the destination, for ST_SLOT / ST_MOVE / ST_HOME / ST_PTR64 */
+    } stores[MAX_ASM_OPERANDS * 2];
+    int nb_stores = 0;
+
+    for (i = 0; i < nb_outputs; i++)
+    {
+      op = &operands[i];
+      if (op->reg < 0)
+        continue;
+      int bf_pos = -1, bf_size = 0, bf_bits = 0;
+      asm_bitfield_info(op->vt, &bf_pos, &bf_size, &bf_bits);
+      /* Both words of the pair go back: a 'w' double or any other 64-bit value
+       * (a wide bit-field is inserted from the pair separately, below). */
+      const int pair64 = op->vfp_double || (op->reg_pair && operand_is_64bit(op) && !bf_size);
+
+      if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
       {
-        if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
+        if (op->is_memory)
         {
-          if (!op->is_memory)
-          {
-            IROperand ir_op = asm_operand_irop(op->vt);
-
-            /* Load pointer from LOCAL stack slot into out_reg.
-               Change LLOCAL->LOCAL and set btype to PTR (INT32). */
-            IROperand addr = ir_op;
-            addr.btype = IROP_BTYPE_INT32;
-            MachineOperand addr_mop = machine_op_from_ir(tcc_state->ir, &addr);
-            tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
-
-            /* Store op->reg through the pointer now in out_reg */
-            MachineOperand store_mop;
-            memset(&store_mop, 0, sizeof(store_mop));
-            store_mop.kind = MACH_OP_REG;
-            store_mop.btype = irop_get_btype(ir_op);
-            store_mop.is_unsigned = ir_op.is_unsigned;
-            store_mop.u.reg.r0 = out_reg;
-            store_mop.u.reg.r1 = -1;
-            store_mop.needs_deref = true;
-            tcc_gen_mach_store_from_reg(op->reg, &store_mop);
-          }
+          /* the pointer lives in a frame slot and the asm wrote through it */
+          continue;
         }
-        else if (op->is_memory)
+        /* out_reg is picked outside every output register, so this store writes
+         * a register no pending store reads. */
+        stores[nb_stores].op_index = i;
+        stores[nb_stores].src = op->reg;
+        stores[nb_stores].src_hi = pair64 ? op->reg + 1 : -1;
+        stores[nb_stores].dst = out_reg;
+        stores[nb_stores].kind = ST_LLOCAL;
+        stores[nb_stores].done = 0;
+        stores[nb_stores].from_stack = 0;
+        stores[nb_stores].is_64bit = pair64;
+        stores[nb_stores].bf_pos = bf_pos;
+        stores[nb_stores].bf_size = bf_size;
+        stores[nb_stores].bf_bits = bf_bits;
+        memset(&stores[nb_stores].home, 0, sizeof(stores[nb_stores].home));
+        nb_stores++;
+        continue;
+      }
+      if (op->is_memory)
+      {
+        stores[nb_stores].op_index = i;
+        stores[nb_stores].src = op->reg;
+        stores[nb_stores].src_hi = -1;
+        stores[nb_stores].dst = -1;
+        stores[nb_stores].kind = ST_MEM;
+        stores[nb_stores].done = 0;
+        stores[nb_stores].from_stack = 0;
+        stores[nb_stores].is_64bit = 0;
+        stores[nb_stores].bf_pos = bf_pos;
+        stores[nb_stores].bf_size = bf_size;
+        stores[nb_stores].bf_bits = bf_bits;
+        memset(&stores[nb_stores].home, 0, sizeof(stores[nb_stores].home));
+        nb_stores++;
+        continue;
+      }
+
+      IROperand ir_op = asm_operand_irop(op->vt);
+      MachineOperand mop = machine_op_from_ir(tcc_state->ir, &ir_op);
+      if (op->is_llong)
+        tcc_error("long long not implemented");
+      if (pair64 && (mop.kind == MACH_OP_REG || mop.kind == MACH_OP_VFP_REG) && mop.needs_deref)
+      {
+        stores[nb_stores].op_index = i;
+        stores[nb_stores].src = op->reg;
+        stores[nb_stores].src_hi = op->reg + 1;
+        stores[nb_stores].dst = -1;
+        stores[nb_stores].kind = ST_PTR64;
+        stores[nb_stores].done = 0;
+        stores[nb_stores].from_stack = 0;
+        stores[nb_stores].is_64bit = 1;
+        stores[nb_stores].bf_pos = -1;
+        stores[nb_stores].bf_size = 0;
+        stores[nb_stores].bf_bits = 0;
+        stores[nb_stores].home = mop;
+        nb_stores++;
+        continue;
+      }
+
+      const int n_halves = pair64 ? 2 : 1;
+      for (int h = 0; h < n_halves; h++)
+      {
+        MachineOperand half = pair64 ? (h == 0 ? mach_make_lo_half(&mop) : mach_make_hi_half(&mop)) : mop;
+        stores[nb_stores].op_index = i;
+        stores[nb_stores].src = op->reg + h;
+        /* A register pair holding a >32-bit bit-field: the high half lives in
+         * op->reg + 1 and is inserted separately, not shifted out of src. */
+        stores[nb_stores].src_hi =
+            (!pair64 && op->reg_pair && bf_bits == 64 && bf_size > 32) ? op->reg + 1 : -1;
+        stores[nb_stores].dst = -1;
+        stores[nb_stores].done = 0;
+        stores[nb_stores].from_stack = 0;
+        stores[nb_stores].is_64bit = 0;
+        stores[nb_stores].bf_pos = (h == 0 && !pair64) ? bf_pos : -1;
+        stores[nb_stores].bf_size = (h == 0 && !pair64) ? bf_size : 0;
+        stores[nb_stores].bf_bits = (h == 0 && !pair64) ? bf_bits : 0;
+        stores[nb_stores].home = half;
+        const int is_reg_home =
+            half.kind == MACH_OP_REG && !half.needs_deref && half.u.reg.r1 < 0 && half.u.reg.r0 >= 0 &&
+            half.u.reg.r0 < 16;
+        if (is_reg_home && (saved_regset & (1u << half.u.reg.r0)))
         {
-          /* the asm wrote the memory itself, through op->reg */
+          /* The home is a register the asm saved: the restore below would throw
+             the value away, so it goes into the save slot, which
+             the restore then loads.  STR.W op->reg, [sp, #slot] */
+          stores[nb_stores].kind = ST_SLOT;
+        }
+        else if (is_reg_home)
+        {
+          stores[nb_stores].kind = ST_MOVE;
+          stores[nb_stores].dst = half.u.reg.r0;
         }
         else
         {
-          IROperand ir_op = asm_operand_irop(op->vt);
-          MachineOperand mop = machine_op_from_ir(tcc_state->ir, &ir_op);
-          if (op->is_llong)
-            tcc_error("long long not implemented");
-          if (mop.kind == MACH_OP_REG && !mop.needs_deref && mop.u.reg.r1 < 0 && mop.u.reg.r0 >= 0 &&
-              mop.u.reg.r0 < 16 && (saved_regset & (1u << mop.u.reg.r0)))
-          {
-            /* The home is a register the asm saved: the restore below would
-               throw the value away, so it goes into the save slot, which
-               the restore then loads.  STR.W op->reg, [sp, #slot] */
-            const int slot = 4 * __builtin_popcount(saved_regset & ((1u << mop.u.reg.r0) - 1));
-            gen_le16(0xf8cd);
-            gen_le16((uint16_t)((op->reg << 12) | slot));
-          }
-          else
-            tcc_gen_mach_store_from_reg(op->reg, &mop);
+          stores[nb_stores].kind = ST_HOME;
         }
+        nb_stores++;
       }
     }
 
-    /* generate reg restore code */
+    /* The asm output registers are physical registers the constraint solver
+     * handed out; IR liveness does not know about them, so a scratch register
+     * taken while emitting a store below -- an address, a far stack offset --
+     * would otherwise land on one a pending store still reads: the store to a
+     * global clobbered the register holding a later output's value.  Exclude
+     * every source register (and pair high) of every store for the whole
+     * write-back sequence, the same reservation the operand loads above make.
+     * A parked store reads no register, and over-excluding one that is already
+     * done only costs scratch availability, so the full set is safe. */
+    uint32_t store_regs = 0;
+    for (int m = 0; m < nb_stores; m++)
+    {
+      if (stores[m].src >= 0)
+        store_regs |= 1u << (uint32_t)stores[m].src;
+      if (stores[m].src_hi >= 0)
+        store_regs |= 1u << (uint32_t)stores[m].src_hi;
+    }
+    scratch_global_exclude |= store_regs;
+
+    /* An asm body that declares "r7" in a frame-pointer function may write the
+     * frame pointer itself, and the output stores below address frame slots
+     * through [r7, #off] (ST_HOME, and the ST_LLOCAL pointer load): emitted
+     * before the epilogue's LDMIA restores r7 they would store through the
+     * clobbered value -- a wild store (docs/bugs/
+     * asm-r7-clobber-output-store-before-restore.md).  So restore r7 early,
+     * from its save slot, before the stores.  The LDR does not write back sp,
+     * so the save area stays intact for the ST_SLOT stores and the LDMIA
+     * below, and asm_save_sp_bias for SP-relative accesses stays valid.  The
+     * stores still run before that LDMIA, so an output the solver left in a
+     * saved callee-saved register (r4-r8) is still read before its restore;
+     * the LDMIA then reloads r7 with the same value.  A body that does not
+     * really write r7 gets the same value back -- harmless.  Plain ot_check,
+     * not ot_check_ldr_imm: the reload must always be emitted, never dropped
+     * as a redundant one. */
+    if (tcc_state->need_frame_pointer && (saved_regset & (1u << R_FP)))
+    {
+      const int fp_slot = 4 * __builtin_popcount(saved_regset & ((1u << R_FP) - 1));
+      ot_check(th_ldr_imm(R_FP, R_SP, fp_slot, 6, ENFORCE_ENCODING_NONE));
+    }
+
+    int remaining = nb_stores;
+    while (remaining > 0)
+    {
+      int progress = 0;
+      for (int s = 0; s < nb_stores; s++)
+      {
+        if (stores[s].done)
+          continue;
+
+        int blocked = 0;
+        for (int m = 0; m < nb_stores && !blocked; m++)
+        {
+          if (m == s || stores[m].done)
+            continue;
+          blocked = (stores[s].dst >= 0 && (stores[m].src == stores[s].dst || stores[m].src_hi == stores[s].dst));
+        }
+        if (blocked)
+          continue;
+
+        switch (stores[s].kind)
+        {
+        case ST_MEM:
+          /* the asm wrote the memory itself, through op->reg */
+          break;
+
+        case ST_LLOCAL: {
+          const ASMOperand *so = &operands[stores[s].op_index];
+          IROperand ir_op = asm_operand_irop(so->vt);
+
+          /* Load pointer from LOCAL stack slot into out_reg.
+             Change LLOCAL->LOCAL and set btype to PTR (INT32). */
+          IROperand addr = ir_op;
+          addr.btype = IROP_BTYPE_INT32;
+          MachineOperand addr_mop = machine_op_from_ir(tcc_state->ir, &addr);
+          tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
+
+          if (stores[s].bf_size && !stores[s].is_64bit)
+          {
+            /* Bit-field through the pointer: read-modify-write the container. */
+            const int cbtype = irop_get_btype(ir_op);
+            ScratchRegAlloc cont = get_scratch_reg_with_save((1u << (uint32_t)stores[s].src) | (1u << (uint32_t)out_reg));
+            if (stores[s].bf_bits <= 32)
+            {
+              load_from_base(cont.reg, PREG_REG_NONE, cbtype, (int)ir_op.is_unsigned, 0, 0, (uint32_t)out_reg);
+              asm_bfi_insert(cont.reg, cont.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+              if (cbtype == IROP_BTYPE_INT8)
+                th_store8_imm_or_reg(cont.reg, (uint32_t)out_reg, 0, 0);
+              else if (cbtype == IROP_BTYPE_INT16)
+                th_store16_imm_or_reg(cont.reg, (uint32_t)out_reg, 0, 0);
+              else
+                th_store32_imm_or_reg_ex(cont.reg, (uint32_t)out_reg, 0, 0, (1u << (uint32_t)cont.reg));
+            }
+            else
+            {
+              ScratchRegAlloc hi = get_scratch_reg_with_save(
+                  (1u << (uint32_t)stores[s].src) | (1u << (uint32_t)out_reg) | (1u << (uint32_t)cont.reg));
+              load_from_base(cont.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 0, 0, (uint32_t)out_reg);
+              load_from_base(hi.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0, (uint32_t)out_reg);
+              asm_bfi_insert(cont.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+              th_store32_imm_or_reg_ex(cont.reg, (uint32_t)out_reg, 0, 0, (1u << (uint32_t)cont.reg));
+              th_store32_imm_or_reg_ex(hi.reg, (uint32_t)out_reg, 4, 0, (1u << (uint32_t)hi.reg));
+              restore_scratch_reg(&hi);
+            }
+            restore_scratch_reg(&cont);
+            break;
+          }
+          /* Store the source register(s) through the pointer now in out_reg */
+          MachineOperand store_mop;
+          memset(&store_mop, 0, sizeof(store_mop));
+          store_mop.kind = MACH_OP_REG;
+          store_mop.btype = stores[s].is_64bit ? IROP_BTYPE_INT32 : irop_get_btype(ir_op);
+          store_mop.is_unsigned = ir_op.is_unsigned;
+          store_mop.u.reg.r0 = out_reg;
+          store_mop.u.reg.r1 = -1;
+          store_mop.needs_deref = true;
+          asm_store_reg_mop(stores[s].src, &store_mop);
+          if (stores[s].is_64bit)
+            ot_check(th_str_imm((uint32_t)stores[s].src_hi, (uint32_t)out_reg, 4, 0x6, ENFORCE_ENCODING_NONE));
+          break;
+        }
+
+        case ST_PTR64: {
+          uint32_t base;
+          if (stores[s].home.kind == MACH_OP_VFP_REG)
+          {
+            ot_check(th_vmov_gp_sp(R_IP, (uint16_t)stores[s].home.u.reg.r0, 1));
+            base = R_IP;
+          }
+          else
+            base = (uint32_t)stores[s].home.u.reg.r0;
+          ot_check(th_str_imm((uint32_t)stores[s].src, base, 0, 0x6, ENFORCE_ENCODING_NONE));
+          ot_check(th_str_imm((uint32_t)stores[s].src_hi, base, 4, 0x6, ENFORCE_ENCODING_NONE));
+          break;
+        }
+
+        case ST_SLOT: {
+          const int home_reg = stores[s].home.u.reg.r0;
+          const int slot = 4 * __builtin_popcount(saved_regset & ((1u << home_reg) - 1));
+          if (stores[s].bf_size && stores[s].bf_bits == 64 && stores[s].src_hi >= 0)
+          {
+            /* Register pair holding a >32-bit bit-field: insert each half
+             * into its own save slot. */
+            const int hi_reg = stores[s].home.u.reg.r1;
+            asm_bfi_store_save_slot(stores[s].src, home_reg, stores[s].bf_pos, 32 - stores[s].bf_pos,
+                                    saved_regset);
+            if (hi_reg >= 0 && (saved_regset & (1u << hi_reg)))
+              asm_bfi_store_save_slot(stores[s].src_hi, hi_reg, 0,
+                                      stores[s].bf_size - (32 - stores[s].bf_pos), saved_regset);
+            else if (hi_reg >= 0)
+              asm_bfi_insert_high_half(hi_reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+          }
+          else if (stores[s].bf_size && stores[s].bf_bits <= 32)
+          {
+            /* Bit-field whose container lives in a saved register: insert
+             * into the copy in its save slot, which the restore loads. */
+            const int bias0 = scratch_push_sp_bias();
+            ScratchRegAlloc cont = get_scratch_reg_with_save(1u << (uint32_t)stores[s].src);
+            const int adj_slot = slot + (scratch_push_sp_bias() - bias0);
+            ot_check(th_ldr_imm((uint32_t)cont.reg, R_SP, (uint32_t)adj_slot, 6, ENFORCE_ENCODING_NONE));
+            asm_bfi_insert(cont.reg, cont.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+            gen_le16(0xf8cd);
+            gen_le16((uint16_t)((cont.reg << 12) | adj_slot));
+            restore_scratch_reg(&cont);
+          }
+          else
+          {
+            gen_le16(0xf8cd);
+            gen_le16((uint16_t)((stores[s].src << 12) | slot));
+          }
+          break;
+        }
+
+        case ST_MOVE:
+          if (stores[s].from_stack)
+            ot_check(th_pop((uint16_t)((1u << (uint32_t)stores[s].dst) | (1u << R_LR))));
+          else if (stores[s].bf_size && stores[s].bf_bits <= 32)
+            asm_bfi_insert(stores[s].dst, stores[s].dst, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+          else if (stores[s].bf_size && stores[s].bf_bits == 64)
+          {
+            /* Register pair holding a 64-bit container. */
+            const int hi_reg = stores[s].home.u.reg.r1;
+            if (hi_reg >= 0)
+            {
+              if (stores[s].src_hi >= 0)
+              {
+                asm_bfi_insert_low_half(stores[s].dst, stores[s].src, stores[s].bf_pos);
+                asm_bfi_insert_high_half(hi_reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+              }
+              else
+                asm_bfi_insert(stores[s].dst, hi_reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+            }
+            else
+              tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          }
+          else
+            tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          break;
+
+        case ST_HOME:
+          if (stores[s].bf_size && stores[s].home.kind != MACH_OP_VFP_REG)
+          {
+            if (stores[s].bf_bits <= 32)
+            {
+              uint32_t excl = 1u << (uint32_t)stores[s].src;
+              if ((stores[s].home.kind == MACH_OP_REG || stores[s].home.kind == MACH_OP_VFP_REG) &&
+                  stores[s].home.needs_deref && stores[s].home.u.reg.r0 >= 0 && stores[s].home.u.reg.r0 < 16)
+                excl |= 1u << (uint32_t)stores[s].home.u.reg.r0;
+              ScratchRegAlloc cont = get_scratch_reg_with_save(excl);
+              tcc_gen_mach_load_to_reg(cont.reg, &stores[s].home);
+              asm_bfi_insert(cont.reg, cont.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, stores[s].bf_bits);
+              MachineOperand src_mop;
+              memset(&src_mop, 0, sizeof(src_mop));
+              src_mop.kind = MACH_OP_REG;
+              src_mop.btype = stores[s].home.btype;
+              src_mop.is_unsigned = stores[s].home.is_unsigned;
+              src_mop.u.reg.r0 = cont.reg;
+              src_mop.u.reg.r1 = -1;
+              tcc_gen_machine_store_mop(stores[s].home, src_mop, TCCIR_OP_STORE);
+              restore_scratch_reg(&cont);
+            }
+            else if (stores[s].bf_bits == 64)
+            {
+              uint32_t base_excl = 0;
+              if ((stores[s].home.kind == MACH_OP_REG || stores[s].home.kind == MACH_OP_VFP_REG) &&
+                  stores[s].home.needs_deref && stores[s].home.u.reg.r0 >= 0 && stores[s].home.u.reg.r0 < 16)
+                base_excl = 1u << (uint32_t)stores[s].home.u.reg.r0;
+              ScratchRegAlloc lo = get_scratch_reg_with_save((1u << (uint32_t)stores[s].src) | base_excl);
+              ScratchRegAlloc hi = get_scratch_reg_with_save(
+                  (1u << (uint32_t)stores[s].src) | (1u << (uint32_t)lo.reg) | base_excl);
+              if (stores[s].home.kind == MACH_OP_REG && stores[s].home.needs_deref &&
+                  stores[s].home.u.reg.r0 >= 0 && stores[s].home.u.reg.r0 < 16)
+              {
+                /* The container is behind a register: its halves are at
+                 * [base, #0] and [base, #4].  mach_make_hi_half would read
+                 * the (unset) r1 of a deref operand as the high register. */
+                const uint32_t base = (uint32_t)stores[s].home.u.reg.r0;
+                load_from_base(lo.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 0, 0, base);
+                load_from_base(hi.reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 0, base);
+                if (stores[s].src_hi >= 0)
+                {
+                  asm_bfi_insert_low_half(lo.reg, stores[s].src, stores[s].bf_pos);
+                  asm_bfi_insert_high_half(hi.reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+                }
+                else
+                  asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+                th_store32_imm_or_reg_ex(lo.reg, base, 0, 0, (1u << (uint32_t)lo.reg) | (1u << base));
+                th_store32_imm_or_reg_ex(hi.reg, base, 4, 0, (1u << (uint32_t)hi.reg) | (1u << base));
+              }
+              else
+              {
+                MachineOperand lo_mop = mach_make_lo_half(&stores[s].home);
+                MachineOperand hi_mop = mach_make_hi_half(&stores[s].home);
+                tcc_gen_mach_load_to_reg(lo.reg, &lo_mop);
+                tcc_gen_mach_load_to_reg(hi.reg, &hi_mop);
+                if (stores[s].src_hi >= 0)
+                {
+                  asm_bfi_insert_low_half(lo.reg, stores[s].src, stores[s].bf_pos);
+                  asm_bfi_insert_high_half(hi.reg, stores[s].src_hi, stores[s].bf_pos, stores[s].bf_size);
+                }
+                else
+                  asm_bfi_insert(lo.reg, hi.reg, stores[s].src, stores[s].bf_pos, stores[s].bf_size, 64);
+                MachineOperand lo_src;
+                memset(&lo_src, 0, sizeof(lo_src));
+                lo_src.kind = MACH_OP_REG;
+                lo_src.btype = IROP_BTYPE_INT32;
+                lo_src.u.reg.r0 = lo.reg;
+                lo_src.u.reg.r1 = -1;
+                MachineOperand hi_src = lo_src;
+                hi_src.u.reg.r0 = hi.reg;
+                tcc_gen_machine_store_mop(lo_mop, lo_src, TCCIR_OP_STORE);
+                tcc_gen_machine_store_mop(hi_mop, hi_src, TCCIR_OP_STORE);
+              }
+              restore_scratch_reg(&hi);
+              restore_scratch_reg(&lo);
+            }
+            else
+              tcc_gen_mach_store_from_reg(stores[s].src, &stores[s].home);
+          }
+          else
+            asm_store_reg_mop(stores[s].src, &stores[s].home);
+          break;
+        }
+
+        stores[s].done = 1;
+        remaining--;
+        progress = 1;
+      }
+
+      if (progress)
+        continue;
+
+      /* Nothing is emittable: what is left permutes its registers among itself
+       * (a store that writes no register is never blocked, and only a
+       * register-home store can be).  Park the source of one of them on the
+       * stack.  That store then reads no register, which unblocks whoever
+       * wanted to write it, and the cycle unwinds; the parked value comes back
+       * with a pop into its home as the last step of that cycle.  A cycle
+       * unwinds completely before another is broken, so at most one value is
+       * parked at a time and the push/pop pair stays properly nested.
+       *
+       * The pair goes through ot(), not raw halfwords as the register save
+       * above does: the pop writes a register, and the register-content caches
+       * the stores above filled must not go on believing it holds what they left
+       * there. */
+      int broke = 0;
+      for (int s = 0; s < nb_stores && !broke; s++)
+      {
+        if (stores[s].done || stores[s].from_stack || stores[s].kind != ST_MOVE)
+          continue;
+        /* PUSH {src, lr}: lr rides along to keep the transfer two registers
+         * wide, as in the prolog; it comes back with the value it was pushed
+         * with. */
+        ot_check(th_push((1u << (uint32_t)stores[s].src) | (1u << R_LR)));
+        stores[s].src = -1;
+        stores[s].from_stack = 1;
+        broke = 1;
+      }
+      if (!broke)
+        tcc_ice("cannot sequence inline asm output stores");
+    }
+    scratch_global_exclude &= ~store_regs;
+
+    /* generate reg restore code: GPRs first (the VFP save sits above the
+     * GPR save area), then the VFP registers, in reverse prolog order. */
     if (saved_regset)
     {
-      gen_le16(0xe8bd);       /* LDMIA SP!, first halfword */
-      gen_le16(saved_regset); /* register list second halfword */
+      ot_check(th_pop((uint16_t)saved_regset)); /* writes registers: ot() must see it */
     }
+    if (vfp_saved)
+      asm_emit_vfp_save(vfp_saved, 1);
     asm_save_sp_bias = 0;
   }
 }
@@ -633,20 +1633,38 @@ static inline int constraint_priority(const char *str)
     {
     case ',':
       continue;
+    case '*':
+      /* GCC register-preference hint: ignore the next letter for costing. */
+      if (*str)
+        str++;
+      continue;
+    case '#':
+      /* GCC reload-preference hint: ignore the rest of this alternative. */
+      while (*str && *str != ',')
+        str++;
+      continue;
     case 'l': // in ARM mode, that's  an alias for 'r' [ARM].
     case 'r': // register [general]
     case 'p': // valid memory address for load,store [general]
+    case 't': // single-precision VFP register [ARM]
+    case 'w': // double-precision VFP register [ARM]
       pr = 3;
       break;
     case 'M': // integer constant for shifts [ARM]
     case 'I': // integer valid for data processing instruction immediate
     case 'J': // integer in range -4095...4095
+    case 'K': // integer valid for data processing instruction immediate when
+              // inverted (one's complement) [ARM Thumb-2]
+    case 'L': // integer valid for data processing instruction immediate when
+              // inverted (two's complement) [ARM Thumb-2]
     case 'n': // immediate integer operand with a known numeric value
 
     case 'i': // immediate integer operand, including symbolic constants
     case 's': // immediate integer operand whose value is not an explicit integer
               // [general]
     case 'Q': // memory reference with a single base register [ARM]
+    case 'o': // offsettable memory [general]
+    case 'V': // non-offsettable memory [general]
     case 'm': // memory operand [general]
     case 'g': // general-purpose-register, memory, immediate integer [general]
     case 'X': // any operand whatsoever [general]
@@ -682,7 +1700,7 @@ static const char *skip_constraint_modifiers(const char *p)
    function is generated. */
 ST_FUNC void asm_check_constraints(ASMOperand *operands, int nb_operands, int nb_outputs)
 {
-  unsigned char referenced[MAX_ASM_OPERANDS] = {0};
+  uint32_t referenced[MAX_ASM_OPERANDS] = {0};
   for (int i = 0; i < nb_operands; i++)
   {
     const char *str = operands[i].constraint, *p;
@@ -690,32 +1708,51 @@ ST_FUNC void asm_check_constraints(ASMOperand *operands, int nb_operands, int nb
       if ((*p == '+' || *p == '&') && i >= nb_outputs)
         tcc_error("'%c' modifier can only be applied to outputs", *p);
     str = skip_constraint_modifiers(str);
-    if (isnum(*str) || *str == '[')
+    int alt_idx = 0;
+    for (p = str; *p; alt_idx++)
     {
-      int k = find_constraint(operands, nb_operands, str, NULL);
-      if ((unsigned)k >= i || i < nb_outputs)
-        tcc_error("invalid reference in constraint %d ('%s')", i, str);
-      if (referenced[k]++)
-        tcc_error("cannot reference twice the same operand");
-    }
-    else if (!operands[i].regvar)
-    {
-      /* gcc's register-preference hints: '*' ignores the next letter, '#'
-         the rest of the alternative */
-      char buf[64];
-      int n = 0;
-      for (p = str; *p && n < (int)sizeof buf - 1; p++)
+      const char *end = strchr(p, ',');
+      char abuf[64];
+      size_t alen = end ? (size_t)(end - p) : strlen(p);
+      if (alen >= sizeof(abuf))
+        alen = sizeof(abuf) - 1;
+      memcpy(abuf, p, alen);
+      abuf[alen] = '\0';
+      const char *ap = skip_constraint_modifiers(abuf);
+      if (isnum(*ap) || *ap == '[')
       {
-        if (*p == '*' && p[1])
-          p++;
-        else if (*p == '#')
-          while (p[1] && p[1] != ',')
-            p++;
-        else
-          buf[n++] = *p;
+        int k = find_constraint(operands, nb_operands, ap, NULL);
+        if ((unsigned)k >= (unsigned)i || i < nb_outputs)
+          tcc_error("invalid reference in constraint %d ('%s')", i, ap);
+        if (alt_idx < 32)
+        {
+          if (referenced[k] & (1u << alt_idx))
+            tcc_error("cannot reference twice the same operand");
+          referenced[k] |= 1u << alt_idx;
+        }
       }
-      buf[n] = 0;
-      constraint_priority(buf);
+      else if (!operands[i].regvar)
+      {
+        /* gcc's register-preference hints: '*' ignores the next letter, '#'
+           the rest of the alternative */
+        char buf[64];
+        int n = 0;
+        for (const char *q = ap; *q && n < (int)sizeof buf - 1; q++)
+        {
+          if (*q == '*' && q[1])
+            q++;
+          else if (*q == '#')
+            while (q[1] && q[1] != ',')
+              q++;
+          else
+            buf[n++] = *q;
+        }
+        buf[n] = 0;
+        constraint_priority(buf);
+      }
+      if (!end)
+        break;
+      p = end + 1;
     }
   }
 }
@@ -771,6 +1808,10 @@ instruction
     op->reg = -1;
     op->is_memory = 0;
     op->is_rw = 0;
+    op->reg_pair = 0;
+    op->is_llong = 0;
+    op->vfp_reg = -1;
+    op->vfp_double = 0;
   }
   /* compute constraint priority and evaluate references to output
      constraints if input constraints */
@@ -798,7 +1839,21 @@ instruction
     }
     else
     {
-      op->priority = constraint_priority(str);
+      const char *end = strchr(str, ',');
+      if (end)
+      {
+        char abuf[64];
+        size_t alen = (size_t)(end - str);
+        if (alen >= sizeof(abuf))
+          alen = sizeof(abuf) - 1;
+        memcpy(abuf, str, alen);
+        abuf[alen] = '\0';
+        op->priority = constraint_priority(abuf);
+      }
+      else
+      {
+        op->priority = constraint_priority(str);
+      }
     }
   }
 
@@ -842,6 +1897,16 @@ instruction
   regs_allocated[13] = REG_IN_MASK | REG_OUT_MASK;
   /* fp cannot be used yet */
   regs_allocated[11] = REG_IN_MASK | REG_OUT_MASK;
+  /* r7 is the frame pointer in a function that uses one (alloca, varargs,
+   * soft-float ops, static chain): an operand allocated to it would be
+   * loaded over the frame base, and this asm's output stores and
+   * frame-relative memory operands address through [r7, #off] before the
+   * prologue's save of r7 is restored (docs/bugs/
+   * asm-r-operand-allocated-to-frame-pointer-r7.md).  need_frame_pointer
+   * is final here: the codegen pre-scan and the prologue run before inline
+   * asm is lowered, as they do for the "m" operand substitution above. */
+  if (tcc_state->need_frame_pointer)
+    regs_allocated[R_FP] = REG_IN_MASK | REG_OUT_MASK;
 
   /* allocate registers and generate corresponding asm moves */
   for (i = 0; i < nb_operands; i++)
@@ -877,6 +1942,12 @@ instruction
     {
     case ',':
       goto try_next;
+    case '*':
+      goto try_next;
+    case '#':
+      while (*str && *str != ',')
+        str++;
+      goto try_next;
     case '=': // Operand is written-to
       goto try_next;
     case '+': // Operand is both READ and written-to
@@ -893,20 +1964,154 @@ instruction
     case 'p': // loadable/storable address
       /* any general register */
       if ((reg = op->reg) >= 0)
+      {
+        /* A register variable's register is already chosen.  A 64-bit output
+         * in it still needs the neighbour
+         * of that register: the user's register cannot move, so without a
+         * free neighbour the constraint is not satisfiable -- taking the
+         * single register would load only the low word and leave the high
+         * half as the neighbour's value. */
+        if (operand_needs_reg_pair(operands, j, nb_outputs) || operand_needs_bf_pair(operands, j))
+        {
+          if (reg + 1 <= 8 && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+          goto try_next;
+        }
         goto reg_found;
+      }
+      else if (operand_needs_reg_pair(operands, j, nb_outputs) || operand_needs_bf_pair(operands, j))
+      {
+        /* A 64-bit operand holds its value in (reg, reg+1) and the
+         * 64-bit output stores that pair back: take a pair whose second
+         * register is free too.  With no pair free the constraint cannot be
+         * satisfied -- a single register would leave the high half as the
+         * neighbour's value, the exact miscompile this reserves against. */
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+        }
+        goto try_next;
+      }
+      else if (operand_prefers_reg_pair(operands, j))
+      {
+        /* A 64-bit input: take a pair when one is free, that is
+         * what the operand names.  With none free a single register still
+         * satisfies it -- nothing reads this operand's high half. */
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            goto reg_found_pair;
+        }
+        for (reg = 0; reg <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg))
+            goto reg_found;
+        }
+        goto try_next;
+      }
       else
         for (reg = 0; reg <= 8; reg++)
         {
           if (!is_reg_allocated(reg))
             goto reg_found;
         }
+      /* r0-r8 are all taken or reserved -- the frame pointer r7 in a
+       * frame-pointer function, the registers of live values, clobbers,
+       * earlier operands: r12 is the last general register left.  It is as
+       * safe an operand register as any other here: the load and store
+       * sequences exclude every operand register from the scratch allocator
+       * for their whole duration (load_regs / store_regs), and r12 is
+       * caller-saved, so the prologue's STMDB does not save it, as for
+       * r0-r3.  No 64-bit pair reaches it: its neighbour would be sp. */
+      if (!is_reg_allocated(R_IP))
+      {
+        reg = R_IP;
+        goto reg_found;
+      }
       goto try_next;
+    reg_found_pair:
+      /* the pair (reg, reg+1) is this operand's: the prolog loads both words */
+      op->reg_pair = 1;
     reg_found:
       /* now we can reload in the register */
       op->is_llong = 0;
       op->reg = reg;
       regs_allocated[reg] |= reg_mask;
+      if (op->reg_pair)
+        regs_allocated[reg + 1] |= reg_mask;
       break;
+    case 't': // single-precision VFP register [ARM]
+      if ((op->vt->type.t & VT_BTYPE) != VT_FLOAT)
+        tcc_error("asm constraint %d ('%s') requires a float operand", j, op->constraint);
+      if (tcc_target_fp_reg_count() == 0 || (tcc_state && TCC_FP_ABI_SOFT(tcc_state)))
+        tcc_error("asm constraint %d ('%s'): 't' needs a target with a VFP unit (-mfpu=...)", j, op->constraint);
+      if ((reg = op->reg) < 0)
+      {
+        for (reg = 0; reg <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg))
+            break;
+        }
+        if (reg > 8)
+          goto try_next;
+      }
+      for (k = 0; k < 32; k++)
+      {
+        /* Keep s14/s15 free: VFP_SCRATCH0/1 in hard-float emitters. */
+        if (k == 14 || k == 15 || is_reg_allocated(16 + k))
+          continue;
+        regs_allocated[16 + k] |= reg_mask;
+        op->vfp_reg = k;
+        op->vfp_double = 0;
+        break;
+      }
+      if (op->vfp_reg < 0)
+        goto try_next;
+      op->reg = reg;
+      regs_allocated[reg] |= reg_mask;
+      break;
+    case 'w': // double-precision VFP register [ARM]
+    {
+      const int bt = op->vt->type.t & VT_BTYPE;
+      if (bt != VT_DOUBLE && bt != VT_LDOUBLE)
+        tcc_error("asm constraint %d ('%s') requires a double operand", j, op->constraint);
+      if (tcc_target_fp_reg_count() == 0 || (tcc_state && TCC_FP_ABI_SOFT(tcc_state)))
+        tcc_error("asm constraint %d ('%s'): 'w' needs a target with a VFP unit (-mfpu=...)", j, op->constraint);
+      if ((reg = op->reg) >= 0)
+      {
+        if (reg + 1 > 8 || is_reg_allocated(reg + 1))
+          goto try_next;
+      }
+      else
+      {
+        for (reg = 0; reg + 1 <= 8; reg++)
+        {
+          if (!is_reg_allocated(reg) && !is_reg_allocated(reg + 1))
+            break;
+        }
+        if (reg + 1 > 8)
+          goto try_next;
+      }
+      /* Double registers d0..d15 overlay VFP singles s(2*k), s(2*k+1); d7 is s14/s15 scratch. */
+      for (k = 0; k < 16; k++)
+      {
+        if (k == 7 || is_reg_allocated(16 + 2 * k) || is_reg_allocated(16 + 2 * k + 1))
+          continue;
+        regs_allocated[16 + 2 * k] |= reg_mask;
+        regs_allocated[16 + 2 * k + 1] |= reg_mask;
+        op->vfp_reg = k;
+        op->vfp_double = 1;
+        break;
+      }
+      if (op->vfp_reg < 0)
+        goto try_next;
+      op->reg_pair = 1;
+      op->reg = reg;
+      regs_allocated[reg] |= reg_mask;
+      regs_allocated[reg + 1] |= reg_mask;
+      break;
+    }
     case 'I': // integer that is valid as an data processing instruction
               // immediate (0...255, rotated by a multiple of two)
     case 'J': // integer in the range -4095 to 4095 [ARM]
@@ -919,12 +2124,29 @@ instruction
     case 's': // immediate integer operand whose value is not an explicit integer
       if (!((op->vt->r & (VT_VALMASK | VT_LVAL)) == VT_CONST))
         goto try_next;
+      if ((c == 'I' || c == 'J' || c == 'K' || c == 'L') && !(op->vt->r & VT_SYM))
+      {
+        int32_t imm = (int32_t)op->vt->c.i;
+        int ok = 1;
+        if (c == 'I')
+          ok = (imm == 0 || th_pack_const((uint32_t)imm) != 0);
+        else if (c == 'J')
+          ok = (imm >= -4095 && imm <= 4095);
+        else if (c == 'K')
+          ok = (imm == -1 || th_pack_const(~(uint32_t)imm) != 0);
+        else if (c == 'L')
+          ok = (imm == 0 || th_pack_const((uint32_t)(-imm)) != 0);
+        if (!ok)
+          goto try_next;
+      }
       break;
     case 'M': // integer in the range 0 to 32
       if (!((op->vt->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST))
         goto try_next;
       break;
     case 'Q': // simple memory operand [ARM]
+    case 'o':
+    case 'V':
     case 'm': // memory operand
     case 'g':
     case 'X':
@@ -936,7 +2158,7 @@ instruction
          in a register, so we reserve the register in the
          input registers and a load will be generated
          later */
-      if (j < nb_outputs || c == 'm')
+      if (j < nb_outputs || c == 'm' || c == 'Q' || c == 'o' || c == 'V')
       {
         /* `[rN]` where the asm clobbers rN: the body would overwrite the
            address before using it.  The address goes to a free register,
@@ -951,9 +2173,13 @@ instruction
           }
           tcc_error("asm memory operand %d: no register for its address outside the clobbers", j);
         }
-        if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
+        const int is_symbol_memory = (op->vt->r & VT_VALMASK) == VT_CONST && (op->vt->r & VT_LVAL) &&
+                                     (op->vt->r & VT_SYM);
+        if ((op->vt->r & VT_VALMASK) == VT_LLOCAL || (c == 'm' && is_symbol_memory))
         {
-          /* any general register */
+          /* A spilled pointer or a direct global symbol needs its address in
+           * a register.  The symbol form otherwise prints as a PC-relative
+           * literal of the object itself, which cannot reach a distant global. */
           for (reg = 0; reg <= 8; reg++)
           {
             if (!(regs_allocated[reg] & REG_IN_MASK))
@@ -969,6 +2195,8 @@ instruction
       }
       break;
     default:
+      if (operand_needs_reg_pair(operands, j, nb_outputs) || operand_needs_bf_pair(operands, j))
+        tcc_error("asm constraint %d ('%s'): no register pair free for its 64-bit operand", j, op->constraint);
       tcc_error("asm constraint %d ('%s') could not be satisfied", j, op->constraint);
       break;
     }
@@ -977,6 +2205,9 @@ instruction
     {
       operands[op->input_index].reg = op->reg;
       operands[op->input_index].is_llong = op->is_llong;
+      operands[op->input_index].reg_pair = op->reg_pair;
+      operands[op->input_index].vfp_reg = op->vfp_reg;
+      operands[op->input_index].vfp_double = op->vfp_double;
     }
   }
 
@@ -1134,8 +2365,22 @@ ST_FUNC void asm_clobber(uint8_t *clobber_regs, const char *str)
   if (!strcmp(str, "memory") || !strcmp(str, "cc") || !strcmp(str, "flags"))
     return;
   ts = tok_alloc(str, strlen(str));
+  /* Track VFP registers in slots 16..47 (s0..s31) so they never alias GPRs
+   * 0..15 or overflow the 16-entry GPR prefix of clobber_regs. */
+  if (ts->tok >= TOK_ASM_s0 && ts->tok <= TOK_ASM_s31)
+  {
+    clobber_regs[16 + (ts->tok - TOK_ASM_s0)] = 1;
+    return;
+  }
+  if (ts->tok >= TOK_ASM_d0 && ts->tok <= TOK_ASM_d15)
+  {
+    int d = ts->tok - TOK_ASM_d0;
+    clobber_regs[16 + 2 * d] = 1;
+    clobber_regs[16 + 2 * d + 1] = 1;
+    return;
+  }
   reg = asm_parse_regvar(ts->tok);
-  if (reg == -1)
+  if (reg < 0 || reg >= 16)
   {
     tcc_error("invalid clobber register '%s'", str);
   }
@@ -1203,6 +2448,40 @@ ST_FUNC int asm_parse_regvar(int t)
   return -1;
 }
 
+/* The mnemonic being assembled: asm_opcode() sets it before that instruction's
+ * operands are parsed.  An operand modifier selects an encoding, not only a
+ * value -- `#:lower16:` / `#:upper16:` on a symbol can only be carried by the
+ * MOVW and MOVT encodings -- so parse_operand() needs to know whether the
+ * instruction it is reading an operand for is one of them. */
+static int asm_instr_token;
+
+/* Symbolic immediate deferral state (docs/bugs/asm-symbolic-immediate-dropped-operand.md). */
+enum
+{
+  ASM_FIXUP_DATA,
+  ASM_FIXUP_MEM,
+  ASM_FIXUP_SVC,
+};
+
+typedef struct AsmImmFixup
+{
+  struct AsmImmFixup *next;
+  int sym_tok;
+  int64_t addend;
+  Section *sec;
+  int offset;
+  int kind;
+  int token;
+  thumb_shift shift;
+  Operand ops[3];
+  uint32_t rt, rt2, rn;
+  unsigned char op2_minus, closed_bracket, excalm;
+} AsmImmFixup;
+
+static AsmImmFixup *asm_imm_fixups;
+static int asm_sym_imm_ok;
+static thumb_enforce_encoding asm_imm_fixup_enc;
+
 /* Parse a text containing operand and store the result in OP */
 static bool parse_operand(TCCState *s1, Operand *op)
 {
@@ -1212,6 +2491,7 @@ static bool parse_operand(TCCState *s1, Operand *op)
   int reg_start = -1;
 
   op->type = 0;
+  op->sym_half = 0;
 
   if (tok == TOK_ASM_rrx || tok == TOK_ASM_asl || tok == TOK_ASM_lsl || tok == TOK_ASM_asr || tok == TOK_ASM_lsr ||
       tok == TOK_ASM_ror)
@@ -1351,7 +2631,48 @@ static bool parse_operand(TCCState *s1, Operand *op)
     /* constant value */
     next(); // skip '#' or '$'
   }
+
+  /* GNU as's ARM operand modifiers `#:lower16:` and `#:upper16:`: the half of a
+   * 32-bit value, the two halves a movw/movt pair is built from.  A constant is
+   * folded to the half it asks for here, so any instruction taking an immediate
+   * can use it.  The half of a symbol is only known at link time: the operand is
+   * returned as OP_IM32SYM for the MOVW / MOVT encoding that carries it as a REL
+   * addend (thumb_generate_opcode_for_data_processing, thumb_movt_opcode), the
+   * half it asked for kept in sym_half so those encoders pick the matching
+   * relocation, and what this instruction contributes to that is the constant
+   * part of the expression -- the offset from the symbol, which the linker adds
+   * to the symbol before taking the half (arm-link.c, R_ARM_THM_MOVW_ABS_NC /
+   * _MOVT_ABS). */
+  int half = -1; /* 0 = :lower16:, 1 = :upper16:, -1 = none */
+  if (tok == ':')
+  {
+    const char *name;
+    next(); // skip ':'
+    name = tok >= TOK_IDENT && !TOK_HAS_VALUE(tok) ? get_tok_str(tok, NULL) : NULL;
+    if (name && strcmp(name, "lower16") == 0)
+      half = 0;
+    else if (name && strcmp(name, "upper16") == 0)
+      half = 1;
+    else
+      tcc_error("unknown operand modifier: expected ':lower16:' or ':upper16:'");
+    next(); // skip the modifier name
+    skip(':');
+  }
+
   asm_expr(s1, &e);
+  if (half >= 0 && e.sym)
+  {
+    if (asm_instr_token != TOK_ASM_movw && asm_instr_token != TOK_ASM_mov && asm_instr_token != TOK_ASM_movt)
+      tcc_error("the half of a symbol is an operand only for movw and movt");
+    if ((int64_t)e.v < -0x8000 || (int64_t)e.v > 0x7fff)
+      tcc_error("the offset of a symbol in a ':lower16:' or ':upper16:' operand must fit in 16 bits");
+    op->type = OP_IM32SYM;
+    op->e = e;
+    op->sym_half = (uint8_t)half;
+    return true;
+  }
+  if (half >= 0)
+    e.v = (e.v >> (half ? 16 : 0)) & 0xffffu;
   op->type = OP_IM32;
   op->e = e;
   if (!op->e.sym)
@@ -1362,7 +2683,10 @@ static bool parse_operand(TCCState *s1, Operand *op)
       op->type = OP_IM8;
   }
   else
-    return false;
+  {
+    if (!asm_sym_imm_ok)
+      tcc_error("immediate operand must be a constant, not a symbol");
+  }
   return true;
 }
 
@@ -1390,6 +2714,9 @@ static uint8_t thumb_build_it_mask(const char *pattern, uint16_t condition)
 }
 
 static int thumb_conditional_scope = 0;
+/* the instruction being assembled is inside an IT block (the scope count is
+   already stepped past it when its handler runs) */
+static int thumb_in_it_block = 0;
 
 /* ========================================================================
  * Assembly Suffix Parsing - Global state for runtime suffix parsing
@@ -1637,6 +2964,35 @@ ST_FUNC int thumb_parse_token_suffix(int token, int *base_token)
     return COND_AL;
   }
 
+  /* A width-qualified token whose base name is itself a predefined thumb
+     mnemonic ("umlal.w", "smlal.w", "lsls.w", "adcs.w") keeps its trailing
+     letters: they belong to the mnemonic, not to a condition code.  Without
+     this, get_base_instruction_name() splits "umlal" as "uml" + AL (any
+     3+ character candidate counts as a valid base), and the asm is rejected
+     with "known instruction expected" because "uml" is no instruction.
+     Conditional forms ("addne.w") are never predefined, so their real
+     condition suffixes still reach the stripping logic below. */
+  {
+    const char *dot = strchr(token_str, '.');
+    if (dot && dot != token_str && dot - token_str < (ptrdiff_t)sizeof(base_buf))
+    {
+      int prefix_len = dot - token_str;
+      memcpy(base_buf, token_str, prefix_len);
+      base_buf[prefix_len] = '\0';
+      int prefix_token = tok_alloc_const(base_buf);
+      if (thumb_token_is_known_mnemonic(prefix_token))
+      {
+        *base_token = prefix_token;
+        /* Parse the width qualifier after the dot; no condition code. */
+        if (dot[1] == 'w' || dot[1] == 'W')
+          current_asm_suffix.width = WIDTH_WIDE;
+        else if (dot[1] == 'n' || dot[1] == 'N')
+          current_asm_suffix.width = WIDTH_NARROW;
+        return COND_AL;
+      }
+    }
+  }
+
   /* Extract base instruction name */
   base_len = get_base_instruction_name(token_str, base_buf, sizeof(base_buf));
 
@@ -1687,7 +3043,9 @@ static int thumb_parse_condition_str(const char *condition_str)
 {
   for (const cond_name_entry_t *e = cond_names; e->name; e++)
   {
-    if (strncmp(condition_str, e->name, 2) == 0)
+    /* the two letters, in either case (YasOS's libc has no strncasecmp) */
+    if (tolower((unsigned char)condition_str[0]) == (unsigned char)e->name[0] && condition_str[0] &&
+        tolower((unsigned char)condition_str[1]) == (unsigned char)e->name[1])
     {
       return e->code;
     }
@@ -1696,7 +3054,8 @@ static int thumb_parse_condition_str(const char *condition_str)
   return 0xe;
 }
 
-static thumb_shift asm_parse_optional_shift(TCCState *s1)
+/* reg_ok: the instruction is a MOV, the only one that shifts by a register. */
+static thumb_shift asm_parse_optional_shift(TCCState *s1, int reg_ok)
 {
   Operand op;
   thumb_shift shift = {0, 0};
@@ -1732,11 +3091,15 @@ static thumb_shift asm_parse_optional_shift(TCCState *s1)
   parse_operand(s1, &op);
   if (thumb_operand_is_immediate(op.type))
   {
+    if (op.e.sym)
+      tcc_error("shift amount must be a constant, not a symbol");
     shift.mode = THUMB_SHIFT_IMMEDIATE;
     shift.value = op.e.v;
   }
   else if (thumb_operand_is_register(op.type))
   {
+    if (!reg_ok)
+      tcc_error("a shift by a register is only for mov");
     shift.mode = THUMB_SHIFT_REGISTER;
     shift.value = op.reg;
   }
@@ -1752,6 +3115,8 @@ static void thumb_conditional_opcode(TCCState *s1, int token)
   thumb_conditional_scope = strlen(token_str);
   strcpy(it_str, token_str);
 
+  if (tok < TOK_IDENT)
+    tcc_error("%s: condition expected", it_str);
   token_str = get_tok_str(tok, NULL);
   if (strlen(token_str) < 2)
   {
@@ -1813,14 +3178,73 @@ typedef struct th_generic_op_data
   thumb_generate_generic_reg_opcode generate_reg_opcode;
   int regular_variant_token;
   int flags_variant_token;
+  /* The immediate alias pair: the encoder of the complementary mnemonic and the
+     immediate transform that makes it compute the same value.  Null when the
+     mnemonic has no pair (rsb, eor).  See thumb_data_proc_imm(). */
+  thumb_generate_generic_imm_opcode generate_imm_alias_opcode;
+  bool generate_imm_alias_complement;
 } th_generic_op_data;
+
+/* GNU as encodes an immediate the written mnemonic cannot hold with its
+ * complementary instruction: `add r0, r1, #-4` is `sub r0, r1, #4`, `mov r0,
+ * #-2` is `mvn r0, #1`, `and r0, r1, #0xffffff00` is `bic r0, r1, #0xff`
+ * (docs/bugs/asm-negated-immediate-alias-rejected.md).  The transform is the one
+ * that makes the pair compute the same value and leave the same flags: negation
+ * for the arithmetic pairs (add/sub, cmp/cmn) and bitwise complement for
+ * adc/sbc -- SBC Rd, Rn, #imm is Rn - imm + C - 1 = Rn + ~imm + C, so ADC #V
+ * is SBC #~V -- and for the bitwise pairs, whose second instruction's immediate
+ * operand the encoding itself complements (MVN #imm is ~imm, BIC #imm is
+ * Rn & ~imm, ORN #imm is Rn | ~imm).  The flags behaviour stays the one the
+ * written mnemonic asked for, so `adds` still sets flags and `add` still does
+ * not.  Without a pair the primary's invalid opcode is returned as it was, and
+ * the caller reports it the same way. */
+static thumb_opcode thumb_data_proc_imm(thumb_generate_generic_imm_opcode primary, thumb_generate_generic_imm_opcode pair,
+                                        bool pair_complement, uint32_t rd, uint32_t rn, uint32_t imm,
+                                        thumb_flags_behaviour flags, thumb_enforce_encoding encoding)
+{
+  thumb_opcode op = primary(rd, rn, imm, flags, encoding);
+  if (is_valid_opcode(op) || !pair)
+    return op;
+  return pair(rd, rn, pair_complement ? ~imm : -imm, flags, encoding);
+}
+
+/* th_mov_imm takes no source register; wrapped so that MVN can name it as its
+ * pair through the same signature as every other immediate encoder. */
+static thumb_opcode th_mov_imm_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_flags_behaviour flags,
+                                    thumb_enforce_encoding encoding)
+{
+  (void)rn;
+  return th_mov_imm((uint16_t)rd, imm, flags, encoding);
+}
+
+/* th_addw/th_subw take (rd, rn, imm) only and never set flags; wrapped so the
+ * wide-only spellings can take the same complementary retry as add/sub:
+ * `addw r0, r1, #-8` is subw r0, r1, #8 and `subw r0, r1, #-8` is addw r0,
+ * r1, #8 (gas -mcpu=cortex-m33), including the SP forms. */
+static thumb_opcode th_addw_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_flags_behaviour flags,
+                                 thumb_enforce_encoding encoding)
+{
+  (void)flags;
+  (void)encoding;
+  return th_addw(rd, rn, imm);
+}
+
+static thumb_opcode th_subw_pair(uint32_t rd, uint32_t rn, uint32_t imm, thumb_flags_behaviour flags,
+                                 thumb_enforce_encoding encoding)
+{
+  (void)flags;
+  (void)encoding;
+  return th_subw(rd, rn, imm);
+}
 
 thumb_opcode thumb_process_generic_data_op(th_generic_op_data data, int token, thumb_shift shift, Operand *ops)
 {
   thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, data.flags_variant_token, true);
-  thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
+  thumb_enforce_encoding encoding = asm_imm_fixup_enc;
   if (thumb_operand_is_immediate(ops[2].type))
-    return data.generate_imm_opcode(ops[0].reg, ops[1].reg, ops[2].e.v, setflags, encoding);
+    return thumb_data_proc_imm(data.generate_imm_opcode, data.generate_imm_alias_opcode,
+                               data.generate_imm_alias_complement, ops[0].reg, ops[1].reg, (uint32_t)ops[2].e.v, setflags,
+                               encoding);
 
   if (thumb_operand_is_register(ops[2].type))
   {
@@ -1840,53 +3264,106 @@ static void thumb_cps_opcode(int enable)
 {
   int faultmask = 0;
   int interruptmask = 0;
+  /* The operand is the name i/f/if; a value token must not reach
+     get_tok_str(tok, NULL), which reads the value through the NULL CValue
+     (docs/bugs/asm-barrier-numeric-option-segfault.md), and GNU as rejects
+     it too ("cpsid 1"). */
+  if (TOK_HAS_VALUE(tok))
+  {
+    tcc_error("cpsid/cpsie: operand must be 'i', 'f' or 'if'");
+  }
+  if (tok < TOK_IDENT)
+    tcc_error("cpsid/cpsie: missing flags (i, f or if)");
   const char *target = get_tok_str(tok, NULL);
-  if (strchr(target, 'i'))
+  /* every letter is a flag, in either case: `cpsid foo` is no `cpsid f` */
+  for (const char *c = target; *c; c++)
   {
-    interruptmask = 1;
+    if (*c == 'i' || *c == 'I')
+      interruptmask = 1;
+    else if (*c == 'f' || *c == 'F')
+      faultmask = 1;
+    else
+      tcc_error("cpsid/cpsie: unrecognized flag '%c' in '%s'", *c, target);
   }
-  if (strchr(target, 'f'))
-  {
-    faultmask = 1;
-  }
-
-  if (interruptmask == 1 || faultmask == 1)
-  {
-    next();
-  }
+  next();
   thumb_emit_opcode(th_cps(!enable, interruptmask, faultmask));
 }
 
-static void thumb_synchronization_barrier_opcode(int token)
+/* The barrier options GNU as accepts for dmb/dsb/isb, by name (matched
+   case-insensitively) and encoding; the st variants order stores only.
+   Values verified against arm-none-eabi-as (dmb ish -> f3bf 8f5b,
+   dsb ishst -> f3bf 8f4a, dmb sy -> f3bf 8f5f, ...). */
+static const struct
 {
-  uint32_t fullsystem = 0xf;
-  thumb_opcode op;
-  const char *target = get_tok_str(tok, NULL);
-  if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
+  const char *name;
+  uint32_t option;
+} thumb_barrier_options[] = {
+    {"sy", 0xf},    /* full system */
+    {"st", 0xe},    /* full system, stores only */
+    {"ish", 0xb},   /* inner shareable */
+    {"ishst", 0xa}, /* inner shareable, stores only */
+    {"nsh", 0x7},   /* non-shareable */
+    {"nshst", 0x6}, /* non-shareable, stores only */
+    {"osh", 0x3},   /* outer shareable */
+    {"oshst", 0x2}, /* outer shareable, stores only */
+};
+
+/* Parse the optional option operand of dmb/dsb/isb. Absent it is the
+   full-system option 0xf; an option name in any case is taken from the table
+   above; a numeric constant is parsed and range-checked 0..15 (GNU as accepts
+   the option as a number, docs/bugs/asm-barrier-numeric-option-segfault.md).
+   A value token must not reach get_tok_str(tok, NULL): that reads the value
+   through the NULL CValue. Any other token is left in the token stream for
+   the end-of-line check. */
+static uint32_t thumb_barrier_option(TCCState *s1, int token)
+{
+  uint32_t option = 0xf; /* sy */
+  const char *target;
+  size_t i;
+
+  if (TOK_HAS_VALUE(tok))
   {
-    next();
+    Operand op = {};
+    parse_operand(s1, &op);
+    if (!thumb_operand_is_immediate(op.type) || op.e.sym || op.e.v < 0 || op.e.v > 15)
+      tcc_error("%s: option must be a constant in range 0..15", get_tok_str(token, NULL));
+    return (uint32_t)op.e.v;
   }
+  if (tok >= TOK_IDENT)
+  {
+    target = get_tok_str(tok, NULL);
+    for (i = 0; i < sizeof(thumb_barrier_options) / sizeof(thumb_barrier_options[0]); i++)
+    {
+      if (mc_ieq(target, thumb_barrier_options[i].name))
+      {
+        option = thumb_barrier_options[i].option;
+        next();
+        break;
+      }
+    }
+  }
+  return option;
+}
+
+static void thumb_synchronization_barrier_opcode(TCCState *s1, int token)
+{
+  uint32_t option = thumb_barrier_option(s1, token);
+  thumb_opcode op;
   switch (token)
   {
   case TOK_ASM_dmb:
-    op = th_dmb(fullsystem);
+    op = th_dmb(option);
     break;
   case TOK_ASM_isb:
-    op = th_isb(fullsystem);
+    op = th_isb(option);
     break;
   }
   thumb_emit_opcode(op);
 }
 
-static void thumb_dsb_opcode()
+static void thumb_dsb_opcode(TCCState *s1)
 {
-  uint32_t fullsystem = 0xf;
-  const char *target = get_tok_str(tok, NULL);
-  if (strcmp(target, "sy") == 0 || strcmp(target, "SY") == 0)
-  {
-    next();
-  }
-  thumb_emit_opcode(th_dsb(fullsystem));
+  thumb_emit_opcode(th_dsb(thumb_barrier_option(s1, TOK_ASM_dsb)));
 }
 
 static void thumb_adr_opcode(TCCState *s1, int token)
@@ -1906,15 +3383,18 @@ static void thumb_adr_opcode(TCCState *s1, int token)
   {
     expect("first operand must be a register");
   }
+  if (op.reg == R_SP || op.reg == R_PC)
+    tcc_error("adr cannot write sp or pc");
 
   asm_expr(s1, &e);
-  if (e.sym)
+  if (!e.sym)
+    tcc_error("adr needs a label");
   {
     esym = elfsym(e.sym);
     if (asm_sym_here(esym))
     {
       int aligned_ind = ind & -4;
-      jump_addr = esym->st_value - aligned_ind - 4;
+      jump_addr = e.v + esym->st_value - aligned_ind - 4;
     }
     else
     {
@@ -1925,6 +3405,24 @@ static void thumb_adr_opcode(TCCState *s1, int token)
   }
 
   return thumb_emit_opcode(th_adr_imm(op.reg, jump_addr, encoding));
+}
+
+/* Operand.kind checks for the register-only data-processing cases.  Reading
+ * `op.reg` for an immediate or a VFP register yields the low byte of the
+ * immediate's ExprValue (the union), so `sdiv r0, r1, #4` assembled as
+ * `sdiv r0, r1, r4`; GNU as rejects such operands.  SP/PC are not general
+ * registers for these instructions either. */
+static void dp_require_register(int token, Operand op)
+{
+  if (!thumb_operand_is_register(op.type))
+    tcc_error("%s: operand must be a register", get_tok_str(token, NULL));
+}
+
+static void dp_require_register_no_sp_pc(int token, Operand op)
+{
+  dp_require_register(token, op);
+  if (op.reg == R_SP || op.reg == R_PC)
+    tcc_error("%s: register operand must not be sp or pc", get_tok_str(token, NULL));
 }
 
 thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift shift, Operand *ops)
@@ -1946,6 +3444,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_adc_reg,
             .regular_variant_token = TOK_ASM_adc,
             .flags_variant_token = TOK_ASM_adcs,
+            .generate_imm_alias_opcode = th_sbc_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
@@ -1957,6 +3457,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_and_reg,
             .regular_variant_token = TOK_ASM_and,
             .flags_variant_token = TOK_ASM_ands,
+            .generate_imm_alias_opcode = th_bic_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   case TOK_ASM_orns:
@@ -1967,6 +3469,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_orn_reg,
             .regular_variant_token = TOK_ASM_orn,
             .flags_variant_token = TOK_ASM_orns,
+            .generate_imm_alias_opcode = th_orr_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   case TOK_ASM_orrs:
@@ -1977,6 +3481,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_orr_reg,
             .regular_variant_token = TOK_ASM_orr,
             .flags_variant_token = TOK_ASM_orrs,
+            .generate_imm_alias_opcode = th_orn_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   case TOK_ASM_adds:
@@ -1985,19 +3491,22 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_adds, true);
 
+    dp_require_register(token, ops[1]);
+
     if (thumb_operand_is_immediate(ops[2].type))
     {
+      const uint32_t imm = (uint32_t)ops[2].e.v;
       if (ops[1].reg == R_SP)
       {
         if (token == TOK_ASM_addw)
         {
-          return th_addw(ops[0].reg, R_SP, ops[2].e.v);
+          return thumb_data_proc_imm(th_addw_pair, th_subw_pair, false, ops[0].reg, R_SP, imm, setflags, encoding);
         }
-        return th_add_imm(ops[0].reg, R_SP, ops[2].e.v, setflags, encoding);
+        return thumb_data_proc_imm(th_add_imm, th_sub_imm, false, ops[0].reg, R_SP, imm, setflags, encoding);
       }
       if (token == TOK_ASM_addw)
       {
-        return th_addw(ops[0].reg, ops[1].reg, ops[2].e.v);
+        return thumb_data_proc_imm(th_addw_pair, th_subw_pair, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       }
 
       if (token == TOK_ASM_add && thumb_conditional_scope == 0)
@@ -2006,7 +3515,7 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       }
       if (token == TOK_ASM_adds && thumb_conditional_scope > 0)
         encoding = ENFORCE_ENCODING_32BIT;
-      return th_add_imm(ops[0].reg, ops[1].reg, ops[2].e.v, setflags, encoding);
+      return thumb_data_proc_imm(th_add_imm, th_sub_imm, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       break;
     }
 
@@ -2016,6 +3525,9 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         encoding = ENFORCE_ENCODING_32BIT;
       return th_add_reg(ops[0].reg, ops[1].reg, ops[2].reg, setflags, shift, encoding);
     }
+    /* Neither immediate nor register: do not fall through into bic, which
+     * would read ops[2] as a register of another operand kind. */
+    return (thumb_opcode){0, 0};
   }
   case TOK_ASM_bics:
   case TOK_ASM_bic:
@@ -2026,22 +3538,29 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_bic_reg,
             .regular_variant_token = TOK_ASM_bic,
             .flags_variant_token = TOK_ASM_bics,
+            .generate_imm_alias_opcode = th_and_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
   case TOK_ASM_clz:
   {
-    if (!thumb_operand_is_register(ops[1].type) || !(thumb_operand_is_register(ops[0].type)))
-    {
-      expect("operands must be registers");
-    }
+    /* The instruction encodes ops[1] (Rd) and ops[2] (Rm); checking only
+     * ops[0] and ops[1] let `clz r0, #4` through as `clz r0, r4`. */
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_clz(ops[1].reg, ops[2].reg);
   }
   case TOK_ASM_cmp:
   {
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      return th_cmp_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
+      /* cmp #V is cmn #-V: a negative compare value only fits CMN. */
+      const uint32_t imm = (uint32_t)ops[2].e.v;
+      thumb_opcode op = th_cmp_imm(ops[1].reg, imm, FLAGS_BEHAVIOUR_SET, encoding);
+      if (is_valid_opcode(op))
+        return op;
+      return th_cmn_imm(ops[1].reg, -imm, FLAGS_BEHAVIOUR_SET, encoding);
     }
     return th_cmp_reg(0, ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
   }
@@ -2049,9 +3568,16 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
 
+    dp_require_register(token, ops[1]);
+
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      return th_cmn_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
+      /* cmn #V is cmp #-V. */
+      const uint32_t imm = (uint32_t)ops[2].e.v;
+      thumb_opcode op = th_cmn_imm(ops[1].reg, imm, FLAGS_BEHAVIOUR_SET, encoding);
+      if (is_valid_opcode(op))
+        return op;
+      return th_cmp_imm(ops[1].reg, -imm, FLAGS_BEHAVIOUR_SET, encoding);
     }
 
     if (thumb_operand_is_register(ops[2].type))
@@ -2062,6 +3588,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       }
       return th_cmn_reg(ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
     }
+    /* Neither immediate nor register: do not fall through into eor. */
+    return (thumb_opcode){0, 0};
   }
   case TOK_ASM_eors:
   case TOK_ASM_eor:
@@ -2087,6 +3615,24 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         },
         token, shift, ops);
   }
+  case TOK_ASM_negs:
+  case TOK_ASM_neg:
+  {
+    /* neg{s} Rd, Rm is the GNU as alias of rsb{s} Rd, Rm, #0.  With two
+       operands the parser copies the source into ops[2], so rd is ops[0] and
+       rm is ops[2]; a third operand is refused in thumb_data_processing_opcode.
+       GAS rejects a shift on neg ("garbage following instruction"). */
+    if (!thumb_operand_is_register(ops[0].type) || !thumb_operand_is_register(ops[2].type))
+    {
+      expect("operands must be registers");
+    }
+    if (shift.type != THUMB_SHIFT_NONE)
+    {
+      expect("neg takes no shift operand");
+    }
+    thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_negs, true);
+    return th_rsb_imm(ops[0].reg, ops[2].reg, 0, setflags, encoding);
+  }
   case TOK_ASM_mvns:
   case TOK_ASM_mvn:
   {
@@ -2096,12 +3642,15 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_mvn_reg,
             .regular_variant_token = TOK_ASM_mvn,
             .flags_variant_token = TOK_ASM_mvns,
+            .generate_imm_alias_opcode = th_mov_imm_pair,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
   case TOK_ASM_movs:
   case TOK_ASM_movw:
   case TOK_ASM_mov:
+  case TOK_ASM_cpy:
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_movs, true);
     if (token == TOK_ASM_movw)
@@ -2110,24 +3659,61 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     if (setflags == FLAGS_BEHAVIOUR_SET && thumb_conditional_scope > 0)
       encoding = ENFORCE_ENCODING_32BIT;
 
+    /* cpy is the GNU as alias of mov Rd, Rm: registers only (GAS: "ARM
+       register expected" for an immediate, and no shift operand either), and
+       two operands only -- a third is refused in thumb_data_processing_opcode,
+       where it would otherwise be mov's implicit-destination form. */
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      return th_mov_imm(ops[1].reg, ops[2].e.v, setflags, encoding);
+      if (token == TOK_ASM_cpy)
+        expect("cpy operands must be registers");
+      /* mov #V is mvn #~V.  movw has no pair: its 16-bit field is not a
+         complemented one and gas refuses `movw r0, #-2` too. */
+      const uint32_t imm = (uint32_t)ops[2].e.v;
+      if (token == TOK_ASM_movw)
+        return th_mov_imm(ops[1].reg, imm, setflags, encoding);
+      thumb_opcode op = th_mov_imm(ops[1].reg, imm, setflags, encoding);
+      if (is_valid_opcode(op))
+        return op;
+      return th_mvn_imm(ops[1].reg, 0, ~imm, setflags, encoding);
+    }
+    if (token == TOK_ASM_cpy && shift.type != THUMB_SHIFT_NONE)
+      expect("cpy operands must be registers");
+    /* `movw rD, #:lower16:sym(+off)` (and, as LLVM assembles it,
+     * `movw rD, #:upper16:sym(+off)`): the symbol is reached by the
+     * relocation, this instruction's immediate fields hold the offset it adds
+     * (the REL addend arm-link.c decodes).  Those fields only exist in the
+     * MOVW T4 encoding, so this goes through th_movw() and not th_mov_imm(),
+     * which would answer a value that also fits a modified immediate with a
+     * MOV.W T3 the relocation could not rewrite.  The modifier's half picks
+     * the relocation: :upper16: takes the high half (R_ARM_THM_MOVT_ABS). */
+    if (ops[2].type == OP_IM32SYM)
+    {
+      uint32_t reloc = ops[2].sym_half ? R_ARM_THM_MOVT_ABS : R_ARM_THM_MOVW_ABS_NC;
+      greloca(cur_text_section, ops[2].e.sym, ind, reloc, 0);
+      return th_movw(ops[1].reg, (uint32_t)ops[2].e.v & 0xffffu);
     }
     /* `mov pc, Rm` is a branch, and only the 16-bit high-register form may
      * write PC: MOV.W with Rd = PC is UNPREDICTABLE and the Cortex-M33 takes
      * UNDEFINSTR on it.  The register table's T1 refuses Rd = PC (codegen
      * never means to branch through it), so emit it here, as GAS does --
      * RP2350's external_memory.S returns from RAM code with `mov pc, lr`. */
-    if (ops[1].reg == 15 && token == TOK_ASM_mov && shift.type == THUMB_SHIFT_NONE && encoding != ENFORCE_ENCODING_32BIT)
+    if (ops[1].reg == 15 && (token == TOK_ASM_mov || token == TOK_ASM_cpy) &&
+        shift.type == THUMB_SHIFT_NONE && encoding != ENFORCE_ENCODING_32BIT)
       return (thumb_opcode){.size = 2, .opcode = 0x4687 | (ops[2].reg << 3)};
     return th_mov_reg(ops[1].reg, ops[2].reg, setflags, shift, encoding, thumb_conditional_scope > 0);
   }
   case TOK_ASM_bfc:
   {
-    if (!thumb_operand_is_immediate(ops[1].type) && !thumb_operand_is_immediate(ops[2].type))
+    /* Both immediates are required: with `&&` a single immediate was enough
+     * and the other operand was read as an immediate through the union. */
+    if (!thumb_operand_is_immediate(ops[1].type) || !thumb_operand_is_immediate(ops[2].type))
+      tcc_error("bfc: second and third operands must be immediates");
     {
-      expect("second/third operand must be an immediate");
+      const int64_t lsb = (int64_t)ops[1].e.v;
+      const int64_t width = (int64_t)ops[2].e.v;
+      if (lsb < 0 || lsb > 31 || width < 1 || width > 32 || lsb + width > 32)
+        tcc_error("bfc: bit-field out of range: lsb 0..31, width 1..32, lsb + width <= 32");
     }
     return th_bfc(ops[0].reg, ops[1].e.v, ops[2].e.v);
   }
@@ -2135,6 +3721,11 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   case TOK_ASM_mul:
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_muls, false);
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
+    if (shift.type != THUMB_SHIFT_NONE)
+      tcc_error("%s: takes no shift operand", get_tok_str(token, NULL));
     uint32_t rm = ops[2].reg;
     uint32_t rn = ops[1].reg;
     if (ops[0].reg == ops[1].reg)
@@ -2145,14 +3736,27 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
     return th_mul(ops[0].reg, rn, rm, setflags, encoding);
   }
   case TOK_ASM_sdiv:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
+    if (shift.type != THUMB_SHIFT_NONE)
+      tcc_error("%s: takes no shift operand", get_tok_str(token, NULL));
     return th_sdiv(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_rbit:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_rbit(ops[1].reg, ops[2].reg);
   case TOK_ASM_rev:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_rev(ops[1].reg, ops[2].reg, encoding);
   case TOK_ASM_rev16:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_rev16(ops[1].reg, ops[2].reg, encoding);
   case TOK_ASM_revsh:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_revsh(ops[1].reg, ops[2].reg, encoding);
   case TOK_ASM_sbcs:
   case TOK_ASM_sbc:
@@ -2163,6 +3767,8 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
             .generate_reg_opcode = th_sbc_reg,
             .regular_variant_token = TOK_ASM_sbc,
             .flags_variant_token = TOK_ASM_sbcs,
+            .generate_imm_alias_opcode = th_adc_imm,
+            .generate_imm_alias_complement = true,
         },
         token, shift, ops);
   }
@@ -2172,19 +3778,22 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
   {
     thumb_flags_behaviour setflags = thumb_determine_flags_behaviour(token, TOK_ASM_subs, true);
 
+    dp_require_register(token, ops[1]);
+
     if (thumb_operand_is_immediate(ops[2].type))
     {
+      const uint32_t imm = (uint32_t)ops[2].e.v;
       if (ops[1].reg == R_SP)
       {
         if (token == TOK_ASM_subw)
         {
-          return th_subw(ops[0].reg, R_SP, ops[2].e.v);
+          return thumb_data_proc_imm(th_subw_pair, th_addw_pair, false, ops[0].reg, R_SP, imm, setflags, encoding);
         }
-        return th_sub_imm(ops[0].reg, R_SP, ops[2].e.v, setflags, encoding);
+        return thumb_data_proc_imm(th_sub_imm, th_add_imm, false, ops[0].reg, R_SP, imm, setflags, encoding);
       }
       if (token == TOK_ASM_subw)
       {
-        return th_subw(ops[0].reg, ops[1].reg, ops[2].e.v);
+        return thumb_data_proc_imm(th_subw_pair, th_addw_pair, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       }
 
       if (token == TOK_ASM_sub && thumb_conditional_scope == 0)
@@ -2193,7 +3802,7 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
       }
       if (token == TOK_ASM_subs && thumb_conditional_scope > 0)
         encoding = ENFORCE_ENCODING_32BIT;
-      return th_sub_imm(ops[0].reg, ops[1].reg, ops[2].e.v, setflags, encoding);
+      return thumb_data_proc_imm(th_sub_imm, th_add_imm, false, ops[0].reg, ops[1].reg, imm, setflags, encoding);
       break;
     }
 
@@ -2207,28 +3816,55 @@ thumb_opcode thumb_generate_opcode_for_data_processing(int token, thumb_shift sh
         encoding = ENFORCE_ENCODING_32BIT;
       return th_sub_reg(ops[0].reg, ops[1].reg, ops[2].reg, setflags, shift, encoding);
     }
+    /* Neither immediate nor register: do not fall through into sxtb, which
+     * would encode ops[1]/ops[2] as a sign-extension. */
+    return (thumb_opcode){0, 0};
   }
   case TOK_ASM_sxtb:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_sxtb(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_sxth:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_sxth(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_teq:
+    if (thumb_operand_is_register(ops[2].type))
+      return th_teq_reg(ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
     return th_teq_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
   case TOK_ASM_tst:
     if (thumb_operand_is_register(ops[2].type))
       return th_tst_reg(ops[1].reg, ops[2].reg, FLAGS_BEHAVIOUR_SET, shift, encoding);
     return th_tst_imm(ops[1].reg, ops[2].e.v, FLAGS_BEHAVIOUR_SET, encoding);
   case TOK_ASM_udiv:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
+    if (shift.type != THUMB_SHIFT_NONE)
+      tcc_error("%s: takes no shift operand", get_tok_str(token, NULL));
     return th_udiv(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_uadd8:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_uadd8(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_usub8:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_usub8(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_sel:
+    dp_require_register_no_sp_pc(token, ops[0]);
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_sel(ops[0].reg, ops[1].reg, ops[2].reg);
   case TOK_ASM_uxtb:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_uxtb(ops[1].reg, ops[2].reg, shift, encoding);
   case TOK_ASM_uxth:
+    dp_require_register_no_sp_pc(token, ops[1]);
+    dp_require_register_no_sp_pc(token, ops[2]);
     return th_uxth(ops[1].reg, ops[2].reg, shift, encoding);
   }
   return (thumb_opcode){0, 0};
@@ -2246,14 +3882,21 @@ static thumb_opcode thumb_single_memory_transfer_literal_opcode(TCCState *s1, in
     encoding = ENFORCE_ENCODING_32BIT;
   }
 
+  if (token == TOK_ASM_strd)
+    tcc_error("strd has no pc-relative form");
+  if (token == TOK_ASM_ldrd &&
+      (!thumb_operand_is_register(op1.type) || op1.reg == R_SP || op1.reg == R_PC || op1.reg == op0.reg))
+    tcc_error("ldrd needs two different core registers");
+
   asm_expr(s1, &e);
-  if (e.sym)
+  if (!e.sym)
+    tcc_error("a pc-relative load needs a label");
   {
     esym = elfsym(e.sym);
     if (asm_sym_here(esym))
     {
       int aligned_ind = ind & -4;
-      jump_addr = esym->st_value - aligned_ind - 4;
+      jump_addr = e.v + esym->st_value - aligned_ind - 4;
     }
     else
     {
@@ -2320,7 +3963,7 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
       skip(',');
       if (thumb_operand_is_register(ops[1].type))
       {
-        shift = asm_parse_optional_shift(s1);
+        shift = asm_parse_optional_shift(s1, 0);
       }
     }
     skip(']');
@@ -2334,7 +3977,7 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
       if (asm_sym_here(esym))
       {
         int aligned_ind = ind & -4;
-        jump_addr = esym->st_value - aligned_ind - 4;
+        jump_addr = e.v + esym->st_value - aligned_ind - 4;
       }
       else
       {
@@ -2374,10 +4017,85 @@ static thumb_opcode thumb_cache_preload_opcode(TCCState *s1, int token)
   return (thumb_opcode){0, 0};
 }
 
+static bool thumb_single_memory_transfer_imm_supported(int token)
+{
+  switch (token)
+  {
+  case TOK_ASM_ldr:
+  case TOK_ASM_ldrb:
+  case TOK_ASM_ldrd:
+  case TOK_ASM_ldrex:
+  case TOK_ASM_ldrh:
+  case TOK_ASM_ldrsb:
+  case TOK_ASM_ldrsh:
+  case TOK_ASM_str:
+  case TOK_ASM_strb:
+  case TOK_ASM_strd:
+  case TOK_ASM_strex:
+  case TOK_ASM_strh:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static thumb_opcode thumb_single_memory_transfer_imm_opcode(int token, uint32_t rt, uint32_t rt2, uint32_t rn, int imm,
+                                                            bool op2_minus, bool closed_bracket, int excalm,
+                                                            thumb_enforce_encoding encoding)
+{
+  uint32_t puw = 0x6;
+  if (excalm)
+    puw = 0x7;
+  if (closed_bracket && imm != 0)
+    puw = 0x3;
+  if (op2_minus || imm < 0)
+  {
+    puw &= ~(0x2);
+    imm = -imm;
+  }
+
+  switch (token)
+  {
+  case TOK_ASM_ldr:
+    return th_ldr_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrb:
+    return th_ldrb_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrd:
+    return th_ldrd_imm(rt, rt2, rn, imm, puw);
+  case TOK_ASM_ldrex:
+    return th_ldrex(rt, rn, imm);
+  case TOK_ASM_ldrexb:
+    return th_ldrexb(rt, rn);
+  case TOK_ASM_ldrexh:
+    return th_ldrexh(rt, rn);
+  case TOK_ASM_ldrh:
+    return th_ldrh_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrsb:
+    return th_ldrsb_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_ldrsh:
+    return th_ldrsh_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_str:
+    return th_str_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_strb:
+    return th_strb_imm(rt, rn, imm, puw, encoding);
+  case TOK_ASM_strd:
+    return th_strd_imm(rt, rt2, rn, imm, puw);
+  case TOK_ASM_strex:
+    return th_strex(rt, rt2, rn, imm);
+  case TOK_ASM_strexb:
+    return th_strexb(rt, rt2, rn);
+  case TOK_ASM_strexh:
+    return th_strexh(rt, rt2, rn);
+  case TOK_ASM_strh:
+    return th_strh_imm(rt, rn, imm, puw, encoding);
+  }
+  return (thumb_opcode){0, 0};
+}
+
 static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
-  Operand op2reg;
+  Operand op2reg = {0};
   bool closed_bracket = false;
   bool op2_minus = false;
   int excalm = 0;
@@ -2410,6 +4128,8 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       token == TOK_ASM_strd || token == TOK_ASM_strex || token == TOK_ASM_strexb || token == TOK_ASM_strexh)
   {
     parse_operand(s1, &op2reg);
+    if (!thumb_operand_is_register(op2reg.type))
+      expect("second operand must be a register");
     next();
   }
   if (tok != '[')
@@ -2482,7 +4202,9 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       op2_minus = true;
       next();
     }
+    asm_sym_imm_ok = 1;
     parse_operand(s1, &ops[2]);
+    asm_sym_imm_ok = 0;
     if (thumb_operand_is_register(ops[2].type))
     {
       if (ops[2].reg == R_PC)
@@ -2492,7 +4214,7 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       if (tok == ',')
       {
         next();
-        shift = asm_parse_optional_shift(s1);
+        shift = asm_parse_optional_shift(s1, 0);
       }
     }
   }
@@ -2514,6 +4236,8 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
       next();
     }
   }
+  if (ops[2].e.sym && !thumb_single_memory_transfer_imm_supported(token))
+    tcc_error("immediate operand must be a constant, not a symbol");
   switch (token)
   {
   case TOK_ASM_lda:
@@ -2552,75 +4276,38 @@ static void thumb_single_memory_transfer_opcode(TCCState *s1, int token)
   case TOK_ASM_strh:
     if (thumb_operand_is_immediate(ops[2].type))
     {
-      uint32_t puw = 0x6;
-      int imm = ops[2].e.v;
-      if (excalm)
+      if (ops[2].e.sym)
       {
-        puw = 0x7;
+        if (!nocode_wanted)
+        {
+          AsmImmFixup *f = tcc_malloc(sizeof(AsmImmFixup));
+          memset(f, 0, sizeof(*f));
+          f->next = asm_imm_fixups;
+          asm_imm_fixups = f;
+          f->kind = ASM_FIXUP_MEM;
+          f->sym_tok = ops[2].e.sym->v;
+          f->addend = ops[2].e.v;
+          f->sec = cur_text_section;
+          f->offset = ind;
+          f->token = token;
+          f->rt = ops[0].reg;
+          f->rt2 = op2reg.reg;
+          f->rn = ops[1].reg;
+          f->op2_minus = op2_minus;
+          f->closed_bracket = closed_bracket;
+          f->excalm = excalm;
+        }
+        thumb_opcode op = thumb_single_memory_transfer_imm_opcode(token, ops[0].reg, op2reg.reg, ops[1].reg,
+                                                                  (int)ops[2].e.v, op2_minus, closed_bracket, excalm,
+                                                                  ENFORCE_ENCODING_32BIT);
+        if (!is_valid_opcode(op))
+          tcc_error("instruction cannot be encoded: immediate out of range or invalid operand combination");
+        thumb_emit_opcode(op);
+        return;
       }
-
-      if (closed_bracket && imm != 0)
-      {
-        puw = 0x3;
-      }
-
-      if (op2_minus || imm < 0)
-      {
-        puw &= ~(0x2);
-        imm = -imm;
-      }
-
-      switch (token)
-      {
-      case TOK_ASM_ldr:
-        thumb_emit_opcode(th_ldr_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrb:
-        thumb_emit_opcode(th_ldrb_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrd:
-        thumb_emit_opcode(th_ldrd_imm(ops[0].reg, op2reg.reg, ops[1].reg, imm, puw));
-        return;
-      case TOK_ASM_ldrex:
-        thumb_emit_opcode(th_ldrex(ops[0].reg, ops[1].reg, imm));
-        return;
-      case TOK_ASM_ldrexb:
-        thumb_emit_opcode(th_ldrexb(ops[0].reg, ops[1].reg));
-        return;
-      case TOK_ASM_ldrexh:
-        thumb_emit_opcode(th_ldrexh(ops[0].reg, ops[1].reg));
-        return;
-      case TOK_ASM_ldrh:
-        thumb_emit_opcode(th_ldrh_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrsb:
-        thumb_emit_opcode(th_ldrsb_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_ldrsh:
-        thumb_emit_opcode(th_ldrsh_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_str:
-        thumb_emit_opcode(th_str_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_strb:
-        thumb_emit_opcode(th_strb_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      case TOK_ASM_strd:
-        thumb_emit_opcode(th_strd_imm(ops[0].reg, op2reg.reg, ops[1].reg, imm, puw));
-        return;
-      case TOK_ASM_strex:
-        thumb_emit_opcode(th_strex(ops[0].reg, op2reg.reg, ops[1].reg, imm));
-        return;
-      case TOK_ASM_strexb:
-        thumb_emit_opcode(th_strexb(ops[0].reg, op2reg.reg, ops[1].reg));
-        return;
-      case TOK_ASM_strexh:
-        thumb_emit_opcode(th_strexh(ops[0].reg, op2reg.reg, ops[1].reg));
-        return;
-      case TOK_ASM_strh:
-        thumb_emit_opcode(th_strh_imm(ops[0].reg, ops[1].reg, imm, puw, encoding));
-        return;
-      };
+      thumb_emit_opcode(thumb_single_memory_transfer_imm_opcode(token, ops[0].reg, op2reg.reg, ops[1].reg, ops[2].e.v,
+                                                                op2_minus, closed_bracket, excalm, encoding));
+      return;
     }
     else
     {
@@ -2854,6 +4541,60 @@ static thumb_opcode thumb_vldmstm_opcode(TCCState *s1, int token)
   return th_vldmstm(load, db, ops[0].reg, writeback, ops[1].regset, ops[1].type == OP_VREGSETD32);
 }
 
+/* vldr / vstr Sd|Dd, [Rn{, #±imm}] -- the immediate is a multiple of 4 and
+ * |imm| <= 1020 (th_vldr / th_vstr pre-scale it into imm8).  Size comes from
+ * the register: s -> single (f32), d -> double (f64); an explicit .f32/.f64
+ * suffix is accepted and ignored.  The "=label" / PC-relative forms of GNU as
+ * are not implemented (the report lists them as optional). */
+static thumb_opcode thumb_vldr_vstr_opcode(TCCState *s1, int is_load)
+{
+  // Skip suffix tokens if present (e.g., "vldr.f32" splits into "vldr", ".", "f32")
+  if (tok == '.')
+  {
+    next(); // skip the dot
+    next(); // skip the suffix
+  }
+
+  Operand vd_op = {}, rn_op = {}, imm_op = {};
+  parse_operand(s1, &vd_op);
+  if (vd_op.type != OP_VREG32 && vd_op.type != OP_VREG64)
+    expect("VFP s or d register");
+  if (tok != ',')
+    expect("comma after the VFP register");
+  next();
+  if (tok != '[')
+    expect("'[' (vldr/vstr take [Rn{, #imm}])");
+  skip('[');
+  parse_operand(s1, &rn_op);
+  if (!thumb_operand_is_register(rn_op.type) || rn_op.reg == R_PC)
+    expect("base register");
+
+  int32_t offset = 0;
+  if (tok == ',')
+  {
+    next();
+    int neg = 0;
+    if (tok == '-')
+    {
+      neg = 1;
+      next();
+    }
+    else if (tok == '+')
+      next();
+    parse_operand(s1, &imm_op);
+    if (!thumb_operand_is_immediate(imm_op.type) || imm_op.e.sym != NULL)
+      expect("constant offset");
+    offset = neg ? -(int32_t)imm_op.e.v : (int32_t)imm_op.e.v;
+    if (offset % 4 != 0 || offset < -1020 || offset > 1020)
+      tcc_error("vldr/vstr offset %d is not a multiple of 4 in [-1020, 1020]", offset);
+  }
+  skip(']');
+
+  uint32_t is_double = vd_op.type == OP_VREG64;
+  return is_load ? th_vldr(vd_op.reg, rn_op.reg, offset, is_double)
+                 : th_vstr(vd_op.reg, rn_op.reg, offset, is_double);
+}
+
 static uint32_t thumb_vfp_size_from_token_str(const char *token_str)
 {
   return (token_str && strstr(token_str, ".f64")) ? 1 : 0;
@@ -2881,7 +4622,8 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
   Operand ops[3] = {};
   const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
   const uint32_t sz = thumb_vfp_size_from_token_str(orig_token_str);
-  const bool is_unary = (orig_token_str && strncmp(orig_token_str, "vneg", 4) == 0);
+  const bool is_unary = (orig_token_str && (strncmp(orig_token_str, "vneg", 4) == 0 || strncmp(orig_token_str, "vabs", 4) == 0 ||
+                                            strncmp(orig_token_str, "vsqrt", 4) == 0));
   const int needed = is_unary ? 2 : 3;
 
   if (nb_ops != needed)
@@ -2906,26 +4648,137 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
     return th_vdiv_f(ops[0].reg, ops[1].reg, ops[2].reg, sz);
   if (orig_token_str && strncmp(orig_token_str, "vneg", 4) == 0)
     return th_vneg_f(ops[0].reg, ops[1].reg, sz);
+  if (orig_token_str && strncmp(orig_token_str, "vabs", 4) == 0)
+    return th_vabs_f(ops[0].reg, ops[1].reg, sz);
+  if (orig_token_str && strncmp(orig_token_str, "vsqrt", 4) == 0)
+    return th_vsqrt_f(ops[0].reg, ops[1].reg, sz);
 
   tcc_error("unsupported VFP instruction '%s'", orig_token_str ? orig_token_str : "(null)");
   return (thumb_opcode){0, 0};
 }
 
-static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token)
+/* Encode a floating-point constant as an 8-bit VFPExpandImm value:
+ * +/- (16..31) / 16 * 2^(-3..4).  Returns 1 on success. */
+static int vfp_encode_imm(double val, uint8_t *out_imm8)
 {
-  // Skip suffix tokens if present
+  uint64_t bits;
+  memcpy(&bits, &val, sizeof(bits));
+  uint32_t sign = (uint32_t)(bits >> 63);
+  int exp = (int)((bits >> 52) & 0x7ffu) - 1023;
+  uint64_t mant = bits & ((1ULL << 52) - 1);
+  if (exp < -3 || exp > 4)
+    return 0;
+  if ((mant & ((1ULL << 48) - 1)) != 0)
+    return 0;
+  uint32_t exp_bits = (exp >= 1) ? (uint32_t)(exp - 1) : (uint32_t)(4 | (exp + 3));
+  uint32_t mant4 = (uint32_t)(mant >> 48);
+  *out_imm8 = (uint8_t)((sign << 7) | (exp_bits << 4) | mant4);
+  return 1;
+}
+
+static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token, const char *orig_token_str)
+{
+  /* The suffix is part of the mnemonic token ("vmov.f32"), or follows it. */
+  char suffix[8] = "";
+  const char *dot = strchr(orig_token_str, '.');
+  if (dot)
+    pstrcpy(suffix, sizeof(suffix), dot + 1);
   if (tok == '.')
   {
     next(); // skip the dot
+    pstrcpy(suffix, sizeof(suffix), tok == TOK_PPNUM ? tokc.str.data : get_tok_str(tok, &tokc));
     next(); // skip the suffix
   }
+  if (suffix[0] && strcmp(suffix, "f32") && strcmp(suffix, "f64") && strcmp(suffix, "32"))
+    tcc_error("vmov: unsupported suffix '.%s'", suffix);
 
-  Operand ops[3] = {};
-  const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  Operand ops[4] = {};
+  int nb_ops = 0;
 
-  if (nb_ops < 2 || nb_ops > 3)
+  if (!parse_operand(s1, &ops[0]))
+    expect("two to four operands");
+  nb_ops = 1;
+
+  if (tok != ',')
+    expect("two to four operands");
+  next(); // skip ','
+
+  /* Immediate form: vmov.f32 sN, #imm or vmov.f64 dN, #imm.  Must be read
+   * before parse_operand/asm_expr, which rejects floating literals. */
+  if (tok == '#')
   {
-    expect("two or three operands");
+    int neg = 0;
+    next(); // skip '#'
+    if (tok == '-')
+    {
+      neg = 1;
+      next();
+    }
+    else if (tok == '+')
+    {
+      next();
+    }
+    if (tok != TOK_PPNUM)
+      tcc_error("vmov: expected floating-point immediate");
+    char *endp = NULL;
+    double val = strtod(tokc.str.data, &endp);
+    if (!endp || endp == tokc.str.data || *endp != '\0')
+      tcc_error("vmov: invalid floating-point immediate '%s'", tokc.str.data);
+    if (neg)
+      val = -val;
+    next();
+
+    if (ops[0].type != OP_VREG32 && ops[0].type != OP_VREG64)
+      tcc_error("vmov: immediate form requires a VFP destination register");
+    if ((!strcmp(suffix, "f64") && ops[0].type != OP_VREG64) ||
+        (!strcmp(suffix, "f32") && ops[0].type != OP_VREG32))
+      tcc_error("vmov: suffix '.%s' does not match the register", suffix);
+
+    uint8_t imm8 = 0;
+    if (!vfp_encode_imm(val, &imm8))
+      tcc_error("vmov: immediate constant cannot be encoded");
+    return th_vmov_imm(ops[0].reg, imm8, ops[0].type == OP_VREG64);
+  }
+
+  while (nb_ops < 4)
+  {
+    if (!parse_operand(s1, &ops[nb_ops]))
+      expect("operand");
+    nb_ops++;
+    if (tok != ',')
+      break;
+    next(); // skip ','
+  }
+
+  if (nb_ops < 2 || nb_ops > 4)
+  {
+    expect("two to four operands");
+  }
+
+  /* As GAS: .f64 takes no S register, .f32 does not move D to D. */
+  if ((!strcmp(suffix, "f64") && (ops[0].type == OP_VREG32 || ops[1].type == OP_VREG32)) ||
+      (!strcmp(suffix, "f32") && ops[0].type == OP_VREG64 && ops[1].type == OP_VREG64))
+    tcc_error("vmov: suffix '.%s' does not match the registers", suffix);
+
+  // Four operands: vmov s0, s1, r0, r1 or vmov r0, r1, s0, s1
+  if (nb_ops == 4)
+  {
+    if (ops[0].type == OP_VREG32 && ops[1].type == OP_VREG32 &&
+        thumb_operand_is_register(ops[2].type) && thumb_operand_is_register(ops[3].type))
+    {
+      if (ops[1].reg != ops[0].reg + 1 || ops[0].reg >= 31)
+        tcc_error("vmov: single-precision register pair must be consecutive");
+      return th_vmov_2gp_2sp(ops[2].reg, ops[3].reg, ops[0].reg, 0 /* to VFP registers */);
+    }
+    if (thumb_operand_is_register(ops[0].type) && thumb_operand_is_register(ops[1].type) &&
+        ops[2].type == OP_VREG32 && ops[3].type == OP_VREG32)
+    {
+      if (ops[3].reg != ops[2].reg + 1 || ops[2].reg >= 31)
+        tcc_error("vmov: single-precision register pair must be consecutive");
+      return th_vmov_2gp_2sp(ops[0].reg, ops[1].reg, ops[2].reg, 1 /* to ARM registers */);
+    }
+    tcc_error("unsupported four-operand combination for vmov");
+    return (thumb_opcode){0, 0};
   }
 
   // Three operands: vmov d0, r0, r1 or vmov r0, r1, d0
@@ -2971,6 +4824,14 @@ static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token)
 
 static thumb_opcode thumb_vcmp_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
+  /* vcmpe is the signalling form of vcmp (E bit in the encoding).  Test the
+     mnemonic with the condition code removed, the way thumb_parse_token_suffix
+     splits it: vcmpeq is vcmp + eq, vcmpeeq is vcmpe + eq. */
+  char base_buf[32];
+  const int is_signalling = orig_token_str &&
+      get_base_instruction_name(orig_token_str, base_buf, sizeof(base_buf)) == 5 &&
+      strncmp(base_buf, "vcmpe", 5) == 0;
+
   // Skip suffix tokens if present (e.g., "vcmp.f32" splits into "vcmp", ".", "f32")
   if (tok == '.')
   {
@@ -2979,10 +4840,32 @@ static thumb_opcode thumb_vcmp_opcode(TCCState *s1, int token, const char *orig_
   }
 
   Operand ops[2] = {};
-  const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
   const uint32_t sz = thumb_vfp_size_from_token_str(orig_token_str);
 
-  if (nb_ops != 2)
+  if (!parse_operand(s1, &ops[0]) || tok != ',')
+  {
+    expect("two operands");
+  }
+  next(); // skip ','
+
+  /* Compare-with-zero form: "vcmp{.f32|.f64} Sd, #0" / "#0.0" selects the
+   * opcode2 = 0101 encoding (GNU as assembles both to eeb5 0a40).  The float
+   * literal "#0.0" must be recognised before asm_expr, which rejects it as
+   * "invalid number syntax", and "#0" before the VFP register check below,
+   * which would reject any immediate. */
+  if (tok == '#')
+  {
+    next(); // skip '#'
+    if (tok != TOK_PPNUM || (strcmp(tokc.str.data, "0") != 0 && strcmp(tokc.str.data, "0.0") != 0))
+    {
+      tcc_error("vcmp: immediate operand must be #0 or #0.0");
+    }
+    next();
+    thumb_vfp_expect_operand(&ops[0], sz, "destination");
+    return th_vcmp_zero_f(ops[0].reg, sz);
+  }
+
+  if (!parse_operand(s1, &ops[1]))
   {
     expect("two operands");
   }
@@ -2990,7 +4873,7 @@ static thumb_opcode thumb_vcmp_opcode(TCCState *s1, int token, const char *orig_
   thumb_vfp_expect_operand(&ops[0], sz, "destination");
   thumb_vfp_expect_operand(&ops[1], sz, "source");
 
-  return th_vcmp_f(ops[0].reg, ops[1].reg, sz);
+  return th_vcmp_f(ops[0].reg, ops[1].reg, sz, is_signalling);
 }
 
 static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
@@ -3002,8 +4885,18 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
     next(); // skip the suffix
   }
 
+  /* APSR_nzcv, in either case: Rt = 15, the flags of the last vcmp */
+  int to_flags = 0;
+  if (tok >= TOK_IDENT && !TOK_HAS_VALUE(tok))
+  {
+    const char *first = get_tok_str(tok, NULL);
+    to_flags = !strcmp(first, "APSR_nzcv") || !strcmp(first, "apsr_nzcv");
+  }
   Operand op1 = {};
-  parse_operand(s1, &op1);
+  if (to_flags)
+    next();
+  else
+    parse_operand(s1, &op1);
 
   if (tok != ',')
   {
@@ -3012,13 +4905,13 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   next(); // skip ','
 
   // VMRS rt, fpscr: move FP status register to ARM register
-  if (!thumb_operand_is_register(op1.type))
+  if (!to_flags && (!thumb_operand_is_register(op1.type) || op1.reg == 13 || op1.reg > 14))
   {
-    tcc_error("vmrs: first operand must be a general-purpose register");
+    tcc_error("vmrs: first operand must be APSR_nzcv or a general-purpose register (not sp or pc)");
   }
 
   // Check for fpscr as second operand
-  const char *second_operand = get_tok_str(tok, NULL);
+  const char *second_operand = tok >= TOK_IDENT && !TOK_HAS_VALUE(tok) ? get_tok_str(tok, NULL) : "";
   if (strcmp(second_operand, "fpscr") != 0)
   {
     tcc_error("vmrs: second operand must be fpscr");
@@ -3026,8 +4919,24 @@ static thumb_opcode thumb_vmrs_opcode(TCCState *s1, int token)
   next(); // skip 'fpscr'
 
   // Use the opcode helper function
-  const uint32_t rt = op1.reg;
+  const uint32_t rt = to_flags ? 15 : op1.reg;
   return th_vmrs(rt);
+}
+
+/* VMSR fpscr, rt: an ARM register to the FP status register */
+static thumb_opcode thumb_vmsr_opcode(TCCState *s1)
+{
+  Operand op = {};
+  if (tok < TOK_IDENT || TOK_HAS_VALUE(tok) || strcmp(get_tok_str(tok, NULL), "fpscr") != 0)
+    tcc_error("vmsr: first operand must be fpscr");
+  next();
+  if (tok != ',')
+    expect("comma");
+  next();
+  parse_operand(s1, &op);
+  if (!thumb_operand_is_register(op.type) || op.reg > 14 || op.reg == 13)
+    tcc_error("vmsr: second operand must be a general-purpose register (not sp or pc)");
+  return th_vmsr(op.reg);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -3123,88 +5032,187 @@ static thumb_opcode thumb_coproc_opcode(TCCState *s1, int token)
   return th_mrc(coproc, opc1, rd, crn, crm, opc2, two);
 }
 
+/* The parts of a vcvt mnemonic: "vcvt", an optional mode letter, an optional
+ * condition code, then the two conversion types -- "vcvt.f32.s32",
+ * "vcvtb.f32.f16", "vcvtreq.s32.f32".  The mode letter is an ARMv8
+ * directed-rounding letter (r,a,n,p,m) or the half-precision direction letter
+ * (b,t).  A condition code is not part of the encoding: a T32 VFP instruction
+ * carries no condition field -- inside an IT block it executes per the IT
+ * condition (docs/bugs/asm-conditional-vcvt-rejected.md). */
+typedef struct
+{
+  char mode; /* 0 = none, else one of "ranpm" or "bt" */
+  char dest_type[16];
+  char src_type[16];
+} vcvt_form;
+
+static void thumb_parse_vcvt_mnemonic(const char *token_str, vcvt_form *form)
+{
+  const char *dot1 = strchr(token_str, '.');
+  const char *dot2 = dot1 ? strchr(dot1 + 1, '.') : NULL;
+  if (!dot2 || (dot1 - token_str) < 4)
+    tcc_error("unsupported VFP instruction '%s'", token_str);
+
+  /* "vcvt" + cond, or "vcvt" + mode + cond: the condition code is the last two
+   * letters before the '.'.  Only the FPSCR rounding mode 'r' and the
+   * half-precision directions 'b'/'t' may carry a condition; the ARMv8
+   * directed-rounding modes may not. */
+  size_t len = (size_t)((dot1 - token_str) - 4);
+  if (len == 2 || len == 3)
+  {
+    for (const cond_name_entry_t *e = cond_names; e->name; e++)
+    {
+      if (strncmp(token_str + 4 + len - 2, e->name, 2) == 0)
+      {
+        if (len == 3 && !strchr("rbt", token_str[4]))
+          tcc_error("unsupported VFP instruction '%s'", token_str);
+        len -= 2;
+        break;
+      }
+    }
+  }
+  if (len == 1)
+    form->mode = token_str[4];
+  else if (len != 0)
+    tcc_error("unsupported VFP instruction '%s'", token_str);
+
+  const int dlen = (int)(dot2 - dot1 - 1);
+  if (dlen <= 0 || dlen >= (int)sizeof(form->dest_type))
+    tcc_error("unsupported VFP instruction '%s'", token_str);
+  memcpy(form->dest_type, dot1 + 1, (size_t)dlen);
+  form->dest_type[dlen] = '\0';
+
+  strncpy(form->src_type, dot2 + 1, sizeof(form->src_type) - 1);
+  form->src_type[sizeof(form->src_type) - 1] = '\0';
+}
+
+/* The fixed-point vcvt forms, and the direction opcode each one's encoding
+ * carries in bits 19-16. */
+static const struct
+{
+  const char *dest_type;
+  const char *src_type;
+  uint32_t opc;
+} vcvt_fixed_forms[] = {
+    {"f32", "s32", 0xa},
+    {"f32", "u32", 0xb},
+    {"s32", "f32", 0xe},
+    {"u32", "f32", 0xf},
+};
+
 static thumb_opcode thumb_vcvt_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
   // VCVT instruction for floating-point conversions
   // Syntax: vcvt.<dest_type>.<src_type> dest, src
-  // Examples: vcvt.s32.f32 (float to signed int), vcvt.f32.s32 (signed int to float)
+  //         vcvt{b,t}.<dest_type>.<src_type> Sd, Sm        (half precision)
+  //         vcvt.<dest_type>.<src_type> Sd, Sd, #imm       (fixed point)
+  // Examples: vcvt.s32.f32 (float to signed int), vcvt.f32.s32 (signed int to
+  // float), vcvtb.f32.f16 (binary16 to float), vcvt.f32.s32 s0, s0, #2 (fixed
+  // point: 10 becomes 10 * 2^-2).
 
-  char dest_type[16] = {0};
-  char src_type[16] = {0};
-
-  // Parse the conversion types from the original token string (e.g., "vcvt.s32.f32")
-  // The suffix parsing has already stripped the suffix from 'token', so we use orig_token_str
+  vcvt_form form = {0};
   if (orig_token_str)
-  {
-    const char *dot1 = strchr(orig_token_str, '.');
-    if (dot1)
-    {
-      dot1++; // skip the first dot
-      const char *dot2 = strchr(dot1, '.');
-      if (dot2)
-      {
-        // Extract dest_type (between first and second dot)
-        int len = dot2 - dot1;
-        if (len > 0 && len < (int)sizeof(dest_type))
-        {
-          strncpy(dest_type, dot1, len);
-          dest_type[len] = '\0';
-        }
-        dot2++; // skip the second dot
-        // Extract src_type (after second dot)
-        strncpy(src_type, dot2, sizeof(src_type) - 1);
-        src_type[sizeof(src_type) - 1] = '\0';
-      }
-    }
-  }
+    thumb_parse_vcvt_mnemonic(orig_token_str, &form);
 
-  Operand ops[2] = {};
+  Operand ops[3] = {};
   const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
 
-  if (nb_ops != 2)
+  if (nb_ops < 2 || nb_ops > 3)
   {
-    expect("two operands");
+    expect("two or three operands");
   }
 
   // Extract source and destination register numbers
   const uint32_t vd = ops[0].reg; // destination
   const uint32_t vm = ops[1].reg; // source
 
+  /* Half precision (FPv5-SP): a binary16 value lives in either the low ('b')
+   * or high ('t') 16 bits of an S register, so both operands are S registers
+   * and both directions support both 'b' and 't'. */
+  if (strcmp(form.src_type, "f16") == 0 || strcmp(form.dest_type, "f16") == 0)
+  {
+    const bool to_half = strcmp(form.dest_type, "f16") == 0;
+    if (nb_ops != 2 || (form.mode != 'b' && form.mode != 't') ||
+        strcmp(to_half ? form.src_type : form.dest_type, "f32") != 0)
+    {
+      tcc_error("unsupported VFP instruction '%s'", orig_token_str);
+    }
+    thumb_vfp_expect_operand(&ops[0], 0, "destination");
+    thumb_vfp_expect_operand(&ops[1], 0, "source");
+    const uint32_t top = (form.mode == 't') ? 1u : 0u;
+    return to_half ? th_vcvt_single_to_half(vd, vm, top) : th_vcvt_half_to_single(vd, vm, top);
+  }
+
+  /* Fixed point: the encoding has no room for a second register -- the one S
+   * register is both the source and the destination -- and no rounding-mode
+   * variant, so the plain mnemonic is the only one that takes the immediate. */
+  if (nb_ops == 3)
+  {
+    uint32_t opc = 0;
+    bool fixed = false;
+    for (size_t i = 0; i < sizeof(vcvt_fixed_forms) / sizeof(vcvt_fixed_forms[0]); i++)
+    {
+      if (strcmp(form.dest_type, vcvt_fixed_forms[i].dest_type) == 0 &&
+          strcmp(form.src_type, vcvt_fixed_forms[i].src_type) == 0)
+      {
+        opc = vcvt_fixed_forms[i].opc;
+        fixed = true;
+        break;
+      }
+    }
+    if (!fixed || form.mode)
+    {
+      tcc_error("unsupported VFP instruction '%s'", orig_token_str);
+    }
+    thumb_vfp_expect_operand(&ops[0], 0, "destination");
+    thumb_vfp_expect_operand(&ops[1], 0, "source");
+    if (vd != vm)
+    {
+      tcc_error("vcvt: the fixed-point form uses one register as both source and destination");
+    }
+    if (!thumb_operand_is_immediate(ops[2].type) || ops[2].e.sym)
+    {
+      tcc_error("vcvt: the binary point must be an immediate");
+    }
+    if (ops[2].e.v < 1 || ops[2].e.v > 32)
+    {
+      tcc_error("vcvt: the binary point must be in range 1..32");
+    }
+    return th_vcvt_fixed(vd, opc, (uint32_t)ops[2].e.v);
+  }
+
   // Use the centralized helper function for vcvt conversions
-  thumb_opcode result = th_vcvt_convert(vd, vm, dest_type, src_type);
+  thumb_opcode result = th_vcvt_convert(vd, vm, form.dest_type, form.src_type);
 
   if (result.size == 0)
   {
-    tcc_error("vcvt: unsupported conversion from %s to %s", src_type, dest_type);
+    tcc_error("vcvt: unsupported conversion from %s to %s", form.src_type, form.dest_type);
   }
 
-  /* Rounding-mode variants: vcvt{r,a,n,p,m}.{s32,u32}.{f32,f64}.  The mnemonic
-   * letter sits between "vcvt" and the first '.'. */
-  if (orig_token_str)
+  /* Rounding-mode variants: vcvt{r,a,n,p,m}{cond}.{s32,u32}.{f32,f64}. */
+  if (form.mode)
   {
-    const char *dot = strchr(orig_token_str, '.');
-    const size_t mlen = dot ? (size_t)(dot - orig_token_str) : strlen(orig_token_str);
-    if (mlen != 4)
+    const int to_int = (strcmp(form.dest_type, "s32") == 0 || strcmp(form.dest_type, "u32") == 0);
+    const int is_signed = (strcmp(form.dest_type, "s32") == 0);
+    if (!to_int || !strchr("ranpm", form.mode))
     {
-      const char mode = (mlen == 5) ? orig_token_str[4] : 0;
-      const int to_int = (strcmp(dest_type, "s32") == 0 || strcmp(dest_type, "u32") == 0);
-      const int is_signed = (strcmp(dest_type, "s32") == 0);
-      if (!to_int || !strchr("ranpm", mode ? mode : 'x'))
-      {
-        tcc_error("unsupported VFP instruction '%s'", orig_token_str);
-      }
-      if (mode == 'r')
-      {
-        /* use FPSCR rounding mode: op bit (7) cleared */
-        result.opcode &= ~(1u << 7);
-      }
-      else
-      {
-        /* ARMv8 directed rounding: 1111 1110 1111 1 D 11 RM Vd 101 sz op 1 M 0 Vm; op = signed */
-        const uint32_t rm = (mode == 'a') ? 0 : (mode == 'n') ? 1 : (mode == 'p') ? 2 : 3;
-        result.opcode = (result.opcode & ~0xffff0000u & ~(1u << 7)) | 0xfebc0000u | (rm << 16) |
-                        (is_signed ? (1u << 7) : 0u);
-      }
+      tcc_error("unsupported VFP instruction '%s'", orig_token_str);
+    }
+    if (form.mode == 'r')
+    {
+      /* use FPSCR rounding mode: op bit (7) cleared */
+      result.opcode &= ~(1u << 7);
+    }
+    else
+    {
+      /* ARMv8 directed rounding: 1111 1110 1111 1 D 11 RM Vd 101 sz op 1 M 0 Vm; op = signed.
+       * The rewrite replaces the fixed upper bits and the RM field but must keep the D bit
+       * (bit 22, the LSB of the destination S register) that th_vcvt_convert already encoded:
+       * clearing it would send every odd destination to the preceding even register
+       * (docs/bugs/asm-vcvt-directed-rounding-drops-d-bit.md). */
+      const uint32_t rm = (form.mode == 'a') ? 0 : (form.mode == 'n') ? 1 : (form.mode == 'p') ? 2 : 3;
+      result.opcode = (result.opcode & 0x0040ff7fu) | 0xfebc0000u | (rm << 16) |
+                      (is_signed ? (1u << 7) : 0u);
     }
   }
 
@@ -3215,14 +5223,44 @@ static thumb_opcode thumb_ssat_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
   thumb_shift shift = {0, 0};
-  process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  if (process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops) < 3)
+    expect("three operands");
 
-  shift = asm_parse_optional_shift(s1);
+  shift = asm_parse_optional_shift(s1, 0);
   if (shift.type == THUMB_SHIFT_NONE)
   {
     shift.type = THUMB_SHIFT_LSL;
     shift.value = 0;
   }
+  /* GNU as assembles `ssat Rd, #imm, Rn, asr #0` as plain `ssat Rd, #imm,
+     Rn`: sh=1 with a zero shift field is the SSAT16/USAT16 encoding, not an
+     arithmetic shift by zero, so fold asr #0 into lsl #0 as GNU as does. */
+  if (shift.type == THUMB_SHIFT_ASR && shift.mode == THUMB_SHIFT_IMMEDIATE && shift.value == 0)
+  {
+    shift.type = THUMB_SHIFT_LSL;
+    shift.value = 0;
+  }
+  /* The encoder masks the saturation immediate and the shift amount into
+     their encoding fields with no range check, so out-of-range operands wrap
+     into another valid instruction (ssat #0 -> ssat #32, usat #32 -> usat #0,
+     lsl/asr #32 -> lsl/asr #0, ...).  GNU as rejects them. */
+  if (shift.mode == THUMB_SHIFT_IMMEDIATE && shift.value > 31 &&
+      (shift.type == THUMB_SHIFT_LSL || shift.type == THUMB_SHIFT_ASR))
+    tcc_error("%s: shift amount out of range: lsl takes #0..#31, asr takes #1..#31",
+              get_tok_str(token, NULL));
+  if (thumb_operand_is_immediate(ops[1].type))
+  {
+    int64_t sat = (int64_t)ops[1].e.v;
+    if (token == TOK_ASM_ssat && (sat < 1 || sat > 32))
+      tcc_error("%s: saturation immediate out of range: #1..#32", get_tok_str(token, NULL));
+    if (token == TOK_ASM_usat && (sat < 0 || sat > 31))
+      tcc_error("%s: saturation immediate out of range: #0..#31", get_tok_str(token, NULL));
+  }
+  /* GNU as rejects SP and PC in either register operand of ssat/usat. */
+  if ((thumb_operand_is_register(ops[0].type) && (ops[0].reg == R_SP || ops[0].reg == R_PC)) ||
+      (thumb_operand_is_register(ops[2].type) && (ops[2].reg == R_SP || ops[2].reg == R_PC)))
+    tcc_error("%s: register operand must not be sp or pc", get_tok_str(token, NULL));
+
   switch (token)
   {
   case TOK_ASM_ssat:
@@ -3286,12 +5324,20 @@ static thumb_opcode thumb_bitmanipulation_opcode(TCCState *s1, int token)
     expect("last two operands must be immediates");
   }
 
+  /* the bit-field must lie in the register: 0 <= lsb <= 31, 1 <= width, lsb + width <= 32
+     (the encoder masks them into 5-bit fields, so #33 became #1) */
+  if (ops[2].e.v < 0 || ops[2].e.v > 31 || ops[3].e.v < 1 || ops[2].e.v + ops[3].e.v > 32)
+    tcc_error("bit-field extends past the end of the register (lsb %lld, width %lld)", (long long)ops[2].e.v,
+              (long long)ops[3].e.v);
+
   switch (token)
   {
   case TOK_ASM_bfi:
     return th_bfi(ops[0].reg, ops[1].reg, ops[2].e.v, ops[3].e.v);
   case TOK_ASM_sbfx:
     return th_sbfx(ops[0].reg, ops[1].reg, ops[2].e.v, ops[3].e.v);
+  case TOK_ASM_ubfx:
+    return th_ubfx(ops[0].reg, ops[1].reg, ops[2].e.v, ops[3].e.v);
   }
   return (thumb_opcode){0, 0};
 }
@@ -3300,8 +5346,9 @@ static thumb_opcode thumb_pkhbt_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
   thumb_shift shift = {0, 0};
-  process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
-  shift = asm_parse_optional_shift(s1);
+  if (process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops) < 3)
+    expect("three operands");
+  shift = asm_parse_optional_shift(s1, 0);
   switch (token)
   {
   case TOK_ASM_pkhbt:
@@ -3319,9 +5366,11 @@ static thumb_opcode thumb_pkhbt_opcode(TCCState *s1, int token)
   case TOK_ASM_pkhtb:
     if (shift.type == THUMB_SHIFT_NONE)
     {
-      shift.type = THUMB_SHIFT_ASR;
+      /* PKHTB with no shift is PKHBT with the sources swapped (what GNU as
+       * emits): an ASR #0 field would mean ASR #32. */
+      shift.type = THUMB_SHIFT_LSL;
       shift.value = 0;
-      break;
+      return th_pkhbt(ops[0].reg, ops[2].reg, ops[1].reg, shift);
     }
     if (shift.type != THUMB_SHIFT_ASR)
     {
@@ -3343,6 +5392,10 @@ static thumb_opcode thumb_math_opcode(TCCState *s1, int token)
     expect("four operands");
     return (thumb_opcode){0, 0};
   }
+  /* `reg` shares storage with an immediate's value */
+  for (int i = 0; i < 4; i++)
+    if (!thumb_operand_is_register(ops[i].type))
+      expect("register");
 
   switch (token)
   {
@@ -3375,9 +5428,47 @@ static thumb_opcode thumb_movt_opcode(TCCState *s1, int token)
     expect("two operands");
     return (thumb_opcode){0, 0};
   }
+  if (!thumb_operand_is_register(ops[0].type))
+    expect("register");
+  if (ops[1].type != OP_IM32SYM && !thumb_operand_is_immediate(ops[1].type))
+    expect("immediate");
+
+  /* `movt rD, #:upper16:sym(+off)` (and, as LLVM assembles it,
+   * `movt rD, #:lower16:sym(+off)`): as in the MOVW case, the immediate
+   * fields carry the offset the linker adds to the symbol before taking the
+   * half the modifier named: :lower16: takes the low half
+   * (R_ARM_THM_MOVW_ABS_NC). */
+  if (ops[1].type == OP_IM32SYM)
+  {
+    uint32_t reloc = ops[1].sym_half ? R_ARM_THM_MOVT_ABS : R_ARM_THM_MOVW_ABS_NC;
+    greloca(cur_text_section, ops[1].e.sym, ind, reloc, 0);
+    return th_movt(ops[0].reg, (uint32_t)ops[1].e.v & 0xffffu);
+  }
 
   return th_movt(ops[0].reg, ops[1].e.v);
 }
+
+/* Exact special-register names and their SYSm values.  The PSR entries
+ * (psr != 0) may also be followed by a field suffix: _nzcvq, _nzcvqg or
+ * _g.  Matching is whole-name: a name merely containing a register name
+ * (mspx, foo_control_bar, xpsr_junk) is not that register. */
+typedef struct
+{
+  const char *name;
+  uint32_t sysm;
+  int psr;
+} special_register_entry;
+
+static const special_register_entry special_registers[] = {
+    {"apsr", 0x00, 1},       {"iapsr", 0x01, 1},     {"eapsr", 0x02, 1},
+    {"xpsr", 0x03, 1},       {"ipsr", 0x05, 1},      {"iepsr", 0x07, 1},
+    {"epsr", 0x06, 1},       {"msp", 0x08, 0},       {"psp", 0x09, 0},
+    {"msplim", 0x0a, 0},     {"psplim", 0x0b, 0},    {"primask", 0x10, 0},
+    {"basepri", 0x11, 0},    {"basepri_max", 0x12, 0}, {"faultmask", 0x13, 0},
+    {"control", 0x14, 0},    {"msp_ns", 0x88, 0},    {"psp_ns", 0x89, 0},
+    {"msplim_ns", 0x8a, 0},  {"psplim_ns", 0x8b, 0}, {"primask_ns", 0x90, 0},
+    {"basepri_ns", 0x91, 0}, {"faultmask_ns", 0x93, 0},
+    {"control_ns", 0x94, 0}, {"sp_ns", 0x98, 0},     {NULL, 0, 0}};
 
 uint32_t thumb_parse_special_register(int token)
 {
@@ -3388,105 +5479,21 @@ uint32_t thumb_parse_special_register(int token)
   {
     buffer[i] = tolower(regstr[i]);
   }
-  if (strstr(buffer, "iapsr") != NULL)
+  for (const special_register_entry *entry = special_registers; entry->name != NULL; entry++)
   {
-    return 0x01;
-  }
-  else if (strstr(buffer, "eapsr") != NULL)
-  {
-    return 0x02;
-  }
-  else if (strstr(buffer, "xpsr") != NULL)
-  {
-    return 0x03;
-  }
-  else if (strstr(buffer, "ipsr") != NULL)
-  {
-    return 0x05;
-  }
-  else if (strstr(buffer, "iepsr") != NULL)
-  {
-    return 0x07;
-  }
-  else if (strstr(buffer, "epsr") != NULL)
-  {
-    return 0x06;
-  }
-  else if (strstr(buffer, "apsr") != NULL)
-  {
-    return 0x00;
-  }
-  else if (strstr(buffer, "msplim_ns") != NULL)
-  {
-    return 0x8a;
-  }
-  else if (strstr(buffer, "psplim_ns") != NULL)
-  {
-    return 0x8b;
-  }
-  else if (strstr(buffer, "msplim") != NULL)
-  {
-    return 0x0a;
-  }
-  else if (strstr(buffer, "psplim") != NULL)
-  {
-    return 0x0b;
-  }
-  else if (strstr(buffer, "msp_ns") != NULL)
-  {
-    return 0x88;
-  }
-  else if (strstr(buffer, "psp_ns") != NULL)
-  {
-    return 0x89;
-  }
-  else if (strstr(buffer, "msp") != NULL)
-  {
-    return 0x08;
-  }
-  else if (strstr(buffer, "psp") != NULL)
-  {
-    return 0x09;
-  }
-  else if (strstr(buffer, "primask_ns") != NULL)
-  {
-    return 0x90;
-  }
-  else if (strstr(buffer, "basepri_ns") != NULL)
-  {
-    return 0x91;
-  }
-  else if (strstr(buffer, "faultmask_ns") != NULL)
-  {
-    return 0x93;
-  }
-  else if (strstr(buffer, "control_ns") != NULL)
-  {
-    return 0x94;
-  }
-  else if (strstr(buffer, "sp_ns") != NULL)
-  {
-    return 0x98;
-  }
-  else if (strstr(buffer, "primask") != NULL)
-  {
-    return 0x10;
-  }
-  else if (strstr(buffer, "basepri_max") != NULL)
-  {
-    return 0x12;
-  }
-  else if (strstr(buffer, "basepri") != NULL)
-  {
-    return 0x11;
-  }
-  else if (strstr(buffer, "faultmask") != NULL)
-  {
-    return 0x13;
-  }
-  else if (strstr(buffer, "control") != NULL)
-  {
-    return 0x14;
+    size_t namelen = strlen(entry->name);
+    if (strcmp(buffer, entry->name) == 0)
+    {
+      return entry->sysm;
+    }
+    if (entry->psr && strlen(buffer) > namelen && strncmp(buffer, entry->name, namelen) == 0)
+    {
+      const char *suffix = buffer + namelen;
+      if (strcmp(suffix, "_nzcvq") == 0 || strcmp(suffix, "_nzcvqg") == 0 || strcmp(suffix, "_g") == 0)
+      {
+        return entry->sysm;
+      }
+    }
   }
   return 0xff;
 }
@@ -3522,6 +5529,10 @@ static thumb_opcode thumb_mrs_opcode(TCCState *s1, int token)
   parse_operand(s1, &op);
   skip(',');
   specreg = thumb_parse_special_register(tok);
+  if (specreg == 0xff)
+  {
+    tcc_error("unknown special register '%s'", get_tok_str(tok, NULL));
+  }
   next();
 
   return th_mrs(op.reg, specreg);
@@ -3533,6 +5544,10 @@ static thumb_opcode thumb_msr_opcode(TCCState *s1, int token)
   uint32_t specreg = 0;
   uint32_t mask = 0;
   specreg = thumb_parse_special_register(tok);
+  if (specreg == 0xff)
+  {
+    tcc_error("unknown special register '%s'", get_tok_str(tok, NULL));
+  }
   mask = thumb_parse_special_register_mask(tok);
   next();
   skip(',');
@@ -3563,6 +5578,67 @@ static thumb_opcode thumb_control_opcode(TCCState *s1, int token)
   return (thumb_opcode){0, 0};
 }
 
+static bool thumb_data_processing_imm_token(int token)
+{
+  switch (token)
+  {
+  case TOK_ASM_add:
+  case TOK_ASM_adds:
+  case TOK_ASM_addw:
+  case TOK_ASM_sub:
+  case TOK_ASM_subs:
+  case TOK_ASM_subw:
+  case TOK_ASM_adc:
+  case TOK_ASM_adcs:
+  case TOK_ASM_and:
+  case TOK_ASM_ands:
+  case TOK_ASM_bic:
+  case TOK_ASM_bics:
+  case TOK_ASM_eor:
+  case TOK_ASM_eors:
+  case TOK_ASM_mvn:
+  case TOK_ASM_mvns:
+  case TOK_ASM_mov:
+  case TOK_ASM_movs:
+  case TOK_ASM_movw:
+  case TOK_ASM_orn:
+  case TOK_ASM_orns:
+  case TOK_ASM_orr:
+  case TOK_ASM_orrs:
+  case TOK_ASM_rsb:
+  case TOK_ASM_rsbs:
+  case TOK_ASM_sbc:
+  case TOK_ASM_sbcs:
+  case TOK_ASM_cmp:
+  case TOK_ASM_cmn:
+  case TOK_ASM_tst:
+  case TOK_ASM_teq:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static thumb_opcode thumb_data_processing_encode(int token, thumb_shift shift, Operand *ops)
+{
+  // alias for adr: only the immediate form (add rd, pc, #imm) is ADR.
+  // add pc, rm (the 16-bit T2 register branch, used in jump tables) must fall
+  // through to th_add_reg, whose T2 variant (ADD <Rdn>, <Rm>) accepts Rd = PC;
+  // add r0, pc, rm (Rd != Rn with Rn = PC) matches no variant and stays an
+  // error.
+  if (token == TOK_ASM_add && thumb_operand_is_register(ops[0].type) && thumb_operand_is_register(ops[1].type) &&
+      ops[1].reg == R_PC && thumb_operand_is_immediate(ops[2].type))
+  {
+    thumb_enforce_encoding encoding = asm_imm_fixup_enc;
+    if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
+    {
+      encoding = ENFORCE_ENCODING_32BIT;
+    }
+    return th_adr_imm(ops[0].reg, (int)ops[2].e.v, encoding);
+  }
+  return thumb_generate_opcode_for_data_processing(token, shift, ops);
+}
+
 static void thumb_data_processing_opcode(TCCState *s1, int token)
 {
   Operand ops[3];
@@ -3570,12 +5646,26 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
   thumb_shift shift = {0, 0};
   thumb_opcode opcode;
 
+  asm_sym_imm_ok = 1;
   nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  asm_sym_imm_ok = 0;
   if (nb_ops < 2)
   {
     expect("at least two operands");
     return;
   }
+  /* The duplication below is what lets `adds Rd, #imm` and friends name an
+     implicit destination.  It also hands a third operand to the encoder as the
+     source register, which is wrong for a mnemonic with a fixed operand list:
+     neg{,s}, cpy, and mov{,s,w} are spelled `Rd, Rm` (or `Rd, #imm`) and
+     nothing else, so `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and
+     `cpy r0, r1, r2` / `mov r0, r1, r2` would emit `mov r1, r2` -- silently
+     another instruction, with the destination never written.  GAS refuses
+     them ("garbage following instruction"). */
+  if (nb_ops > 2 &&
+      (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy ||
+       token == TOK_ASM_mov || token == TOK_ASM_movs || token == TOK_ASM_movw))
+    tcc_error("'%s' takes two operands", get_tok_str(token, NULL));
   else if (nb_ops == 2)
   {
     memcpy(&ops[2], &ops[1], sizeof(ops[1]));
@@ -3584,29 +5674,52 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
                             // register
     nb_ops = 3;
   }
-  shift = asm_parse_optional_shift(s1);
+  shift = asm_parse_optional_shift(s1, token == TOK_ASM_mov || token == TOK_ASM_movs);
 
   if (ops[0].type != OP_REG32)
   {
     expect("first operand must be a register");
   }
-
-  // alias for adr
-  if (token == TOK_ASM_add && ops[1].reg == R_PC)
+  if ((thumb_operand_is_immediate(ops[1].type) || ops[1].type == OP_IM32SYM) && ops[1].e.sym)
   {
-    thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
-    if (!thumb_operand_is_immediate(ops[2].type))
-    {
-      expect("second operand must be an immediate for adr");
-    }
-    if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
-    {
-      encoding = ENFORCE_ENCODING_32BIT;
-    }
-    return thumb_emit_opcode(th_adr_imm(ops[0].reg, ops[2].e.v, encoding));
-  };
+    tcc_error("immediate operand must be a constant, not a symbol");
+  }
 
-  opcode = thumb_generate_opcode_for_data_processing(token, shift, ops);
+  if (thumb_operand_is_immediate(ops[2].type) && ops[2].e.sym)
+  {
+    if (!thumb_data_processing_imm_token(token))
+      tcc_error("immediate operand must be a constant, not a symbol");
+    thumb_asm_suffix saved_suffix = current_asm_suffix;
+    thumb_enforce_encoding saved_enc = asm_imm_fixup_enc;
+    current_asm_suffix.width = WIDTH_WIDE;
+    asm_imm_fixup_enc = ENFORCE_ENCODING_32BIT;
+    opcode = thumb_data_processing_encode(token, shift, ops);
+    current_asm_suffix = saved_suffix;
+    asm_imm_fixup_enc = saved_enc;
+    if (!is_valid_opcode(opcode))
+      tcc_error("instruction cannot be encoded: immediate out of range or invalid operand combination");
+    if (!nocode_wanted)
+    {
+      AsmImmFixup *f = tcc_malloc(sizeof(AsmImmFixup));
+      memset(f, 0, sizeof(*f));
+      f->next = asm_imm_fixups;
+      asm_imm_fixups = f;
+      f->kind = ASM_FIXUP_DATA;
+      f->sym_tok = ops[2].e.sym->v;
+      f->addend = ops[2].e.v;
+      f->sec = cur_text_section;
+      f->offset = ind;
+      f->token = token;
+      f->shift = shift;
+      f->ops[0] = ops[0];
+      f->ops[1] = ops[1];
+      f->ops[2] = ops[2];
+    }
+    thumb_emit_opcode(opcode);
+    return;
+  }
+
+  opcode = thumb_data_processing_encode(token, shift, ops);
   thumb_emit_opcode(opcode);
 }
 
@@ -3737,7 +5850,9 @@ static void thumb_process_control(TCCState *s1, int token)
   Operand op;
   thumb_opcode opcode;
   thumb_enforce_encoding encoding = ENFORCE_ENCODING_NONE;
+  asm_sym_imm_ok = (token == TOK_ASM_svc);
   int nb_ops = process_operands(s1, 1, &op);
+  asm_sym_imm_ok = 0;
   if (nb_ops > 1 || nb_ops == 0)
   {
     expect("one operand");
@@ -3756,12 +5871,32 @@ static void thumb_process_control(TCCState *s1, int token)
   switch (token)
   {
   case TOK_ASM_svc:
+    if (op.e.sym)
+    {
+      if (!nocode_wanted)
+      {
+        AsmImmFixup *f = tcc_malloc(sizeof(AsmImmFixup));
+        memset(f, 0, sizeof(*f));
+        f->next = asm_imm_fixups;
+        asm_imm_fixups = f;
+        f->kind = ASM_FIXUP_SVC;
+        f->sym_tok = op.e.sym->v;
+        f->addend = op.e.v;
+        f->sec = cur_text_section;
+        f->offset = ind;
+        f->token = token;
+      }
+      thumb_emit_opcode(th_svc(0));
+      return;
+    }
     opcode = th_svc(op.e.v);
     break;
   case TOK_ASM_bkpt:
     opcode = th_bkpt(op.e.v);
     break;
   case TOK_ASM_udf:
+    if (op.e.v < 0 || op.e.v > 0xffff)
+      tcc_error("udf: immediate must be in range 0..65535");
     opcode = th_udf(op.e.v, encoding);
     break;
   }
@@ -3780,6 +5915,11 @@ static void thumb_branch(TCCState *s1, int token)
   bool must_use_t3 = false;
   bool must_use_32bit = false;
   int sign = 0;
+  /* Forward cbz/cbnz to a symbol: the addend (e.g. `7f + 2`) is a REL
+     relocation, so it must be carried in the instruction's i:imm5 field
+     for R_ARM_THM_JUMP6 to pick up (see relocate()). */
+  bool cbz_forward_reloc = false;
+  uint32_t cbz_addend = 0;
   if (THUMB_HAS_WIDE_QUALIFIER_FROM_STATE())
   {
     must_use_32bit = true;
@@ -3812,6 +5952,10 @@ static void thumb_branch(TCCState *s1, int token)
       {
         if (token == TOK_ASM_cbz || token == TOK_ASM_cbnz)
         {
+          if ((int64_t)e.v < 0 || (int64_t)e.v > 126 || ((int64_t)e.v & 1))
+            tcc_error("cbz/cbnz addend must be an even value in 0..126: %lld", (long long)(int64_t)e.v);
+          cbz_forward_reloc = true;
+          cbz_addend = (uint32_t)(int64_t)e.v;
           greloca(cur_text_section, e.sym, ind, R_ARM_THM_JUMP6, 0);
         }
         else if (token == TOK_ASM_b && condition != 0xe && thumb_conditional_scope == 0)
@@ -3833,6 +5977,11 @@ static void thumb_branch(TCCState *s1, int token)
   {
     process_operands(s1, 1, &op);
   }
+
+  /* Thumb has no conditional bl / bx / blx: only `b` does.  A condition outside an
+     IT block was dropped, the call or return taken whatever the flags said. */
+  if ((token == TOK_ASM_bx || token == TOK_ASM_blx || token == TOK_ASM_bl) && condition != 0xe && !thumb_in_it_block)
+    tcc_error("conditional bl/bx/blx must be in an IT block");
 
   switch (token)
   {
@@ -3901,11 +6050,102 @@ static void thumb_branch(TCCState *s1, int token)
     {
       expect("first operand must be a register");
     }
+    if (cbz_forward_reloc && cbz_addend)
+    {
+      /* Encode the addend in i:imm5 (bit 9 and bits 7:3; bit 8 is part
+         of the opcode) of the zero-offset skeleton, leaving relocate()
+         to add the symbol distance.  th_cbz() is used only for the
+         skeleton: its imm encoding is wrong for offsets >= 32, and the
+         addend here must be exact. */
+      thumb_opcode cbzop = th_cbz(op.reg, 0, sign);
+      uint32_t imm6 = cbz_addend >> 1;
+      cbzop.opcode = (cbzop.opcode & ~0x2f8u) | ((((imm6 >> 5) & 1) << 9) | ((imm6 & 0x1f) << 3));
+      return thumb_emit_opcode(cbzop);
+    }
     return thumb_emit_opcode(th_cbz(op.reg, 0, sign));
   }
   default:
     tcc_error("unknown branch instruction: %s", get_tok_str(token, NULL));
   }
+}
+
+/* The DSP-extension instructions of thop_dsp_def.h (parallel add/subtract,
+ * Q arithmetic, halfword / dual / word multiplies, USAD8, SSAT16/USAT16,
+ * dual-byte extends), operands as GNU as takes them. */
+static thumb_opcode thumb_dsp_opcode(TCCState *s1, th_dsp_op op)
+{
+  Operand ops[4];
+  const th_dsp_form form = th_dsp_form_of(op);
+  int nb_ops = process_operands(s1, 4, ops);
+  thumb_opcode r = {0, 0};
+  int want = 3;
+
+  switch (form)
+  {
+  case TH_DSP_FORM_REG4:
+  case TH_DSP_FORM_LONG:
+    want = 4;
+    break;
+  case TH_DSP_FORM_EXTEND16:
+    want = 2;
+    break;
+  default:
+    break;
+  }
+  if (nb_ops != want)
+  {
+    tcc_error("'%s' takes %d operands", th_dsp_name(op), want);
+    return r;
+  }
+  for (int i = 0; i < nb_ops; i++)
+  {
+    if (form == TH_DSP_FORM_SAT16 && i == 1)
+    {
+      if (!thumb_operand_is_immediate(ops[i].type))
+        expect("saturation immediate");
+    }
+    else if (!thumb_operand_is_register(ops[i].type))
+      expect("register");
+    /* 0b1111 in Rn/Ra selects another instruction (SXTAB16 -> SXTB16, ...) */
+    else if (ops[i].reg == 13 || ops[i].reg == 15)
+      expect("register other than sp or pc");
+  }
+
+  switch (form)
+  {
+  case TH_DSP_FORM_REG3:
+    r = th_dsp_reg3(op, ops[0].reg, ops[1].reg, ops[2].reg);
+    break;
+  case TH_DSP_FORM_QARITH:
+    /* QADD Rd, Rm, Rn: the first source goes in bits [3:0] */
+    r = th_dsp_reg3(op, ops[0].reg, ops[2].reg, ops[1].reg);
+    break;
+  case TH_DSP_FORM_REG4:
+    r = th_dsp_reg4(op, ops[0].reg, ops[1].reg, ops[2].reg, ops[3].reg);
+    break;
+  case TH_DSP_FORM_LONG:
+    r = th_dsp_long(op, ops[0].reg, ops[1].reg, ops[2].reg, ops[3].reg);
+    break;
+  case TH_DSP_FORM_SAT16:
+    r = th_dsp_sat16(op, ops[0].reg, ops[1].e.v, ops[2].reg);
+    break;
+  case TH_DSP_FORM_EXTEND16:
+  case TH_DSP_FORM_EXTADD16:
+  {
+    thumb_shift shift = asm_parse_optional_shift(s1, 0);
+    if (shift.type != THUMB_SHIFT_NONE &&
+        (shift.type != THUMB_SHIFT_ROR || shift.mode == THUMB_SHIFT_REGISTER))
+      expect("ROR #0, #8, #16 or #24");
+    if (form == TH_DSP_FORM_EXTEND16)
+      r = th_dsp_extend16(op, ops[0].reg, 15, ops[1].reg, shift.value);
+    else
+      r = th_dsp_extend16(op, ops[0].reg, ops[1].reg, ops[2].reg, shift.value);
+    break;
+  }
+  }
+  if (r.size == 0)
+    tcc_error("invalid operands for '%s'", th_dsp_name(op));
+  return r;
 }
 
 ST_FUNC void asm_opcode(TCCState *s1, int token)
@@ -3917,6 +6157,23 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   }
   if (token == TOK_EOF)
     return;
+
+  /* GNU as reads mnemonics in either case (`ADD`, `IT HI`, `ADDHI`): look the
+     lower-case spelling up, the tables are in it */
+  {
+    const char *ts = get_tok_str(token, NULL);
+    char lower[48];
+    size_t n = 0;
+    int upper = 0;
+    for (; ts && ts[n] && n < sizeof lower - 1; n++)
+    {
+      upper |= ts[n] >= 'A' && ts[n] <= 'Z';
+      lower[n] = (ts[n] >= 'A' && ts[n] <= 'Z') ? ts[n] + ('a' - 'A') : ts[n];
+    }
+    lower[n] = '\0';
+    if (upper && ts[n] == '\0')
+      token = tok_alloc_const(lower);
+  }
 
   const char *orig_token_str = get_tok_str(token, NULL);
 
@@ -3947,26 +6204,36 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     }
   }
 
+  asm_instr_token = token; /* what parse_operand() is reading operands for */
+  asm_sym_imm_ok = 0;      /* only deferring handlers enable symbolic immediates */
+
   if (token >= TOK_ASM_it && token <= TOK_ASM_iteee)
   {
     thumb_conditional_opcode(s1, token);
     return;
   }
 
+  thumb_in_it_block = thumb_conditional_scope > 0;
   if (thumb_conditional_scope > 0)
     --thumb_conditional_scope;
 
   const char *token_str = get_tok_str(token, NULL);
   if (strncmp(token_str, "vmov", 4) == 0)
   {
-    thumb_emit_opcode(thumb_vmov_opcode(s1, token));
+    thumb_emit_opcode(thumb_vmov_opcode(s1, token, orig_token_str));
     return;
   }
   if (strncmp(orig_token_str, "vadd", 4) == 0 || strncmp(orig_token_str, "vsub", 4) == 0 ||
       strncmp(orig_token_str, "vmul", 4) == 0 || strncmp(orig_token_str, "vdiv", 4) == 0 ||
-      strncmp(orig_token_str, "vneg", 4) == 0)
+      strncmp(orig_token_str, "vneg", 4) == 0 || strncmp(orig_token_str, "vabs", 4) == 0 ||
+      strncmp(orig_token_str, "vsqrt", 4) == 0)
   {
     thumb_emit_opcode(thumb_vfp_arith_opcode(s1, token, orig_token_str));
+    return;
+  }
+  if (strncmp(orig_token_str, "vldr", 4) == 0 || strncmp(orig_token_str, "vstr", 4) == 0)
+  {
+    thumb_emit_opcode(thumb_vldr_vstr_opcode(s1, strncmp(orig_token_str, "vldr", 4) == 0));
     return;
   }
   if (strncmp(orig_token_str, "vcmp", 4) == 0)
@@ -3977,6 +6244,11 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   if (strncmp(token_str, "vmrs", 4) == 0)
   {
     thumb_emit_opcode(thumb_vmrs_opcode(s1, token));
+    return;
+  }
+  if (strncmp(token_str, "vmsr", 4) == 0)
+  {
+    thumb_emit_opcode(thumb_vmsr_opcode(s1));
     return;
   }
   if (strncmp(orig_token_str, "vcvt", 4) == 0)
@@ -4003,6 +6275,9 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   case TOK_ASM_movs:
   case TOK_ASM_movw:
   case TOK_ASM_mov:
+  case TOK_ASM_cpy:
+  case TOK_ASM_neg:
+  case TOK_ASM_negs:
   case TOK_ASM_cmp:
   case TOK_ASM_bfc:
   case TOK_ASM_bic:
@@ -4061,6 +6336,7 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     return thumb_emit_opcode(thumb_data_shift_opcode(s1, token));
   case TOK_ASM_bfi:
   case TOK_ASM_sbfx:
+  case TOK_ASM_ubfx:
     return thumb_emit_opcode(thumb_bitmanipulation_opcode(s1, token));
   case TOK_ASM_clrex:
     return thumb_emit_opcode(th_clrex());
@@ -4072,9 +6348,9 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
     return thumb_emit_opcode(th_csdb());
   case TOK_ASM_dmb:
   case TOK_ASM_isb:
-    return thumb_synchronization_barrier_opcode(token);
+    return thumb_synchronization_barrier_opcode(s1, token);
   case TOK_ASM_dsb:
-    return thumb_dsb_opcode();
+    return thumb_dsb_opcode(s1);
   case TOK_ASM_lda:
   case TOK_ASM_ldab:
   case TOK_ASM_ldaex:
@@ -4188,8 +6464,109 @@ ST_FUNC void asm_opcode(TCCState *s1, int token)
   case TOK_ASM_mrrc2:
     return thumb_emit_opcode(thumb_coproc_opcode(s1, token));
   default:
+  {
+    const int dsp = th_dsp_lookup(get_tok_str(token, NULL));
+    if (dsp >= 0)
+      return thumb_emit_opcode(thumb_dsp_opcode(s1, (th_dsp_op)dsp));
     printf("asm_opcode: unknown token %s\n", get_tok_str(token, NULL));
     expect("known instruction");
+  }
+  }
+}
+
+/* Re-encode a deferred symbolic immediate once its symbol value is known. */
+static thumb_opcode asm_imm_fixup_reencode(AsmImmFixup *f, int64_t value)
+{
+  if (f->kind == ASM_FIXUP_DATA)
+  {
+    Operand ops[3];
+    ops[0] = f->ops[0];
+    ops[1] = f->ops[1];
+    ops[2] = f->ops[2];
+    ops[2].e.sym = NULL;
+    ops[2].e.v = value;
+    thumb_asm_suffix saved_suffix = current_asm_suffix;
+    thumb_enforce_encoding saved_enc = asm_imm_fixup_enc;
+    current_asm_suffix.width = WIDTH_WIDE;
+    asm_imm_fixup_enc = ENFORCE_ENCODING_32BIT;
+    thumb_opcode op = thumb_data_processing_encode(f->token, f->shift, ops);
+    current_asm_suffix = saved_suffix;
+    asm_imm_fixup_enc = saved_enc;
+    return op;
+  }
+  if (f->kind == ASM_FIXUP_SVC)
+  {
+    if (value < 0 || value > 255)
+      return (thumb_opcode){0, 0};
+    return th_svc((uint32_t)value);
+  }
+  return thumb_single_memory_transfer_imm_opcode(f->token, f->rt, f->rt2, f->rn, (int)value, f->op2_minus,
+                                                 f->closed_bracket, f->excalm, ENFORCE_ENCODING_32BIT);
+}
+
+static void asm_imm_fixup_patch(AsmImmFixup *f, thumb_opcode op)
+{
+  uint8_t *d = f->sec->data + f->offset;
+  if (op.size == 4)
+  {
+    d[0] = (op.opcode >> 16) & 0xff;
+    d[1] = (op.opcode >> 24) & 0xff;
+    d[2] = op.opcode & 0xff;
+    d[3] = (op.opcode >> 8) & 0xff;
+  }
+  else
+  {
+    d[0] = op.opcode & 0xff;
+    d[1] = (op.opcode >> 8) & 0xff;
+  }
+}
+
+static void asm_imm_fixups_discard(void)
+{
+  AsmImmFixup *f = asm_imm_fixups, *next;
+  for (; f; f = next)
+  {
+    next = f->next;
+    tcc_free(f);
+  }
+  asm_imm_fixups = NULL;
+}
+
+ST_FUNC void tcc_asm_free_symbolic_immediates(void)
+{
+  asm_imm_fixups_discard();
+}
+
+ST_FUNC void tcc_asm_resolve_symbolic_immediates(void)
+{
+  while (asm_imm_fixups)
+  {
+    AsmImmFixup *f = asm_imm_fixups;
+    Sym *sym;
+    ElfSym *esym;
+    thumb_opcode op;
+    int64_t value;
+    const char *name;
+    asm_imm_fixups = f->next;
+    name = get_tok_str(f->sym_tok, NULL);
+    sym = sym_find(f->sym_tok);
+    esym = sym ? elfsym(sym) : NULL;
+    if (!esym || esym->st_shndx == SHN_UNDEF)
+    {
+      tcc_free(f);
+      asm_imm_fixups_discard();
+      tcc_error("immediate operand symbol '%s' is not defined", name);
+    }
+    value = esym->st_value + f->addend;
+    op = asm_imm_fixup_reencode(f, value);
+    if (!is_valid_opcode(op))
+    {
+      tcc_free(f);
+      asm_imm_fixups_discard();
+      tcc_error("immediate operand '%s' cannot be encoded: value out of range or invalid operand combination", name);
+    }
+    asm_imm_fixup_patch(f, op);
+    tcc_free(f);
   }
 }
 

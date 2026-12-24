@@ -193,6 +193,48 @@ UT_TEST(test_ssa_diamond_inserts_phi)
 }
 
 /* -------------------------------------------------------------------------- */
+/* Entry block that is also a loop header: phi at the header                  */
+/* -------------------------------------------------------------------------- */
+
+UT_TEST(test_ssa_entry_loop_header_gets_phi)
+{
+  TCCIRState *ir = tcc_ir_alloc();
+  int v0 = tcc_ir_vreg_alloc_var(ir);
+  SValue s_v0 = sv_var(v0);
+  SValue s_zero = sv_const(0);
+  SValue s_one = sv_const(1);
+  SValue j0 = sv_jump_target(0);
+  SValue j3 = sv_jump_target(3);
+
+  /* 0: header (the entry block) - leaves the loop to instr 3 */
+  tcc_ir_put(ir, TCCIR_OP_JUMPIF, &s_zero, NULL, &j3);
+  /* 1-2: body defines v0 and takes the back edge to the entry block */
+  tcc_ir_put(ir, TCCIR_OP_ASSIGN, &s_one, NULL, &s_v0);
+  tcc_ir_put(ir, TCCIR_OP_JUMP, NULL, NULL, &j0);
+  /* 3: exit uses v0 */
+  tcc_ir_put(ir, TCCIR_OP_RETURNVALUE, &s_v0, NULL, NULL);
+
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  UT_ASSERT(cfg != NULL);
+  tcc_ir_cfg_compute_dominators(cfg);
+  tcc_ir_cfg_compute_dom_frontiers(cfg);
+
+  IRSSAState *ssa = tcc_ir_ssa_construct(ir, cfg);
+  UT_ASSERT(ssa != NULL);
+
+  /* The entry has an implicit predecessor besides the back edge, so it is a join: v0 merges there. */
+  int header = cfg->instr_to_block[0];
+  UT_ASSERT_EQ(header, 0);
+  UT_ASSERT(ssa->block_phis[header] != NULL);
+  UT_ASSERT_EQ(TCCIR_DECODE_VREG_POSITION(ssa->block_phis[header]->orig_vreg), 0);
+
+  tcc_ir_ssa_free(ssa);
+  tcc_ir_cfg_free(cfg);
+  tcc_ir_free(ir);
+  return 0;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Rename pass rewrites uses                                                  */
 /* -------------------------------------------------------------------------- */
 
@@ -227,6 +269,64 @@ UT_TEST(test_ssa_rename_rewrites_uses)
   IRQuadCompact *q = &ir->compact_instructions[use_idx];
   IROperand src = tcc_ir_op_get_src1(ir, q);
   UT_ASSERT_EQ(TCCIR_DECODE_VREG_TYPE(irop_get_vreg(src)), TCCIR_VREG_TYPE_TEMP);
+
+  tcc_ir_ssa_free(ssa);
+  tcc_ir_cfg_free(cfg);
+  tcc_ir_free(ir);
+  return 0;
+}
+
+UT_TEST(test_ssa_rename_slot_store_deref_to_load_and_float_to_assign)
+{
+  TCCIRState *ir = tcc_ir_alloc();
+  int v0 = tcc_ir_vreg_alloc_var(ir);
+  int v1 = tcc_ir_vreg_alloc_var(ir);
+  int t0 = tcc_ir_vreg_alloc_temp(ir);
+  SValue s_v0 = sv_var(v0);
+  SValue s_v1 = sv_var(v1);
+  SValue s_zero = sv_const(0);
+
+  IROperand d0 = irop_make_stackoff(v0, 0, 1, 0, IROP_BTYPE_INT8);
+  d0.is_unsigned = 1;
+  IROperand s0 = irop_make_vreg(t0, IROP_BTYPE_INT8);
+  s0.is_lval = 1;
+  s0.is_unsigned = 1;
+  int st_deref = ir->next_instruction_index;
+  tcc_ir_put(ir, TCCIR_OP_STORE, &s_zero, NULL, &s_v0);
+  tcc_ir_op_set_dest(ir, &ir->compact_instructions[st_deref], d0);
+  tcc_ir_op_set_src1(ir, &ir->compact_instructions[st_deref], s0);
+
+  IROperand d1 = irop_make_stackoff(v1, 0, 1, 0, IROP_BTYPE_FLOAT32);
+  IROperand s1 = irop_make_imm32(-1, 0x3f800000, IROP_BTYPE_FLOAT32);
+  int st_float = ir->next_instruction_index;
+  tcc_ir_put(ir, TCCIR_OP_STORE, &s_zero, NULL, &s_v1);
+  tcc_ir_op_set_dest(ir, &ir->compact_instructions[st_float], d1);
+  tcc_ir_op_set_src1(ir, &ir->compact_instructions[st_float], s1);
+
+  int r0 = ir->next_instruction_index;
+  tcc_ir_put(ir, TCCIR_OP_RETURNVALUE, &s_v0, NULL, NULL);
+  tcc_ir_op_set_src1(ir, &ir->compact_instructions[r0], irop_make_stackoff(v0, 0, 1, 0, IROP_BTYPE_INT8));
+  int r1 = ir->next_instruction_index;
+  tcc_ir_put(ir, TCCIR_OP_RETURNVALUE, &s_v1, NULL, NULL);
+  tcc_ir_op_set_src1(ir, &ir->compact_instructions[r1], irop_make_stackoff(v1, 0, 1, 0, IROP_BTYPE_FLOAT32));
+
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  tcc_ir_cfg_compute_dominators(cfg);
+  tcc_ir_cfg_compute_dom_frontiers(cfg);
+
+  IRSSAState *ssa = tcc_ir_ssa_construct(ir, cfg);
+  UT_ASSERT(ssa != NULL);
+  tcc_ir_ssa_rename(ir, ssa);
+
+  IRQuadCompact *qd = &ir->compact_instructions[st_deref];
+  UT_ASSERT_EQ(qd->op, TCCIR_OP_LOAD);
+  UT_ASSERT_EQ(TCCIR_DECODE_VREG_TYPE(tcc_ir_op_dest_vreg(ir, qd)), TCCIR_VREG_TYPE_TEMP);
+  UT_ASSERT(!tcc_ir_op_dest_is_lval(ir, qd));
+
+  IRQuadCompact *qf = &ir->compact_instructions[st_float];
+  UT_ASSERT_EQ(qf->op, TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ(TCCIR_DECODE_VREG_TYPE(tcc_ir_op_dest_vreg(ir, qf)), TCCIR_VREG_TYPE_TEMP);
+  UT_ASSERT(!tcc_ir_op_dest_is_lval(ir, qf));
 
   tcc_ir_ssa_free(ssa);
   tcc_ir_cfg_free(cfg);

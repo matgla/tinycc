@@ -1,3 +1,24 @@
+/*
+ * ARM / ARMv8-M ELF and YAFF relocation and PLT/veneer linking
+ *
+ * Based on TinyCC arm-link.c; substantially reworked for ARMv8-M and YasOS.
+ * Copyright (c) 2025-2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 #include "source/backend/arch/arm/thumb/thumb.h"
 #include "source/backend/arch/arm/thumb/thop_alu_reg.h"
 #include "source/backend/arch/arm/thumb/thop_branch.h"
@@ -276,14 +297,24 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     return;
   case R_ARM_THM_JUMP6:
   {
-    int x, orig, i, imm5;
+    int x, orig, i, imm5, addend;
     /* weak reference */
     if (sym->st_shndx == SHN_UNDEF && ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
       return;
 
     /* Get initial offset */
     orig = (*(uint16_t *)ptr);
-    x = (val - addr - 4);
+    /* ARM ELF is REL: the addend (e.g. `7f + 2`) lives in the instruction
+       itself, in the i:imm5 field -- i at bit 9, imm5 at bits 7:3 (bit 8
+       belongs to the opcode).  Decode it, add it to the symbol distance,
+       then clear those bits before re-encoding. */
+    i = (orig >> 9) & 1;
+    imm5 = (orig >> 3) & 0x1f;
+    addend = ((i << 5) | imm5) << 1;
+    /* A STT_FUNC symbol value carries the Thumb bit (bit 0); it is not part
+       of the branch offset.  The assembler strips it only for targets defined
+       at assembly time; a forward label reaches the linker with the bit set. */
+    x = ((val & ~1) - addr - 4) + addend;
     /* CBZ/CBNZ only reach 0..126 bytes forward; never turn it into a NOP. */
     if (x < 0 || x > 126 || (x & 1))
     {
@@ -294,7 +325,7 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     /* Compute and store final offset */
     i = (x >> 5) & 1;
     imm5 = x & 0x1f;
-    (*(uint16_t *)ptr) = orig | (i << 9) | (imm5 << 3);
+    (*(uint16_t *)ptr) = (uint16_t)((orig & ~0x2f8) | (i << 9) | (imm5 << 3));
     return;
   }
   case R_ARM_THM_ALU_PREL_11_0:
@@ -355,6 +386,9 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     if (!(hi & 0x0080))
       addend = -addend;
 
+    /* the load addresses data: not the Thumb bit of a function */
+    if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC)
+      val &= ~1;
     addr &= -4;
     x = (int)val + addend - (int)addr - 4;
     if (x < -0xfff || x > 0xfff)
@@ -391,6 +425,8 @@ ST_FUNC void relocate(TCCState *s1, ElfW_Rel *rel, int type, unsigned char *ptr,
     if (!(hi & 0x0080))
       addend = -addend;
 
+    if (ELFW(ST_TYPE)(sym->st_info) == STT_FUNC)
+      val &= ~1;
     addr &= -4;
     x = (int)val + addend - (int)addr - 4;
     if (x < -0x3fc || x > 0x3fc || (x & 3))
@@ -975,6 +1011,8 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
 {
   ElfW(Sym) *symtab;
   int i, nb_syms, n_veneers = 0;
+  int fd = -1; /* the object file section_peek4 reads */
+  const char *fd_path = NULL;
   for (i = 1; i < s1->nb_sections; i++)
   {
     Section *sr = s1->sections[i], *s, *vr = NULL;
@@ -1015,6 +1053,13 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
       diff = (long)dst_origin - (long)src_origin;
       if (diff < 0x800000 && diff > -0x800000) /* regions close enough for a direct branch */
         continue;
+      /* Do not redirect `bl sym+N` to a veneer for the bare symbol.  An
+       * addend of -4 is imm24 all ones: F7FF FFFE, or B.W's 97FF... in its
+       * second half; J1 and J2 are 1 as I1 = I2 = S. */
+      unsigned char insn[4];
+      if (section_peek4(s, rel->r_offset, insn, &fd, &fd_path) < 0 || (read16le(insn) & 0x7ff) != 0x7ff ||
+          (read16le(insn + 2) & 0x2fff) != 0x2ffe)
+        continue;
       if (!veneer_of[sym_index])
       {
         char name[48];
@@ -1035,4 +1080,6 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
     }
     tcc_free(veneer_of);
   }
+  if (fd >= 0)
+    close(fd);
 }

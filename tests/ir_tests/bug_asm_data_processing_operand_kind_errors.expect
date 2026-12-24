@@ -1,0 +1,98 @@
+[DP_SDIV_IMM]bug_asm_data_processing_operand_kind_errors.c:24: error: sdiv: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_CLZ_IMM]bug_asm_data_processing_operand_kind_errors.c:29: error: clz: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_RBIT_IMM]bug_asm_data_processing_operand_kind_errors.c:34: error: rbit: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_REV16_IMM]bug_asm_data_processing_operand_kind_errors.c:39: error: rev16: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_REVSH_IMM]bug_asm_data_processing_operand_kind_errors.c:44: error: revsh: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_REV_IMM]bug_asm_data_processing_operand_kind_errors.c:49: error: rev: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_UADD8_IMM]bug_asm_data_processing_operand_kind_errors.c:54: error: uadd8: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_UDIV_IMM]bug_asm_data_processing_operand_kind_errors.c:59: error: udiv: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_USUB8_IMM]bug_asm_data_processing_operand_kind_errors.c:64: error: usub8: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SEL_IMM]bug_asm_data_processing_operand_kind_errors.c:69: error: sel: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SXTB_IMM]bug_asm_data_processing_operand_kind_errors.c:74: error: sxtb: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SXTH_IMM]bug_asm_data_processing_operand_kind_errors.c:79: error: sxth: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_UXTB_IMM]bug_asm_data_processing_operand_kind_errors.c:84: error: uxtb: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_UXTH_IMM]bug_asm_data_processing_operand_kind_errors.c:89: error: uxth: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SDIV_PC]bug_asm_data_processing_operand_kind_errors.c:94: error: sdiv: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SDIV_SP]bug_asm_data_processing_operand_kind_errors.c:99: error: sdiv: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_UDIV_SP]bug_asm_data_processing_operand_kind_errors.c:104: error: udiv: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_CLZ_SP]bug_asm_data_processing_operand_kind_errors.c:109: error: clz: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_CLZ_PC]bug_asm_data_processing_operand_kind_errors.c:114: error: clz: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_REV_PC]bug_asm_data_processing_operand_kind_errors.c:119: error: rev: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SXTB_PC]bug_asm_data_processing_operand_kind_errors.c:124: error: sxtb: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_MUL_SP]bug_asm_data_processing_operand_kind_errors.c:129: error: mul: register operand must not be sp or pc
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_MUL_IMM]bug_asm_data_processing_operand_kind_errors.c:134: error: mul: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SDIV_VREG]bug_asm_data_processing_operand_kind_errors.c:139: error: sdiv: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_MUL_SHIFT]bug_asm_data_processing_operand_kind_errors.c:144: error: mul: takes no shift operand
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SDIV_SHIFT]bug_asm_data_processing_operand_kind_errors.c:149: error: sdiv: takes no shift operand
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SUB_VREG]bug_asm_data_processing_operand_kind_errors.c:154: error: instruction cannot be encoded: immediate out of range or invalid operand combination
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_ADD_IMM_RN]bug_asm_data_processing_operand_kind_errors.c:159: error: add: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_SUB_IMM_RN]bug_asm_data_processing_operand_kind_errors.c:164: error: sub: operand must be a register
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_BFC_REG_WIDTH]bug_asm_data_processing_operand_kind_errors.c:169: error: bfc: second and third operands must be immediates
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_BFC_REG_LSB]bug_asm_data_processing_operand_kind_errors.c:174: error: bfc: second and third operands must be immediates
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_BFC_WRAP]bug_asm_data_processing_operand_kind_errors.c:179: error: bfc: bit-field out of range: lsb 0..31, width 1..32, lsb + width <= 32
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'
+
+[DP_BFC_WIDTH0]bug_asm_data_processing_operand_kind_errors.c:184: error: bfc: bit-field out of range: lsb 0..31, width 1..32, lsb + width <= 32
+bug_asm_data_processing_operand_kind_errors.c:201: error: expression expected before ';'

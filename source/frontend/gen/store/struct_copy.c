@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -31,8 +32,49 @@ int struct_has_vla_member(const CType *type)
   if ((type->t & VT_BTYPE) != VT_STRUCT)
     return 0;
   for (f = sym_first(type->ref); f; f = f->next)
-    if (f->type.t & VT_VLA)
+    if (vla_member_is_variable(f))
       return 1;
+  return 0;
+}
+
+/* Whether member `f` has a size known only at run time: a VLA, or a struct or
+   union holding one. */
+int vla_member_is_variable(const Sym *f)
+{
+  return (f->type.t & VT_VLA) || struct_has_vla_member(&f->type);
+}
+
+static int member_is_anonymous_struct(const Sym *f)
+{
+  return (f->type.t & VT_BTYPE) == VT_STRUCT && f->v >= (SYM_FIRST_ANOM | SYM_FIELD);
+}
+
+/* Whether `target` is a member of the anonymous struct / union member `f`. */
+int vla_anon_member_holds(const Sym *f, const Sym *target)
+{
+  if (!member_is_anonymous_struct(f))
+    return 0;
+  for (Sym *g = sym_first(f->type.ref); g; g = g->next)
+    if (g == target || vla_anon_member_holds(g, target))
+      return 1;
+  return 0;
+}
+
+/* Whether the offset of `target` in `type` is known only at run time: a member
+   before it has a run-time size. */
+int vla_offset_is_variable(const CType *type, const Sym *target)
+{
+  int seen = 0;
+  const int is_union = type->ref->type.t == VT_UNION;
+  for (Sym *f = sym_first(type->ref); f; f = f->next)
+  {
+    if (f == target)
+      return seen;
+    if (vla_anon_member_holds(f, target))
+      return seen || vla_offset_is_variable(&f->type, target);
+    if (!is_union && vla_member_is_variable(f))
+      seen = 1;
+  }
   return 0;
 }
 
@@ -168,6 +210,8 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
 
   if (size <= 0 || size > (int)sizeof(cut))
     return; /* caller gates size <= 16; defensive against overflow */
+  int stype_align = 4;
+  type_size(stype, &stype_align);
   memset(cut, 0, sizeof(cut));
   for (f = sym_first(stype->ref); f; f = f->next)
   {
@@ -222,9 +266,10 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
       s.sym = src->sym;
       s.c.i = src->c.i + p;
       s.volatile_access = src->volatile_access;
+      s.union_member = 1; /* aggregate chunk bytes may hold a pointer */
       /* The unit-chunk type hides the packed container the side lives in;
        * same sticky-mark rule as small_copy_lval. */
-      s.underaligned = src->underaligned || (p & 3);
+      s.underaligned = src->underaligned || stype_align < 4 || (p & 3);
 
       svalue_init(&tmp);
       tmp.type = ct;
@@ -239,7 +284,8 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst,
       d.sym = dst->sym;
       d.c.i = dst->c.i + p;
       d.volatile_access = dst->volatile_access;
-      d.underaligned = dst->underaligned || (p & 3);
+      d.union_member = 1; /* aggregate chunk bytes may hold a pointer */
+      d.underaligned = dst->underaligned || stype_align < 4 || (p & 3);
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &tmp, NULL, &d);
     }
     p += w;
@@ -381,6 +427,7 @@ static SValue small_copy_lval(const SValue *side, int is_deref, int off, CType c
   svalue_init(&v);
   v.type = ct;
   v.volatile_access = side->volatile_access;
+  v.union_member = 1; /* aggregate chunk bytes may hold a pointer */
   int side_align;
   type_size(&side->type, &side_align);
   v.underaligned = side->underaligned || side_align < 4 || (off & 3);

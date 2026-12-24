@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -50,7 +60,11 @@ static int p64taut_trace_back(TCCIRState *ir, int *temp_def_idx, int max_temp_po
     {
       if (pos > max_var_pos)
         return prev_didx;
+      if (tcc_ir_vreg_flag_addrtaken_get(ir, vreg))
+        return -1;
       didx = var_def_idx[pos];
+      if (didx == -2)
+        return -1;
     }
     else
     {
@@ -142,8 +156,7 @@ int tcc_ir_opt_pack64_tautology(TCCIRState *ir)
       int t = TCCIR_DECODE_VREG_TYPE(vr);
       int pos = TCCIR_DECODE_VREG_POSITION(vr);
       /* STORE-like ops use dest as an address sink, not a vreg def. */
-      int is_real_def = (q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_STORE_INDEXED &&
-                        q->op != TCCIR_OP_FUNCPARAMVAL);
+      int is_real_def = irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q));
       if (is_real_def)
       {
         int *tbl = NULL;
@@ -214,6 +227,10 @@ int tcc_ir_opt_pack64_tautology(TCCIRState *ir)
     /* X must be 64-bit, else `X SHR #32` is 0 and the pack is not the identity. */
     IRLiveInterval *x_interval = tcc_ir_get_live_interval(ir, x_lo_vr);
     if (!x_interval || !(x_interval->is_llong || x_interval->is_double))
+      continue;
+    /* An address-taken X may be rewritten through its pointer by any store,
+     * call or inline asm in either window. */
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, x_lo_vr))
       continue;
 
     /* X must keep the value the halves were taken from: no redefinition of X

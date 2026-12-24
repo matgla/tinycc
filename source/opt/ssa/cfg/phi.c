@@ -3,9 +3,19 @@
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
- *  This library is free software; you can redistribute it and/or
- *  modify it under the terms of the GNU Lesser General Public
- *  License as published by the Free Software Foundation.
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -84,6 +94,8 @@ static int32_t phi_copy_root(IRSSAOptCtx *ctx, int32_t vr, int *btype)
 static int phi_param_is_stable(IRSSAOptCtx *ctx, int32_t pvr)
 {
   TCCIRState *ir = ctx->ir;
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, pvr))
+    return 0;
   for (int i = 0; i < ir->next_instruction_index; i++) {
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)

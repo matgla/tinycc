@@ -9,7 +9,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -29,7 +39,7 @@ OPT_GEN_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVAL)
   Sym *callee = irop_get_sym_ex(ir, src1);
   if (!callee)
     return 0;
-  const char *name = get_tok_str(callee->v, NULL);
+  const char *name = ir_opt_helper_table_name(callee);
   /* memcpy/memmove and AAPCS variants, plus the __tcc_memmove alias. */
   if (!name ||
       !(ir_opt_is_memcpy_or_memmove_name(name) || strcmp(name, "__tcc_memmove") == 0))
@@ -66,12 +76,15 @@ OPT_GEN_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVAL)
   return 1;
 }
 
-const IROptGen self_copy_gens[] = {
-    OPT_GEN_ENTRY_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVAL),
-    OPT_GEN_ENTRY_FLAT(self_copy_elim, TCCIR_OP_FUNCCALLVOID),
-};
-
-const int self_copy_gens_count = sizeof(self_copy_gens) / sizeof(self_copy_gens[0]);
+static int self_copy_walk(IROptCtx *ctx)
+{
+  OPT_FLAT_SWITCH_WALK(ctx, i, op,
+    case TCCIR_OP_FUNCCALLVAL:
+    case TCCIR_OP_FUNCCALLVOID:
+      _comb_changes += opt_dsl_dispatch_self_copy_elim_flat(ctx, i);
+      break;
+  );
+}
 
 /* Every memcpy/memmove call compares its two pointers as expressions, and
  * each comparison asks for single defs and reaching defs: counts built once
@@ -79,7 +92,7 @@ const int self_copy_gens_count = sizeof(self_copy_gens) / sizeof(self_copy_gens[
 int tcc_ir_opt_self_copy_elim_ex(IROptCtx *ctx)
 {
   int vidx = tcc_ir_vreg_index_open(ctx->ir);
-  int changes = tcc_ir_opt_run_gens(ctx, self_copy_gens, self_copy_gens_count);
+  int changes = self_copy_walk(ctx);
   tcc_ir_vreg_index_close(ctx->ir, vidx);
   return changes;
 }

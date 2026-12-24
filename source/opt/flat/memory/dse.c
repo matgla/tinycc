@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -156,7 +166,7 @@ static void dse_mark_stackloc_op(const DseStacklocMarks *m, IROperand op)
         break;
       }
       if (op.is_complex)
-        _width *= 2;
+        _width *= irop_complex_mul(op);
       for (int _b = 0; _b < _width; _b++)
       {
         uint32_t _h = STACKLOC_HASH(_sym, _off + _b);
@@ -168,7 +178,7 @@ static void dse_mark_stackloc_op(const DseStacklocMarks *m, IROperand op)
       /* Address taken: its whole object, else up to the max store offset */
       int64_t _rlo = _off, _rhi = m->max_stackloc_off + 5;
       int _olo, _ohi;
-      if (!_sym && tcc_ir_frame_object_at(ir, (int)_off, &_olo, &_ohi))
+      if (!_sym && tcc_ir_frame_addr_extent(ir, (int)_off, &_olo, &_ohi))
         _rlo = _olo, _rhi = _ohi;
       dse_add_range(m->ranges, m->nranges, m->ranges_cap, _sym, _rlo, _rhi);
     }
@@ -236,7 +246,7 @@ static int dse_is_pure_call(TCCIRState *ir, IRQuadCompact *q)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (callee)
     {
-      const char *name = get_tok_str(callee->v, NULL);
+      const char *name = ir_opt_helper_table_name(callee);
       if (name && tcc_ir_is_pure_aeabi(name))
         return 1;
     }
@@ -453,7 +463,7 @@ static int tcc_ir_opt_dse__timed(TCCIRState *ir)
     if (!callee)
       continue;
     /* Only pure by-value helpers; exclude pure user fns — their sret target may be live. */
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name || (!tcc_ir_is_pure_aeabi(name) && !ir_opt_is_pure_helper_name(name) &&
                   !ir_opt_is_readonly_str_helper_name(name)))
       continue;
@@ -902,7 +912,7 @@ static int tcc_ir_opt_dse__timed(TCCIRState *ir)
       if (swidth <= 0 || irop_get_btype(dest) == IROP_BTYPE_STRUCT)
         swidth = -1; /* unknown extent: keep the store */
       else if (dest.is_complex)
-        swidth *= 2;
+        swidth *= irop_complex_mul(dest);
       int live = (swidth < 0) || dse_ranges_overlap(ranges, nranges, sym, off, off + swidth);
       for (int b = 0; !live && b < swidth; b++)
         if (STACKLOC_TEST(sym, off + b))
@@ -1023,6 +1033,9 @@ static int tcc_ir_opt_dse__timed(TCCIRState *ir)
           const Sym *addr_sym;
           int64_t addr_off;
           dse_stackloc_sym_off(ir, s, &addr_sym, &addr_off);
+          int obj_lo, obj_hi; /* an index may be negative: from the object's start */
+          if (!addr_sym && tcc_ir_frame_addr_extent(ir, (int)addr_off, &obj_lo, &obj_hi))
+            addr_off = obj_lo;
           int range_is_read = 0;
           int64_t range_end = max_stackloc_off + 4;
           int64_t range_len = range_end - addr_off + 1;

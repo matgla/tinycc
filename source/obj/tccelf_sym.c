@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -884,6 +885,11 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size, int info, 
     else
     {
       esym->st_other = other;
+      /* one strong reference keeps the symbol strong; the first one asks the archives again */
+      if (shndx == SHN_UNDEF && sym_bind == STB_WEAK && ELFW(ST_BIND)(esym->st_info) == STB_GLOBAL)
+        sym_bind = STB_GLOBAL;
+      else if (shndx == SHN_UNDEF && sym_bind == STB_GLOBAL && ELFW(ST_BIND)(esym->st_info) == STB_WEAK)
+        s1->new_undef_sym = 1;
     do_patch:
       esym->st_info = ELFW(ST_INFO)(sym_bind, sym_type);
       esym->st_shndx = shndx;
@@ -954,6 +960,21 @@ ST_FUNC void put_elf_reloca(Section *symtab, Section *s, unsigned long offset, i
 #endif
   if (SHT_RELX != SHT_RELA && addend)
     tcc_error_noabort("non-zero addend on REL architecture");
+}
+
+/* Does a relocation fill in any of the LEN bytes at OFF?  The section holds only
+ * the addend there, not the bytes the program will read. */
+ST_FUNC int section_range_relocated(Section *sec, addr_t off, addr_t len)
+{
+  ElfW_Rel *rel;
+  if (!sec->reloc)
+    return 0;
+  for_each_elem(sec->reloc, 0, rel, ElfW_Rel)
+  {
+    if (rel->r_offset + PTR_SIZE > off && rel->r_offset < off + len)
+      return 1;
+  }
+  return 0;
 }
 
 ST_FUNC void put_elf_reloc(Section *symtab, Section *s, unsigned long offset, int type, int symbol)

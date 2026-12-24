@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -14,9 +24,10 @@
 
 struct TCCIRState;
 struct IROperand;
+struct IRPoolSymref;
 
 /* The integer binary constant fold the flat constant passes share
- * (const_prop_tmp, known_bits, value_tracking): op over v1, v2 at the width
+ * (const_prop_tmp, known_bits): op over v1, v2 at the width
  * is_64 selects, result in *out as a 64-bit value the caller narrows or masks
  * as its own operand model wants.  Returns 0 when the fold is not defined and
  * the instruction must stay: a shift count outside [0, width) -- the program's
@@ -30,6 +41,10 @@ int ir_opt_eval_const_u64(struct TCCIRState *ir, IROperand op, int use_idx,
 
 int ir_opt_eval_const_string(struct TCCIRState *ir, IROperand op, int use_idx,
                              const char **out, int depth);
+
+/* The address SR names is a multiple of 4 wherever the unit is linked, so LDM
+ * may read from it. */
+int ir_opt_symref_word_aligned(const struct IRPoolSymref *sr);
 
 /* *out receives the underlying symref (with resolved addend), to rebuild at a folded offset. */
 int ir_opt_eval_const_string_operand(struct TCCIRState *ir, IROperand op,
@@ -53,7 +68,8 @@ int ir_opt_fold_memchr_offset(const char *s, unsigned char c, uint64_t n, int *o
 
 int evaluate_compare_condition(int64_t val1, int64_t val2, int cond_token);
 
-/* Applies signed/unsigned + width semantics derived from the operand types. */
+/* Evaluates with the given condition token's signedness; only the
+ * 32/64-bit width is derived from the operand types. */
 int evaluate_compare_condition_cmp_annotated(const TCCIRState *ir, const IRQuadCompact *q,
                                              int64_t val1, int64_t val2, int cond,
                                              IROperand src1, IROperand src2);
@@ -71,6 +87,13 @@ int32_t ir_opt_mla_accum_vreg(const struct TCCIRState *ir, const struct IRQuadCo
  * memory — see TCCIRState.func_has_volatile_access. */
 int tcc_ir_instr_access_is_volatile(const struct TCCIRState *ir, const struct IRQuadCompact *q);
 int tcc_ir_operand_names_volatile_var(const struct TCCIRState *ir, IROperand op);
+/* Fetch operand k (0=dest, 1=src1, 2=src2) of q; 0 when absent. */
+int ir_opt_get_operand(const struct TCCIRState *ir, const struct IRQuadCompact *q, int k, IROperand *out);
+/* 1 if any operand names a VT_VOLATILE symbol or the instruction is a volatile access. */
+int ir_opt_instr_has_volatile_sym_or_access(const struct TCCIRState *ir, const struct IRQuadCompact *q);
+int ir_opt_op_reads_alu_values(TccIrOp op);
+int ir_opt_op_clobbers_non_store(TccIrOp op);
+int ir_opt_op_is_call_asm_vla_or_nonlocal(TccIrOp op);
 
 int is_power_of_2(int64_t n);
 
@@ -85,6 +108,8 @@ int invert_cond_token(int tok);
 int swap_cond_token(int tok);
 int invert_condition(int cond);
 int ir_negate_condition(int cond);
+int signed_to_unsigned_cond(int cond_token);
+uint8_t *ir_opt_build_entry_map(struct TCCIRState *ir, int *out_indirect, uint8_t **out_multi);
 
 /* Which opcodes a function contains, for the bail prescans most flat passes
  * open with.  One walk; cached per engine generation (see TCCIRState
@@ -122,11 +147,20 @@ int ir_opt_next_non_nop(struct TCCIRState *ir, int start);
 
 int ir_skip_nops_forward(struct TCCIRState *ir, int start, int n);
 
+/* The one instruction that reads the flags the compare (or flag-setting call) at
+ * `set_idx` sets, or -1 when no fold may remove that instruction: nothing reads
+ * them, the reader is a jump target, or a SECOND consecutive reader would inherit
+ * the flags of whatever compare the fold deleted instead. */
+int ir_opt_flag_consumer(struct TCCIRState *ir, int set_idx);
+
 int ir_has_other_jump_to_fast(struct TCCIRState *ir, const int *jt_cnt,
                               int target, int exclude_idx);
 
 int tcc_ir_is_pure_aeabi(const char *name);
 int ir_opt_is_pure_helper_name(const char *name);
+int ir_opt_sym_is_library_helper(struct Sym *sym);
+const char *ir_opt_helper_table_name(struct Sym *sym);
+const char *ir_opt_fold_name(struct Sym *sym);
 int ir_opt_is_readonly_str_helper_name(const char *name);
 int ir_opt_is_flag_cmp_helper_name(const char *name);
 int ir_opt_is_pure_fallthrough_instruction(struct TCCIRState *ir, int idx);
@@ -228,4 +262,34 @@ void ir_opt_reset_body_regs(struct TCCIRState *ir);
 
 /* 3-way compare (-1/0/+1) of soft-float bit patterns; *is_nan flags IEEE-unordered. */
 int ir_softfp_cmp3(int is_double, int64_t a0, int64_t a1, int *is_nan);
+
+/* Compile-time evaluation of runtime helper calls (64-bit and soft-float
+ * arithmetic, conversions, classification).  ir_opt_helper_op finds the helper
+ * by name, NULL when it is none of these.  _eval works on 64-bit carriers (a
+ * float is its 32-bit pattern) and returns 0 when the call must stay.  _imm is
+ * the operand for a result. */
+enum { IR_HELPER_I32, IR_HELPER_I64, IR_HELPER_F32, IR_HELPER_F64 };
+struct HelperOp;
+const struct HelperOp *ir_opt_helper_op(const char *name);
+int ir_opt_helper_op_nargs(const struct HelperOp *op);
+int ir_opt_helper_op_result(const struct HelperOp *op);
+int ir_opt_helper_op_eval(const struct HelperOp *op, int64_t a0, int64_t a1, int64_t *out);
+IROperand ir_opt_helper_op_imm(struct TCCIRState *ir, const struct HelperOp *op, int64_t value);
+
+/* Shared operand/def census for pre-RA fusion passes (fma, smulxy, umaal). */
+typedef struct RaFusionCtx
+{
+  struct TCCIRState *ir;
+  int n;
+  int ntemp;
+  int *mentions;  /* per TEMP position: operand slots naming it (defs and uses) */
+  int *def_idx;   /* per TEMP position: the (last) instruction defining it */
+  uint8_t *ndefs; /* per TEMP position: definitions, saturating at 2 */
+} RaFusionCtx;
+
+int ra_fusion_nops(const struct IRQuadCompact *q);
+int ra_fusion_temp_pos(IROperand op);
+void ra_fusion_census(RaFusionCtx *c);
+void ra_fusion_ctx_init(RaFusionCtx *c, struct TCCIRState *ir);
+void ra_fusion_ctx_free(RaFusionCtx *c);
 

@@ -72,9 +72,40 @@ BAD = {
     ),
     "out_parameter": ("void f(int **pp)\n{\n  int x = 0;\n  *pp = &x;\n}\n", 4,
                       "the address of a local variable is stored through 'pp', which outlives 'f'"),
+    "compare_with_another_object": (
+        "int *f(void)\n{\n  int x = 1, z = 3;\n  int *p = &x;\n  if (p == &z)\n    return 0;\n  return p;\n}\n",
+        7,
+        "'f' may return the address of a local variable (held in 'p')",
+    ),
+    "slot_of_a_member": (
+        "struct P { int *p, *q; };\nint *f(int k)\n{\n  int x = k;\n  struct P s;\n  s.q = &x;\n  return s.q;\n}\n",
+        7,
+        "'f' may return the address of a local variable (held in 's')",
+    ),
+    "one_of_two_addresses": (
+        "int *f(int k)\n{\n  int x = k, y = 2;\n  int *p = k ? &x : &y;\n  return p;\n}\n",
+        5,
+        "'f' may return the address of a local variable (held in 'p')",
+    ),
+    "indexed_global": (
+        "int *ga[4];\nvoid f(int c)\n{\n  int x = 1;\n  ga[c] = &x;\n}\n",
+        5,
+        "the address of a local variable is stored in global 'ga', which outlives 'f'",
+    ),
+    "copy_of_a_parameter": (
+        "void f(int **pp)\n{\n  int x = 1;\n  int **q = pp;\n  *q = &x;\n}\n",
+        5,
+        "the address of a local variable is stored through 'pp', which outlives 'f'",
+    ),
 }
 
 CLEAN = {
+    "cleared_through_parameter": "void f(int **pp)\n{\n  int x = 1;\n  *pp = &x;\n  use(*pp);\n  *pp = 0;\n}\n",
+    "cleared_indexed_global": "int *ga[4];\nvoid f(int c)\n{\n  int x = 1;\n  ga[c] = &x;\n  use(&x);\n  ga[c] = 0;\n}\n",
+    "member_overwritten": "struct P { int *p; };\nint *f(void)\n{\n  int x = 1;\n  struct P s;\n  s.p = &x;\n  s.p = g;\n  return s.p;\n}\n",
+    "member_passed_to_a_call": "struct P { int *p; };\nint *f(void)\n{\n  int x = 1;\n  struct P s;\n  s.p = &x;\n  use((int *)&s);\n  return s.p;\n}\n",
+    "member_written_through_a_pointer": "struct P { int *p; };\nint *f(void)\n{\n  int x = 1;\n  struct P s;\n  s.p = &x;\n  int **pp = &s.p;\n  *pp = g;\n  return s.p;\n}\n",
+    "compared_with_its_object": "int *f(void)\n{\n  int x = 1;\n  int *p = &x;\n  if (p == &x)\n    return 0;\n  return p;\n}\n",
     "parameter_value": "int *f(int *a)\n{\n  int *p = a;\n  return p;\n}\n",
     "reassigned": "int *f(int c)\n{\n  int x = c;\n  int *p = &x;\n  p = g;\n  return p;\n}\n",
     "static_local": "void f(void)\n{\n  static int st;\n  g = &st;\n}\n",
@@ -114,7 +145,7 @@ def test_switches(tmp_path):
 
 def test_safe_default(tmp_path):
     src = tmp_path / "t.c"
-    src.write_text("int * view g;\nvoid f(void)\n{\n  int x = 1;\n  g = &x;\n}\n")
+    src.write_text("int *view g;\nvoid f(void)\n{\n  int x = 1;\n  g = &x;\n}\n")
     proc = subprocess.run([str(TCC), "-c", str(src), "-o", str(tmp_path / "t.o")], capture_output=True, text=True)
     # an error in safe mode (strict lifetimes)
     assert proc.returncode != 0 and "error:" in proc.stderr and "stored in global 'g'" in proc.stderr, proc.stderr

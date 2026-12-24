@@ -10,6 +10,7 @@ indirectly by compiled programs:
   VLA helpers, then verify the expected symbols are emitted.
 """
 
+import platform
 import re
 import subprocess
 from pathlib import Path
@@ -163,10 +164,13 @@ def test_host_armeabi_helpers():
 def test_host_builtin_helpers():
     """Run host-native algorithmic tests for lib/builtin.c bit/string helpers."""
     src = RUNTIME_DIR / "host" / "test_builtin_host.c"
+    # on x86_64 some of builtin.c's helpers are assembly
+    link = [RUNTIME_DIR.parent.parent / "lib" / "x86_64_vsum.S"] if platform.machine() == "x86_64" else []
     rc, stdout, stderr, cmd = _host_compile_and_run(
         src,
         defines=["-DHOST_TEST"],
         cflags=["-fno-builtin", "-Wno-builtin-declaration-mismatch"],
+        link=link,
     )
     if rc != 0:
         pytest.fail(f"test_builtin_host failed: {cmd}\nstdout:\n{stdout}\nstderr:\n{stderr}")
@@ -270,7 +274,6 @@ def test_cross_builtin_bitops(runtime_compiler):
     # The builtins that have no single Thumb-2 encoding still lower to
     # libgcc-style symbols resolved by the armv8m-libtcc1.a runtime library.
     expected = {
-        "__bswapdi3",
         "__ctzdi2",
         "__popcountsi2",
         "__popcountdi2",
@@ -278,8 +281,9 @@ def test_cross_builtin_bitops(runtime_compiler):
     missing = expected - set(syms)
     assert not missing, f"missing expected bitop runtime symbols: {missing}"
 
-    # 32-bit bswap and ctz are emitted as rev/rev16 and rbit+clz instead.
-    native = {"__bswapsi2", "__ctzsi2"} & set(syms)
+    # bswap is emitted as rev/rev16 (64-bit: a rev per half, swapped) and 32-bit
+    # ctz as rbit+clz instead.
+    native = {"__bswapsi2", "__bswapdi2", "__bswapdi3", "__ctzsi2"} & set(syms)
     assert not native, f"expected native lowering, got runtime calls: {native}"
 
 

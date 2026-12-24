@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 /* Relocated flat pass, Branch A [A*]; see docs/plan_legacy_flat_ir_ssa_retire.md */
 
@@ -62,25 +72,47 @@ static int ir_resolve_stack_addr_value(TCCIRState *ir, IROperand op, int at_idx,
  * sav_def_only records the index of that def while the count is exactly one,
  * and -2 once a second def appears. */
 static uint8_t *sav_def_present;
+static uint8_t *sav_addrtaken;
 static int *sav_def_only;
 static int sav_def_present_maxpos = -1;
 
-static int sav_is_def_op(int op)
+/* Does q's destination (re)define its vreg?  Every op with a dest does,
+ * except: FUNCPARAMVAL (an argument sink), and the store forms whose dest is
+ * the address they write THROUGH -- a pointer dereference (`T***DEREF***`) or
+ * the base STORE_INDEXED/STORE_POSTINC carry.  A STORE that NAMES the variable
+ * itself (`V <-- x [STORE]`, the inlined pointer-parameter shape; the dest is
+ * a STACKOFF lvalue over the VAR/PARAM vreg) is a definition of V: skipping it
+ * let `p == x` fold from an earlier `p = x` even after a STORE redefined p
+ * (docs/bugs/cmp-stack-addr-fold-ignores-store-redefinition.md). */
+static int sav_dest_is_def(TCCIRState *ir, const IRQuadCompact *q)
 {
-  return op != TCCIR_OP_STORE && op != TCCIR_OP_STORE_INDEXED &&
-         op != TCCIR_OP_STORE_POSTINC && op != TCCIR_OP_FUNCPARAMVAL;
+  if (q->op == TCCIR_OP_STORE)
+    return irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q));
+  return q->op != TCCIR_OP_STORE_INDEXED && q->op != TCCIR_OP_STORE_POSTINC &&
+         q->op != TCCIR_OP_FUNCPARAMVAL;
 }
 
 static void sav_build_def_map(TCCIRState *ir)
 {
   int n = ir ? ir->next_instruction_index : 0;
   sav_def_present = NULL;
+  sav_addrtaken = NULL;
   sav_def_present_maxpos = -1;
   int maxpos = -1;
   for (int j = 0; j < n; j++)
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_is_def_op(q->op))
+    if (q->op == TCCIR_OP_LEA)
+    {
+      int32_t avr = tcc_ir_op_src1_vreg(ir, q);
+      if (avr >= 0)
+      {
+        int apos = TCCIR_DECODE_VREG_POSITION(avr);
+        if (apos > maxpos)
+          maxpos = apos;
+      }
+    }
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_dest_is_def(ir, q))
       continue;
     int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
     if (dvr < 0)
@@ -92,6 +124,7 @@ static void sav_build_def_map(TCCIRState *ir)
   if (maxpos < 0)
     return;
   sav_def_present = (uint8_t *)tcc_mallocz((size_t)(maxpos + 1) * 3);
+  sav_addrtaken = (uint8_t *)tcc_mallocz((size_t)(maxpos + 1) * 3);
   sav_def_only = (int *)tcc_malloc((size_t)(maxpos + 1) * 3 * sizeof(int));
   for (int k = 0; k < (maxpos + 1) * 3; k++)
     sav_def_only[k] = -1;
@@ -99,7 +132,18 @@ static void sav_build_def_map(TCCIRState *ir)
   for (int j = 0; j < n; j++)
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
-    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_is_def_op(q->op))
+    if (q->op == TCCIR_OP_LEA)
+    {
+      int32_t avr = tcc_ir_op_src1_vreg(ir, q);
+      if (avr >= 0)
+      {
+        int at = TCCIR_DECODE_VREG_TYPE(avr);
+        int ap = TCCIR_DECODE_VREG_POSITION(avr);
+        if (at >= 1 && at <= 3 && ap <= maxpos)
+          sav_addrtaken[ap * 3 + (at - 1)] = 1;
+      }
+    }
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest || !sav_dest_is_def(ir, q))
       continue;
     IROperand d = tcc_ir_op_get_dest(ir, q);
     int32_t dvr = irop_get_vreg(d);
@@ -127,10 +171,28 @@ static void sav_build_def_map(TCCIRState *ir)
 static void sav_free_def_map(void)
 {
   tcc_free(sav_def_present);
+  tcc_free(sav_addrtaken);
   tcc_free(sav_def_only);
   sav_def_present = NULL;
+  sav_addrtaken = NULL;
   sav_def_only = NULL;
   sav_def_present_maxpos = -1;
+}
+
+static int sav_vreg_is_addrtaken(TCCIRState *ir, int32_t vr)
+{
+  int type = TCCIR_DECODE_VREG_TYPE(vr);
+  if (type != TCCIR_VREG_TYPE_VAR && type != TCCIR_VREG_TYPE_PARAM)
+    return 0;
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+    return 1;
+  IRLiveInterval *vli = tcc_ir_try_get_live_interval(ir, vr);
+  if (vli && (vli->addrtaken || vli->is_volatile))
+    return 1;
+  int pos = TCCIR_DECODE_VREG_POSITION(vr);
+  if (sav_addrtaken && pos <= sav_def_present_maxpos && sav_addrtaken[pos * 3 + (type - 1)])
+    return 1;
+  return 0;
 }
 
 /* Index of vr's single def in the function, or -1 when there is not exactly one. */
@@ -176,6 +238,10 @@ static int ir_resolve_stack_addr_value_ex(TCCIRState *ir, IROperand op, int at_i
   if (vr < 0)
     return 0;
 
+  /* Address-taken or volatile variables may be modified indirectly across calls or stores. */
+  if (sav_vreg_is_addrtaken(ir, vr))
+    return 0;
+
   /* Fast reject: a vreg with no def anywhere resolves to 0 — skip the scan. */
   if (sav_vreg_has_no_def(vr))
     return 0;
@@ -219,9 +285,10 @@ static int ir_resolve_stack_addr_value_ex(TCCIRState *ir, IROperand op, int at_i
   {
     IRQuadCompact *q = &ir->compact_instructions[j];
 
-    /* Real def of vr? STORE-style / FUNCPARAMVAL dests are uses, not defs. */
+    /* Real def of vr?  STORE-through-pointer / STORE_INDEXED / STORE_POSTINC /
+     * FUNCPARAMVAL dests are uses, not defs; a STORE naming the variable is. */
     int is_def_of_vr = 0;
-    if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && sav_is_def_op(q->op))
+    if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && sav_dest_is_def(ir, q))
     {
       if (tcc_ir_op_dest_vreg(ir, q) == vr)
         is_def_of_vr = 1;
@@ -300,6 +367,7 @@ int tcc_ir_opt_stack_addr_simplify(TCCIRState *ir)
           IROperand direct = irop_make_stackoff(-1, addr.off, 1, addr.is_param, irop_get_btype(dest));
           direct.is_unsigned = dest.is_unsigned;
           direct.is_complex = dest.is_complex;
+          irop_copy_ldouble(&direct, dest);
           irop_carry_access_marks(&direct, dest); /* same access: same volatility */
           tcc_ir_set_dest(ir, i, direct);
           changes++;
@@ -320,6 +388,7 @@ int tcc_ir_opt_stack_addr_simplify(TCCIRState *ir)
           IROperand direct = irop_make_stackoff(-1, addr.off, 1, addr.is_param, irop_get_btype(src));
           direct.is_unsigned = src.is_unsigned;
           direct.is_complex = src.is_complex;
+          irop_copy_ldouble(&direct, src);
           irop_carry_access_marks(&direct, src); /* same access: same volatility */
           tcc_ir_set_src1(ir, i, direct);
           changes++;

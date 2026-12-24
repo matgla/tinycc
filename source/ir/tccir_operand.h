@@ -1,3 +1,23 @@
+/*
+ *  TCC IR - Operand Representation
+ *
+ *  Copyright (c) 2025-2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 #pragma once
 
 #include <stdint.h>
@@ -93,6 +113,14 @@ typedef enum TCCIR_VREG_TYPE
 #define IROP_BTYPE_FUNC 5    /* VT_FUNC */
 #define IROP_BTYPE_INT8 6    /* VT_BYTE */
 #define IROP_BTYPE_INT16 7   /* VT_SHORT */
+/* The btype of an address value: a pointer is 64 bits on LP64 (x86_64), 32 on
+ * ARM.  Passes that create address temps (a hoisted &sym, a frame address) use
+ * it instead of INT32, which on LP64 would cut the pointer through 4 bytes. */
+#if PTR_SIZE == 8
+#define IROP_BTYPE_PTR IROP_BTYPE_INT64
+#else
+#define IROP_BTYPE_PTR IROP_BTYPE_INT32
+#endif
 
 /* An operand holds what the tag cannot tell: irop_is_local(), irop_is_const() and
  * irop_is_sym() answer the rest.  On the device it is two words, and quads of them
@@ -142,7 +170,7 @@ typedef struct
 #if !TCC_IR_SMALL_QUAD
   uint8_t is_unsigned : 1; /* VT_UNSIGNED flag */
   uint8_t is_param : 1;    /* VT_PARAM: stack-passed parameter (needs offset_to_args) */
-  uint8_t reserved2 : 2;
+  uint8_t ldbl : 2; /* 1: x87 long double (x86_64; irop_is_ldouble) */
   uint8_t aux : 4; /* IROP_AUX_* flag bits (see below).  Deliberately ONE
                     * 4-bit member accessed via masks, not individual
                     * 1-bit members: growing this struct's bitfield
@@ -152,6 +180,30 @@ typedef struct
                     * tests2/101_cleanup went 19s -> 56s). */
 #endif
 } IROperand;
+
+/* An x87 long double (x86_64): btype FLOAT64 with is_complex set and ldbl 1
+ * (a _Complex long double: ldbl 2).  is_complex makes the passes treat it
+ * as they treat a complex value -- a memory object of unknown width, left
+ * alone -- and ldbl says what it is.  The device layout has no spare bit and
+ * no target with such a type. */
+#if TCC_IR_SMALL_QUAD
+#define irop_is_ldouble(op) 0
+#define irop_ldouble_kind(op) 0
+#define irop_is_true_complex(op) ((op).is_complex)
+#define irop_copy_ldouble(dstp, src) ((void)0)
+#define irop_set_ldouble_kind(dstp, k) ((void)(k))
+#define irop_complex_mul(op) 2
+#else
+#define irop_is_ldouble(op) ((op).ldbl != 0)
+#define irop_ldouble_kind(op) ((op).ldbl)
+#define irop_is_true_complex(op) ((op).is_complex && (op).ldbl != 1)
+#define irop_copy_ldouble(dstp, src) ((dstp)->ldbl = (src).ldbl)
+#define irop_set_ldouble_kind(dstp, k) ((dstp)->ldbl = (k))
+/* Bytes of an is_complex operand per byte of its btype: the two halves of a
+ * _Complex, or for an x87 long double (btype FLOAT64, 16 bytes) 2, and for
+ * a _Complex long double (32 bytes) 4. */
+#define irop_complex_mul(op) ((op).ldbl ? 2 * (op).ldbl : 2)
+#endif
 
 #if TCC_IR_SMALL_QUAD
 _Static_assert(sizeof(IROperand) == 8, "IROperand must be 8 bytes");
@@ -280,6 +332,16 @@ static inline int irop_indexed_load_dest(IROperand *dest, IROperand deref)
   return 1;
 }
 
+/* STORE_INDEXED reads the store width from its value operand (`src1`),
+ * whereas TCCIR_OP_STORE carries it on `dest` (`deref`). Propagate `dest`'s
+ * integer width so a widened value copy (after cprop) never widens the store. */
+static inline void irop_indexed_store_val(IROperand *val, IROperand store_dest)
+{
+  int db = store_dest.btype;
+  if (db == IROP_BTYPE_INT8 || db == IROP_BTYPE_INT16 || db == IROP_BTYPE_INT32)
+    val->btype = db;
+}
+
 /* ============================================================================
  * Pool entry types - separate arrays for cache efficiency
  * ============================================================================
@@ -339,11 +401,11 @@ int irop_compare_svalue(const struct TCCIRState *ir, const struct SValue *sv, IR
 /* Position sentinel value: max 17-bit value means "no position" */
 #define IROP_POSITION_NONE TCCIR_VREG_POSITION_MASK
 
-/* Inlined only when gcc or clang builds tcc (the host cross: -6..-7% on body-heavy
- * -O0 compiles).  Static inline, the self-hosted compiler does expand them, and it is
- * not worth it there: -2.2% compile time on the board model against 265 KB more
- * .text, 14% of the device compiler, with more of the time now fetching code. */
-#ifndef __TINYC__
+/* Inlined unless tcc builds the ARM device compiler (the host cross: -6..-7% on
+ * body-heavy -O0 compiles).  On the board it is not worth it: -2.2% compile time on
+ * the board model against 265 KB more .text, 14% of the device compiler, with more
+ * of the time fetching code.  A tcc built by x86_64-tcc inlines them like gcc's. */
+#if !defined(__TINYC__) || !defined(__arm__)
 #define TCC_IROP_INLINE_ACCESSORS 1
 #endif
 

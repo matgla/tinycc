@@ -1,0 +1,5 @@
+fill ffff0fff 0f0f0f0f
+union 33
+char 4294905860
+ptr 4294905860
+word 42

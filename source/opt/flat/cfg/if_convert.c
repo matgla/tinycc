@@ -10,7 +10,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -88,8 +98,12 @@ int tcc_ir_opt_setif_neg_to_select(TCCIRState *ir)
     if (tcc_ir_op_src2_vreg(ir, sub) != t)
       continue;
 
-    /* The SETIF result must feed only the negate, so NOPing it is safe. */
-    if (!tcc_ir_vreg_has_single_use(ir, t, -1))
+    /* The SETIF result must feed only the negate, so NOPing it is safe, and
+     * no other path may bring the negate another value or other flags. */
+    int joined = 0;
+    for (int m = i; m <= j; m++)
+      joined |= ir->compact_instructions[m].is_jump_target;
+    if (joined || !tcc_ir_vreg_has_single_def(ir, t) || !tcc_ir_vreg_has_single_use(ir, t, -1))
       continue;
 
     /* A flag setter must immediately precede the SETIF: with the SETIF NOPed
@@ -153,13 +167,14 @@ static int ir_ifconv_arm_value_safe(TCCIRState *ir, const IRQuadCompact *q)
 /* A then-arm compute may be speculated (run unconditionally before the SELECT)
  * only if it is a pure, non-faulting integer ALU op: no division (traps on
  * zero), no carry-dependent/multi-result forms (they read/produce flags), no
- * memory or calls.  The compute is the first then-block instruction so its
- * operands are already available before the diamond — hoisting cannot read an
+ * memory or calls -- nor an operand that reads memory (`T <- P***DEREF*** AND
+ * #1`, what copy propagation makes of `p ? p->n & 1 : 0`).
+ * The compute is the first then-block instruction so its operands are already available before the diamond — hoisting cannot read an
  * undefined value.  The resulting `sub.w`/`add.w` is emitted flags-safe (the
  * CMP's flags stay live to the SELECT). */
-static int ir_ifconv_is_safe_compute(TccIrOp op)
+static int ir_ifconv_is_safe_compute(TCCIRState *ir, const IRQuadCompact *q)
 {
-  switch (op)
+  switch (q->op)
   {
   case TCCIR_OP_ADD:
   case TCCIR_OP_SUB:
@@ -170,7 +185,7 @@ static int ir_ifconv_is_safe_compute(TccIrOp op)
   case TCCIR_OP_SHL:
   case TCCIR_OP_SAR:
   case TCCIR_OP_SHR:
-    return 1;
+    return !irop_op_is_lval(tcc_ir_op_get_src1(ir, q)) && !irop_op_is_lval(tcc_ir_op_get_src2(ir, q));
   default:
     return 0;
   }
@@ -227,6 +242,10 @@ int tcc_ir_opt_select(TCCIRState *ir)
    * Other patterns (ASSIGN/CALL diamond) need more, but their inner checks
    * already bail out when the remaining suffix is too short. */
   if (n < 3)
+    return 0;
+  /* A label `goto *p` or `asm goto` may take is an edge jt_cnt does not have,
+     and folding its block away can collapse `&&L != &&M` to the same address. */
+  if (ir->func_has_label_addr || tcc_ir_hidden_entry(ir, 0, n - 1))
     return 0;
 
   /* Precompute jump target counts: jt_cnt[target] = number of JUMP/JUMPIFs
@@ -440,6 +459,9 @@ int tcc_ir_opt_select(TCCIRState *ir)
         continue;
       if (else_tag != IROP_TAG_SYMREF && else_tag != IROP_TAG_IMM32)
         continue;
+      /* an lvalue one reads memory: it stays behind the branch */
+      if (then_val.is_lval || else_val.is_lval)
+        continue;
       if (!irop_btype_select_lowerable(irop_get_btype(then_val)) ||
           !irop_btype_select_lowerable(irop_get_btype(else_val)))
         continue;
@@ -592,7 +614,7 @@ int tcc_ir_opt_select(TCCIRState *ir)
      * merge-assign as `Tm <- SELECT(Tc, Vel, then_cond)`.  The compute stays
      * between the CMP and the SELECT but is emitted flags-safe (non-flag
      * `sub.w`), so the CMP's condition still reaches the SELECT. */
-    if (ir_ifconv_is_safe_compute(then_q1->op))
+    if (ir_ifconv_is_safe_compute(ir, then_q1))
     {
       IROperand tc = tcc_ir_op_get_dest(ir, then_q1);
       int32_t tc_vr = irop_get_vreg(tc);
@@ -766,6 +788,8 @@ int tcc_ir_opt_select(TCCIRState *ir)
       int else_tag = irop_get_tag(else_val);
       if (else_tag != IROP_TAG_IMM32 && else_tag != IROP_TAG_SYMREF)
         continue;
+      if (then_val.is_lval || else_val.is_lval)
+        continue;
 
       if (!irop_btype_select_lowerable(irop_get_btype(then_val)) ||
           !irop_btype_select_lowerable(irop_get_btype(else_val)))
@@ -833,6 +857,8 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
   if (n < 3) return 0;
+  if (tcc_ir_hidden_entry(ir, 0, n - 1))
+    return 0;
 
   int changes = 0;
 
@@ -888,10 +914,11 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
       if (adst_vr < 0 || asrc_vr < 0) { safe = 0; break; }
 
       int dst_reg = -2, dst_reg1 = -2, src_reg = -2, src_reg1 = -2;
-      int dst_spilled = 0, src_spilled = 0;
+      int dst_spilled = 0, src_spilled = 0, dst_count = 0, src_count = 0;
       for (int k = 0; k < ir->ls.next_interval_index; k++) {
         LSLiveInterval *li = &ir->ls.intervals[k];
         if (li->vreg == (uint32_t)adst_vr) {
+          dst_count++;
           if (li->stack_location != 0 || li->r0 < 0)
             dst_spilled = 1;
           else {
@@ -900,6 +927,7 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
           }
         }
         if (li->vreg == (uint32_t)asrc_vr) {
+          src_count++;
           if (li->stack_location != 0 || li->r0 < 0)
             src_spilled = 1;
           else {
@@ -908,7 +936,7 @@ int tcc_ir_opt_post_ra_forward_diamond(TCCIRState *ir)
           }
         }
       }
-      if (dst_spilled || src_spilled) { safe = 0; break; }
+      if (dst_spilled || src_spilled || dst_count != 1 || src_count != 1) { safe = 0; break; }
       if (dst_reg < 0 || src_reg < 0) { safe = 0; break; }
       /* Require identical reg pair (handles both 32-bit and 64-bit) */
       if (dst_reg != src_reg || dst_reg1 != src_reg1) { safe = 0; break; }

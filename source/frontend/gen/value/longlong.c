@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -133,8 +134,22 @@ ST_FUNC void lexpand(void)
       full.r = 0;
       if ((full.type.t & VT_BTYPE) == VT_LLONG)
         tcc_ir_set_llong_type(tcc_state->ir, full.vr);
-      /* Force a value-producing vreg (loads from lvalues if needed). */
+      /* Force a value-producing vreg (loads from lvalues if needed).
+       * Do not coalesce away the producer's vreg if another vstack entry
+       * still references it (e.g. __builtin_mul_overflow duplicates operands). */
+      int vtop_shared = 0;
+      if (vtop->vr >= 0)
+        for (const SValue *sv = vstack; sv < vtop; sv++)
+          if (sv->vr == vtop->vr)
+          {
+            vtop_shared = 1;
+            break;
+          }
+      int old_pc_full = tcc_state->ir->prevent_coalescing;
+      if (vtop_shared)
+        tcc_state->ir->prevent_coalescing = 1;
       int assign_pos = tcc_ir_put(tcc_state->ir, TCCIR_OP_ASSIGN, vtop, NULL, &full);
+      tcc_state->ir->prevent_coalescing = old_pc_full;
 
       /* If coalescing happened, update full.vr to match the coalesced instruction's dest */
       if (assign_pos < tcc_state->ir->next_instruction_index)
@@ -220,6 +235,23 @@ ST_FUNC void lexpand(void)
 #endif
 
 #if PTR_SIZE == 4
+/* HIGH was made as `LOW >> 31`: the pair is LOW sign extended */
+static int lbuild_high_is_sign(TCCIRState *ir, int high_vr, int low_vr)
+{
+  for (int i = ir->next_instruction_index - 1; i >= 0 && i >= ir->next_instruction_index - 8; i--)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (!irop_config[q->op].has_dest || irop_get_vreg(tcc_ir_op_get_dest(ir, q)) != high_vr)
+      continue;
+    if (q->op != TCCIR_OP_SAR)
+      return 0;
+    const IROperand by = tcc_ir_op_get_src2(ir, q);
+    return irop_get_vreg(tcc_ir_op_get_src1(ir, q)) == low_vr && irop_is_immediate(by) &&
+           irop_get_imm64_ex(ir, by) == 31;
+  }
+  return 0;
+}
+
 /* build a long long from two ints */
 void lbuild(int t)
 {
@@ -310,7 +342,23 @@ void lbuild(int t)
       tcc_ir_set_llong_type(tcc_state->ir, high_shifted.vr);
       tcc_ir_put(tcc_state->ir, TCCIR_OP_SHL, &high, &shift_amt, &high_shifted);
 
-      /* Then OR with low word: result = high_shifted | low */
+      /* Then OR with low word: result = high_shifted | low.  The low word is
+       * typed signed for a signed long long: widen it by ZEXT first, or a folder
+       * that sees its constant extends it by that sign over the high word.  Not
+       * needed when the high word is its sign already (int -> long long). */
+      if (low_is_const)
+        low.c.i = (uint32_t)low.c.i, low.type.t = VT_INT | VT_UNSIGNED;
+      else if ((low.type.t & VT_BTYPE) == VT_INT && !(low.type.t & (VT_UNSIGNED | VT_BITFIELD)) &&
+               !lbuild_high_is_sign(tcc_state->ir, high.vr, low.vr))
+      {
+        SValue wide;
+        memset(&wide, 0, sizeof(wide));
+        wide.type.t = VT_LLONG | VT_UNSIGNED;
+        wide.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+        tcc_ir_set_llong_type(tcc_state->ir, wide.vr);
+        tcc_ir_put(tcc_state->ir, TCCIR_OP_ZEXT, &low, NULL, &wide);
+        low = wide;
+      }
       SValue result;
       memset(&result, 0, sizeof(result));
       result.type.t = t;
@@ -617,6 +665,52 @@ static int try_emit_const_udiv64(int op)
   return 1;
 }
 
+/* Signed long long / and % by +-2^n inline, as the 32-bit ones are
+ * (opt/flat/scalar/sdiv_pow2.c, where the bias is explained): a shift
+ * sequence on the pair in place of a __divdi3 / __moddi3 call.
+ *     q = (x + ((x >> 63) >>u (64 - n))) >> n,  negated for a negative divisor
+ *     r = x - ((x + bias) & -2^n) */
+static int try_emit_const_sdiv64_pow2(int op)
+{
+  if (!tcc_state->ir || !TCC_OPT(tcc_state, optimize) || TCC_OPT(tcc_state, optimize_size) ||
+      (nocode_wanted & ~CODE_OFF_BIT) || (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST || vtop->vr >= 0 ||
+      (vtop[-1].type.t & VT_UNSIGNED) || (vtop->type.t & VT_UNSIGNED))
+    return 0;
+  const int64_t d = (int64_t)vtop->c.i;
+  if (d == INT64_MIN || d == 0)
+    return 0;
+  const int neg = d < 0;
+  const uint64_t mag = neg ? (uint64_t)-d : (uint64_t)d;
+  if (mag < 2 || (mag & (mag - 1)))
+    return 0;
+  int n = 0;
+  while (((uint64_t)1 << n) != mag)
+    n++;
+  const int wide = VT_LLONG;
+  int saved_coalescing = tcc_state->ir->prevent_coalescing;
+  tcc_state->ir->prevent_coalescing = 1;
+  SValue x = ll_div_emit(TCCIR_OP_ASSIGN, vtop[-1], vtop[-1], wide);
+  SValue sign = ll_div_emit(TCCIR_OP_SAR, x, ll_div_const(63, VT_INT), wide);
+  SValue bias = ll_div_emit(TCCIR_OP_SHR, sign, ll_div_const(64 - n, VT_INT), VT_LLONG | VT_UNSIGNED);
+  SValue sum = ll_div_emit(TCCIR_OP_ADD, x, bias, wide);
+  SValue r;
+  if (op == '%')
+  {
+    SValue masked = ll_div_emit(TCCIR_OP_AND, sum, ll_div_const((uint64_t)-(int64_t)mag, VT_LLONG), wide);
+    r = ll_div_emit(TCCIR_OP_SUB, x, masked, wide);
+  }
+  else
+  {
+    r = ll_div_emit(TCCIR_OP_SAR, sum, ll_div_const(n, VT_INT), wide);
+    if (neg)
+      r = ll_div_emit(TCCIR_OP_SUB, ll_div_const(0, VT_LLONG), r, wide);
+  }
+  tcc_state->ir->prevent_coalescing = saved_coalescing;
+  --vtop;
+  *vtop = r;
+  return 1;
+}
+
 /* generate CPU independent (unsigned) long long operations */
 void gen_opl(int op)
 {
@@ -625,10 +719,24 @@ void gen_opl(int op)
   unsigned short reg_iret = REG_IRET;
   SValue tmp;
 
+  if (!tcc_state->ir && nocode_wanted)
+  {
+    /* no code (a bound in a prototype): only the value stack has to come out
+     * right */
+    t = vtop[-1].type.t;
+    vtop--;
+    vtop->type.t = op >= TOK_ULT && op <= TOK_GT ? VT_INT : t;
+    vtop->r = 0;
+    vtop->vr = -1;
+    return;
+  }
+
   switch (op)
   {
   case '/':
   case TOK_PDIV:
+    if (try_emit_const_sdiv64_pow2('/'))
+      break;
     func = TOK___divdi3;
     goto gen_func;
   case TOK_UDIV:
@@ -637,6 +745,8 @@ void gen_opl(int op)
     func = TOK___udivdi3;
     goto gen_func;
   case '%':
+    if (try_emit_const_sdiv64_pow2('%'))
+      break;
     func = TOK___moddi3;
     goto gen_mod_func;
   case TOK_UMOD:
@@ -1098,5 +1208,21 @@ void gen_opl(int op)
     }
     break;
   }
+}
+#endif
+
+#if defined TCC_TARGET_X86_64
+/* 64-bit registers: every 64-bit operation (long long, and pointer arithmetic
+ * with PTR_SIZE 8) is one IR op on 64-bit vregs -- no lexpand/lbuild halves,
+ * no helper calls for '*' or shifts.  Division too: x86_64 has idiv. */
+void gen_opl(int op)
+{
+  TCCIRState *ir = tcc_state->ir;
+  const int t = vtop[-1].type.t & VT_BTYPE;
+  /* No IR (a VLA parameter's size in a prototype, file scope): nothing is
+   * emitted, as for the 32-bit ops, which reach tcc_ir_gen_i the same way. */
+  tcc_ir_gen_i(ir, op);
+  if (ir && vtop->r != VT_CMP && (t == VT_LLONG || t == VT_PTR) && vtop->vr >= 0)
+    tcc_ir_set_llong_type(ir, vtop->vr);
 }
 #endif

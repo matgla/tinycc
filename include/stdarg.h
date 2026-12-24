@@ -1,16 +1,21 @@
-#ifndef _STDARG_H
-#define _STDARG_H
+/* C header of yasc module stdarg (stdarg.yc), written by tcc -fmodule-header.
+   Do not edit: it is written again when the module's interface changes. */
+#ifndef YASC_MODULE_STDARG_H
+#define YASC_MODULE_STDARG_H
 
-typedef __builtin_va_list va_list;
 #define va_start __builtin_va_start
-/* function-like, as gcc's: in yasc code its type is written in regular C,
-   as every regular-C macro's arguments are (docs/yasc_modules.md) */
 #define va_arg(ap, type) __builtin_va_arg(ap, type)
 #define va_copy __builtin_va_copy
 #define va_end __builtin_va_end
-
-/* fix a buggy dependency on GCC in libio.h */
-typedef va_list __gnuc_va_list;
+/* glibc's libio.h tests it, and takes __gnuc_va_list for its own */
 #define _VA_LIST_DEFINED
+#define __STDC_VERSION_STDARG_H__ 202311L
 
-#endif /* _STDARG_H */
+#ifdef __YASC__
+#pragma yasc import stdarg
+#else
+typedef __builtin_va_list va_list;
+typedef __builtin_va_list __gnuc_va_list;
+#endif
+
+#endif

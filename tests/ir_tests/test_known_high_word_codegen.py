@@ -1,6 +1,6 @@
 """A 64-bit value's known high word is a constant before allocation.
 
-docs/bugs/kernel-u64-zero-high-shift.md: `((uint64_t)u16 ^ C) >> 32` is C.hi,
+docs/plans/perf/kernel-u64-zero-high-shift.md: `((uint64_t)u16 ^ C) >> 32` is C.hi,
 but ssa:fold had no 64-bit known-bits, so the XOR stayed and the multiply's
 constant-word partial products (C.hi * M) kept two of mum's four UMULL/UMAALs.
 """

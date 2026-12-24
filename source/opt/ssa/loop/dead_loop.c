@@ -5,13 +5,24 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
 #include "opt/ssa/ssa_opt_helpers.h"
+#include "opt_utils.h"
 #include "licm.h"
 #include "memory/dynamic_bitset.h"
 #include "memory/small_sequence.h"
@@ -248,23 +259,6 @@ static int loop_body_has_side_effects(IRSSAOptCtx *ctx, IRLoop *loop)
   return 0;
 }
 
-static int dl_invert_cond_token(int tok)
-{
-  switch (tok) {
-  case 0x94: return 0x95;
-  case 0x95: return 0x94;
-  case 0x9c: return 0x9d;
-  case 0x9d: return 0x9c;
-  case 0x9e: return 0x9f;
-  case 0x9f: return 0x9e;
-  case 0x92: return 0x93;
-  case 0x93: return 0x92;
-  case 0x96: return 0x97;
-  case 0x97: return 0x96;
-  default:   return tok ^ 1;
-  }
-}
-
 typedef struct LoopEntryInfo {
   int cmp_idx;
   int jpf_idx;
@@ -336,7 +330,10 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
     return 0;
   out->jpf_idx = j;
   out->exit_tok = (int)tcc_ir_op_src1_imm(ir, jpf);
-  out->entry_tok = dl_invert_cond_token(out->exit_tok);
+  {
+    int inv = invert_cond_token(out->exit_tok);
+    out->entry_tok = inv >= 0 ? inv : (out->exit_tok ^ 1);
+  }
 
   out->header_block = ctx->cfg ? ctx->cfg->instr_to_block[loop->header_idx] : -1;
   if (out->header_block < 0)
@@ -369,6 +366,7 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
     return 0;
 
   /* Latch operand must be ADD/SUB of the iv with a positive step. */
+  int64_t step_val = 0;
   for (int oi = 0; oi < iv_phi->num_operands; oi++) {
     if (iv_phi->operands[oi].pred_block != out->latch_block)
       continue;
@@ -394,6 +392,7 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
         int64_t step = tcc_ir_op_src2_imm(ir, dq);
         if (step <= 0)
           return 0;
+        step_val = step;
         if (dq->op == TCCIR_OP_ADD)
           out->going_up = 1;
         else
@@ -406,6 +405,21 @@ static int analyze_loop_entry(IRSSAOptCtx *ctx, IRLoop *loop, LoopEntryInfo *out
   }
   if (!out->going_up && !out->going_down)
     return 0;
+  /* A loop whose counter can jump over or wrap past the exit value may not
+   * terminate (while (1) { if (i == n) break; i += 2u; }). */
+  if (step_val != 1)
+    return 0;
+  if (out->going_up) {
+    if (out->entry_tok != TOK_LT && out->entry_tok != TOK_ULT &&
+        out->entry_tok != TOK_LE && out->entry_tok != TOK_ULE &&
+        out->entry_tok != TOK_NE)
+      return 0;
+  } else {
+    if (out->entry_tok != TOK_GT && out->entry_tok != TOK_UGT &&
+        out->entry_tok != TOK_GE && out->entry_tok != TOK_UGE &&
+        out->entry_tok != TOK_NE)
+      return 0;
+  }
 
   /* Trip count is provable only when the bound is a compile-time constant. */
   if (out->bound_is_const) {
@@ -441,25 +455,65 @@ static int dl_uses_confined(IRSSAVregInfo *vi, int start, int hi, int header_blo
   return 1;
 }
 
-/* Replace non-lval src1/src2 reads of vr in uq with repl; adopt_width takes the use-site width (a narrower phi must not shrink a word store). */
-static int dl_subst_uses(TCCIRState *ir, IRQuadCompact *uq, int32_t vr, IROperand repl, int adopt_width)
+/* Replace non-lval src1/src2 reads of vr in uq with repl, taking the
+ * width and sign from the replaced operand (a narrower phi must not
+ * shrink a word store). */
+static int dl_subst_uses(TCCIRState *ir, IRQuadCompact *uq, int32_t vr, IROperand repl)
 {
   int hit = 0;
   if (irop_config[uq->op].has_src1) {
     IROperand s = tcc_ir_op_get_src1(ir, uq);
     if (irop_get_vreg(s) == vr && !s.is_lval) {
-      tcc_ir_op_set_src1(ir, uq, adopt_width ? ssa_cprop_imm_for_use(repl, s) : repl);
+      tcc_ir_op_set_src1(ir, uq, ssa_cprop_imm_for_use(repl, s));
       hit = 1;
     }
   }
   if (irop_config[uq->op].has_src2) {
     IROperand s = tcc_ir_op_get_src2(ir, uq);
     if (irop_get_vreg(s) == vr && !s.is_lval) {
-      tcc_ir_op_set_src2(ir, uq, adopt_width ? ssa_cprop_imm_for_use(repl, s) : repl);
+      tcc_ir_op_set_src2(ir, uq, ssa_cprop_imm_for_use(repl, s));
       hit = 1;
     }
   }
   return hit;
+}
+
+/* dl_subst_uses rewrites only non-lval src1/src2 reads.  A post-loop use
+ * in any other position -- a dereferenced src1/src2, a STORE-family or
+ * lval dest, a MAC accumulator -- would keep naming the phi after the
+ * guarded rewrite drops its latch operand, leaving it with the
+ * preheader value.  Scan the IR directly (not the use lists, which do
+ * not record every position) for such a use outside [start, hi]. */
+static int dl_phi_has_unrewritable_post_loop_use(TCCIRState *ir, IRLoop *loop,
+                                                 int hi, int32_t vr)
+{
+  for (int idx = 0; idx < ir->next_instruction_index; idx++) {
+    if (idx >= loop->start_idx && idx <= hi)
+      continue;
+    IRQuadCompact *q = &ir->compact_instructions[idx];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (irop_config[q->op].has_src1) {
+      IROperand s = tcc_ir_op_get_src1(ir, q);
+      if (irop_get_vreg(s) == vr && s.is_lval)
+        return 1;
+    }
+    if (irop_config[q->op].has_src2) {
+      IROperand s = tcc_ir_op_get_src2(ir, q);
+      if (irop_get_vreg(s) == vr && s.is_lval)
+        return 1;
+    }
+    if (tcc_ir_op_is_mac(q->op) && tcc_ir_op_accum_vreg(ir, q) == vr)
+      return 1;
+    if (irop_config[q->op].has_dest) {
+      IROperand d = tcc_ir_op_get_dest(ir, q);
+      if (irop_get_vreg(d) == vr &&
+          (d.is_lval || q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
+           q->op == TCCIR_OP_STORE_POSTINC))
+        return 1;
+    }
+  }
+  return 0;
 }
 
 /* Header phi with constant latch operand and no in-loop use: all uses are post-loop. */
@@ -543,7 +597,7 @@ static int rewrite_loop_exit_phis(IRSSAOptCtx *ctx, IRLoop *loop)
       }
       int uidx = use->idx;
       IRQuadCompact *uq = &ir->compact_instructions[uidx];
-      int rewritten_here = dl_subst_uses(ir, uq, phi->dest_vreg, imm_op, 1);
+      int rewritten_here = dl_subst_uses(ir, uq, phi->dest_vreg, imm_op);
       if (rewritten_here) {
         vi->uses[u] = vi->uses[--vi->use_count];
         rewrote++;
@@ -636,7 +690,7 @@ static int try_kill_loop_body(IRSSAOptCtx *ctx, IRLoop *loop)
   if (jpf_idx + 1 < ir->next_instruction_index)
     body_first_block = cfg->instr_to_block[jpf_idx + 1];
   if (body_first_block >= 0 && body_first_block != header_block &&
-      body_first_block != exit_target /* never the exit block */)
+      body_first_block != cfg->instr_to_block[exit_target] /* never the exit block */)
     ssa_drop_phi_edge(ctx, header_block, body_first_block);
   if (latch_block >= 0)
     ssa_drop_phi_edge(ctx, latch_block, header_block);
@@ -713,6 +767,12 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
       }
     }
     if (reject) continue;
+    /* A post-loop use dl_subst_uses cannot rewrite (address, deref,
+     * accumulator) would keep naming the phi once its latch operand
+     * is dropped -- and dropping that edge affects every header phi,
+     * so the whole rewrite must bail, not just this candidate. */
+    if (dl_phi_has_unrewritable_post_loop_use(ir, loop, hi, phi->dest_vreg))
+      return 0;
 
     if (num_cands >= MAX_CANDS) return 0;
     cands[num_cands].phi      = phi;
@@ -741,11 +801,8 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
 
   /* num_cands SELECT slots plus one JUMP slot, all inside the body from jpf_idx. */
   int needed = num_cands + 1;
-  if (info->jpf_idx + needed - 1 > hi) {
-    fprintf(stderr, "[DLOOPG] not enough slots: jpf=%d needed=%d hi=%d\n",
-            info->jpf_idx, needed, hi);
+  if (info->jpf_idx + needed - 1 > hi)
     return 0;
-  }
 
   /* No body TEMP may escape -- the overwritten slots die too; phi-uses at any in-loop block are ok. */
   for (int idx = info->jpf_idx + 1; idx <= hi; idx++) {
@@ -805,7 +862,7 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
   if (info->jpf_idx + 1 < ir->next_instruction_index)
     body_first_block = cfg->instr_to_block[info->jpf_idx + 1];
   if (body_first_block >= 0 && body_first_block != info->header_block &&
-      body_first_block != exit_target)
+      body_first_block != cfg->instr_to_block[exit_target])
     ssa_drop_phi_edge(ctx, info->header_block, body_first_block);
   if (info->latch_block >= 0)
     ssa_drop_phi_edge(ctx, info->latch_block, info->header_block);
@@ -866,7 +923,7 @@ static int rewrite_loop_exit_phis_guarded(IRSSAOptCtx *ctx, IRLoop *loop, LoopEn
       IRSSAUse use = old_vi->uses[u];
       if (use.kind != SSA_USE_INSTR) { u++; continue; }
       IRQuadCompact *uq = &ir->compact_instructions[use.idx];
-      int rewrote = dl_subst_uses(ir, uq, cands[i].phi->dest_vreg, new_op, 0);
+      int rewrote = dl_subst_uses(ir, uq, cands[i].phi->dest_vreg, new_op);
       if (rewrote) {
         old_vi->uses[u] = old_vi->uses[--old_vi->use_count];
         if (new_vi)
@@ -1273,7 +1330,9 @@ static int try_kill_rotated_loop(IRSSAOptCtx *ctx, IRLoop *loop)
       continue;
     if (!irop_is_immediate(step_op) || !dl_operand_is_int(step_op))
       continue;
-    if (irop_get_imm64_ex(ir, step_op) <= 0)
+    /* A longer step can jump over the bound and wrap round. */
+    const int64_t step = irop_get_imm64_ex(ir, step_op);
+    if (step <= 0 || (step != 1 && ir->may_not_end))
       continue;
 
     going_up = (dq->op == TCCIR_OP_ADD);

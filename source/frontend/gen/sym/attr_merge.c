@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -26,7 +27,9 @@
 /* Merge symbol attributes.  */
 void merge_symattr(struct SymAttr *sa, struct SymAttr *sa1)
 {
-  if (sa1->aligned && !sa->aligned)
+  /* A re-declaration's aligned keeps the largest of all declarations of
+     the name, as gcc does (a later smaller one must not lower it). */
+  if (sa1->aligned > sa->aligned)
     sa->aligned = sa1->aligned;
   sa->packed |= sa1->packed;
   sa->weak |= sa1->weak;
@@ -70,6 +73,8 @@ void merge_funcattr(struct FuncAttr *fa, struct FuncAttr *fa1)
     fa->func_pure = 1;
   if (fa1->func_leaf)
     fa->func_leaf = 1;
+  if (fa1->func_returns_twice)
+    fa->func_returns_twice = 1;
   if (fa1->func_sys_decl)
     fa->func_sys_decl = 1;
   if (fa1->func_const)
@@ -94,17 +99,135 @@ void merge_attr(AttributeDef *ad, AttributeDef *ad1)
   if (ad1->alias_target)
     ad->alias_target = ad1->alias_target;
   if (ad1->asm_label)
+  {
     ad->asm_label = ad1->asm_label;
+    ad->asm_label_written |= ad1->asm_label_written;
+  }
   if (ad1->attr_mode)
     ad->attr_mode = ad1->attr_mode;
   ad->attr_unused |= ad1->attr_unused;
   if (ad1->vector_size)
     ad->vector_size = ad1->vector_size;
+  if (ad1->has_ctor_prio)
+    ad->ctor_prio = ad1->ctor_prio, ad->has_ctor_prio = 1;
+  if (ad1->has_dtor_prio)
+    ad->dtor_prio = ad1->dtor_prio, ad->has_dtor_prio = 1;
 }
 
 /* The function type a declaration's own declarator built (decl.c sets it
  * around external_sym): no typedef or other declaration holds it. */
 Sym *patch_own_functype;
+
+/* Where a file-scope name was last declared: so a redefinition error can
+ * name the declaration it conflicts with, as gcc does ("previous declaration
+ * of 'f' was here" at the earlier place).  Keyed by token, as a file-scope
+ * name is one symbol (typesig.c keeps places the same way), and kept apart
+ * from sym_facts: this is reached for every global, most of which say
+ * nothing else, and a SymLocalFacts is a hundred bytes. */
+typedef struct DeclPlace
+{
+  int v;            /* 0: a free slot */
+  const char *file; /* interned (tcc_diag_file) */
+  int line;
+} DeclPlace;
+
+static DeclPlace *dp_locs;
+static int dp_n, dp_cap; /* dp_cap a power of 2 */
+
+static DeclPlace *dp_loc(int v, int add)
+{
+  unsigned h;
+  if (!dp_cap)
+  {
+    if (!add)
+      return NULL;
+    dp_cap = 64;
+    dp_locs = tcc_mallocz(dp_cap * sizeof *dp_locs);
+  }
+  for (h = (unsigned)v * 2654435761u;; h++)
+  {
+    DeclPlace *l = &dp_locs[h & (dp_cap - 1)];
+    if (l->v == v)
+      return l;
+    if (!l->v)
+    {
+      if (!add)
+        return NULL;
+      if (2 * (dp_n + 1) > dp_cap)
+      {
+        DeclPlace *old = dp_locs;
+        int i, n = dp_cap;
+        dp_cap *= 2;
+        dp_locs = tcc_mallocz(dp_cap * sizeof *dp_locs);
+        for (i = 0; i < n; i++)
+          if (old[i].v)
+          {
+            unsigned g = (unsigned)old[i].v * 2654435761u;
+            while (dp_locs[g & (dp_cap - 1)].v)
+              g++;
+            dp_locs[g & (dp_cap - 1)] = old[i];
+          }
+        tcc_free(old);
+        return dp_loc(v, add);
+      }
+      dp_n++;
+      l->v = v;
+      return l;
+    }
+  }
+}
+
+/* The place of the declaration before this one of V, and this one's place:
+ * external_sym() is called for the declaration being parsed, so what was
+ * recorded there is the one a redefinition error conflicts with. */
+static int dp_prev_v, dp_prev_line;
+static const char *dp_prev_file;
+
+void decl_place_here(int v)
+{
+  BufferedFile *f = file;
+  DeclPlace *l;
+  int line;
+  const char *fn;
+  while (f && f->filename[0] == ':' && f->prev)
+    f = f->prev;
+  if (!f || local_scope || v <= 0 || (v & (SYM_STRUCT | SYM_FIELD)) || v >= SYM_FIRST_ANOM)
+    return;
+  line = f->line_num - ((tok_flags & TOK_FLAG_BOL) && !macro_ptr);
+  fn = tcc_diag_file(NULL);
+  if (line <= 0 || !fn)
+    return;
+  l = dp_loc(v, 1);
+  if (l->line == line && l->file == fn)
+    return; /* the same declaration, met again: keep what we captured */
+  if (l->line > 0)
+    dp_prev_v = v, dp_prev_line = l->line, dp_prev_file = l->file;
+  l->file = fn;
+  l->line = line;
+}
+
+void decl_place_free(void)
+{
+  tcc_free(dp_locs);
+  dp_locs = NULL;
+  dp_prev_file = NULL;
+  dp_prev_v = dp_prev_line = 0;
+  dp_n = dp_cap = 0;
+}
+
+/* The note that follows a redefinition error: where the declaration it
+ * conflicts with was.  error1 emits what tcc_fixit_next() leaves after the
+ * diagnostic it prints (the error raises before any note of ours could run)
+ * and names the file tcc_fixit_next_at() gives for that note. */
+static void tcc_note_prev_decl(int v)
+{
+  static char prev_note[128]; /* read while error1 still runs */
+  if (dp_prev_v != v || dp_prev_line <= 0 || !dp_prev_file)
+    return; /* nothing was recorded before this declaration */
+  snprintf(prev_note, sizeof prev_note, "previous declaration of '%s' was here", get_tok_str(v, NULL));
+  tcc_fixit_next(dp_prev_line, NULL, 0, NULL, prev_note);
+  tcc_fixit_next_at(dp_prev_file); /* its note names that file, not this one */
+}
 
 /* Whether SRC marks a parameter nonnull that DST does not. */
 static int param_nonnull_missing(Sym *dst, Sym *src)
@@ -151,7 +274,7 @@ static const char *yasc_level_diff(CType *a, CType *b)
   if (d & (YASC_OWNED | YASC_VIEW))
     return "owned / view";
   if (d & YASC_MAYBE)
-    return "maybe";
+    return "? (may be null)";
   if (d & YASC_OUT)
     return "out";
   /* in (the default: a const target) or inout */
@@ -171,7 +294,7 @@ static const char *yasc_level_diff(CType *a, CType *b)
 }
 
 /* ... at every pointer level of a declared type */
-static const char *yasc_contract_diff(CType *a, CType *b)
+const char *yasc_contract_diff(CType *a, CType *b)
 {
   for (int depth = 0; depth < 8; depth++)
   {
@@ -198,7 +321,12 @@ static void yasc_redecl_check(Sym *sym, CType *type)
   if ((w = yasc_contract_diff(&o->type, &n->type)))
     tcc_error("'%s' is declared again with another yasc contract: the result differs in %s", name, w);
   for (po = sym_first(o), pn = sym_first(n); po && pn; po = po->next, pn = pn->next, i++)
-    if ((w = yasc_contract_diff(&po->type, &pn->type)))
+    if ((w = yasc_contract_diff(&po->type, &pn->type)) ||
+        (!((po->yasc | pn->yasc) & YASC_PARAM_C) && ((po->yasc ^ pn->yasc) & YASC_PARAM_OUTMAYBE) &&
+         (type_yasc(&po->type) & YASC_OUT) && (w = "?out / out (whether every return writes it)")) ||
+        (((po->yasc ^ pn->yasc) & (YASC_PARAM_OK0 | YASC_PARAM_OKGE)) &&
+         (w = "takes(..., ok: ...) (which status means it was taken)")) ||
+        (((po->yasc ^ pn->yasc) & YASC_PARAM_SEL) && (w = "whether it chooses the result ('? borrows(...) :')")))
     {
       int v = pn->v & ~SYM_FIELD;
       if (v >= TOK_UIDENT)
@@ -208,7 +336,64 @@ static void yasc_redecl_check(Sym *sym, CType *type)
     }
 }
 
+/* A yasc definition against a declaration written in regular C (a header's
+   prototype): their parameters have the same C type, so the error says only
+   "incompatible", which reads as though the two lines were the same.  They
+   are not: a bare pointer in yasc is `in`, its target is read, while a C
+   parameter is written through.  Says which parameter has to say inout, and
+   how it would be written. */
+static void yasc_c_param_note(Sym *sym, CType *type)
+{
+  static char note[256]; /* read while error1 still runs */
+  Sym *o = sym->type.ref, *n = type->ref, *po, *pn;
+  int i = 1;
+  if (!o || !n)
+    return;
+  for (po = sym_first(o), pn = sym_first(n); po && pn; po = po->next, pn = pn->next, i++)
+  {
+    CType *a = &po->type, *b = &pn->type;
+    if ((a->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || (b->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR || !a->ref || !b->ref)
+      continue;
+    if ((a->ref->type.t & VT_BTYPE) != (b->ref->type.t & VT_BTYPE) ||
+        ((a->ref->type.t & VT_BTYPE) == VT_STRUCT && a->ref->type.ref != b->ref->type.ref))
+      continue; /* the C types really differ: the plain error says that well */
+    if ((type_yasc(a) & (YASC_OWNED | YASC_VIEW)) || !(type_yasc(b) & YASC_VIEW))
+      continue; /* only a yasc pointer against a regular-C one says this */
+    if (!((b->ref->type.t & VT_CONSTANT) && !(a->ref->type.t & VT_CONSTANT)))
+      continue; /* `in` (its target is read) against C, which writes it */
+    {
+      int v = pn->v & ~SYM_FIELD;
+      if (v >= TOK_UIDENT)
+      {
+        snprintf(note, sizeof note,
+                 "the yasc definition does not match the regular-C declaration: parameter %d ('%s') reads what it"
+                 " points at, the C one writes it: write 'inout' for its type",
+                 i, get_tok_str(v, NULL));
+        tcc_note_next(0, NULL, note);
+        return;
+      }
+    }
+  }
+}
+
 /* Merge some type attributes.  */
+/* A program's sprintf / vsprintf that its C library header declares too
+ * (chk_implicit_call): declared again it is taken for the program's own; calls
+ * already checked as the library's when it is defined are said. */
+static void fortify_own_function(Sym *sym, CType *type)
+{
+  const SymLocalFacts *f = sym_facts_peek(sym);
+  if (f && f->fort_called && !(type->t & VT_EXTERN))
+    tcc_warning("'%s' is defined after calls that -ffortify checked as the C library's: declare it before them",
+                get_tok_str(sym->v, NULL));
+  if (sym->type.ref->f.func_sys_decl && !type->ref->f.func_sys_decl)
+  {
+    const char *name = get_tok_str(sym->v, NULL);
+    if (!strcmp(name, "sprintf") || !strcmp(name, "vsprintf"))
+      sym_facts(sym)->fort_own = 1;
+  }
+}
+
 static void patch_type(Sym *sym, CType *type)
 {
   int old_rewritten_extern_inline = 0;
@@ -218,8 +403,15 @@ static void patch_type(Sym *sym, CType *type)
     old_rewritten_extern_inline = sym->type.ref->f.func_rewritten_extern_inline;
   if ((type->t & VT_BTYPE) == VT_FUNC && type->ref)
     new_rewritten_extern_inline = type->ref->f.func_rewritten_extern_inline;
+  if ((sym->type.t & VT_BTYPE) == VT_FUNC && (type->t & VT_BTYPE) == VT_FUNC && sym->type.ref && type->ref)
+    fortify_own_function(sym, type);
 
-  if (!(type->t & VT_EXTERN) || IS_ENUM_VAL(sym->type.t))
+  /* IS_ENUM_VAL also matches VT_ASM_FUNC: an asm symbol typed `.type f,
+     %function` carries the enum constant's bits.  Such a symbol is not a
+     defined enum constant -- the label has cleared its VT_EXTERN -- and a
+     C declaration of it must merge, not be refused as a redefinition
+     (docs/bugs/asm-type-function-then-c-declaration-redefinition.md). */
+  if (!(type->t & VT_EXTERN) || (IS_ENUM_VAL(sym->type.t) && !IS_ASM_SYM(sym)))
   {
     if (!(sym->type.t & VT_EXTERN))
     {
@@ -228,9 +420,27 @@ static void patch_type(Sym *sym, CType *type)
          inline, or static inline).  Another rewritten extern-inline is still
          a duplicate definition and must be rejected. */
       if (old_rewritten_extern_inline && !new_rewritten_extern_inline)
+      {
         sym->type.t &= ~(VT_STATIC | VT_INLINE);
+        /* the replaced body is no longer what a call may expand */
+        for (int i = 0; i < tcc_state->nb_inline_fns; i++)
+        {
+          InlineFunc *replaced = tcc_state->inline_fns[i];
+          if (replaced->sym != sym)
+            continue;
+          replaced->sym = NULL;
+          if (replaced->func_str)
+            tok_str_free(replaced->func_str);
+          replaced->func_str = NULL;
+        }
+        sym->type.ref->f.func_auto_inline = 0;
+        sym->type.ref->f.func_eval_only_inline = 0;
+      }
       else
+      {
+        tcc_note_prev_decl(sym->v);
         tcc_error("redefinition of '%s'", get_tok_str(sym->v, NULL));
+      }
     }
     sym->type.t &= ~VT_EXTERN;
   }
@@ -248,11 +458,24 @@ static void patch_type(Sym *sym, CType *type)
       sym->r |= VT_LVAL;
   }
 
+  Sym *capi_old = NULL, *capi_new = NULL, *yapi_old = NULL, *yapi_new = NULL;
   /* first: a yasc difference also makes the C types differ (in / out) */
   if ((sym->type.t & VT_BTYPE) == VT_FUNC && (type->t & VT_BTYPE) == VT_FUNC)
+  {
     yasc_redecl_check(sym, type);
+    capi_old = yasc_capi_of(sym->type.ref);
+    capi_new = yasc_capi_of(type->ref);
+    yapi_old = yasc_capi_yasc_type(sym->type.ref);
+    yapi_new = yasc_capi_yasc_type(type->ref);
+  }
   if (!is_compatible_types(&sym->type, type))
   {
+    /* a regular-C declaration of a function whose yasc one says c_api(...):
+       the C type it says (decl/c_api.c) */
+    if ((capi_old || capi_new) && (type->t & VT_BTYPE) == VT_FUNC && yasc_capi_redecl(sym, type))
+      return;
+    tcc_note_prev_decl(sym->v); /* first: it clears a note not yet asked for */
+    yasc_c_param_note(sym, type);
     tcc_error("incompatible types for redefinition of '%s'", get_tok_str(sym->v, NULL));
   }
   else if ((sym->type.t & VT_BTYPE) == VT_FUNC)
@@ -331,6 +554,8 @@ static void patch_type(Sym *sym, CType *type)
       else
         sym->type.ref = type->ref;
     }
+    if (capi_old || capi_new || yapi_old || yapi_new)
+      yasc_capi_merge(sym, capi_old, capi_new, yapi_old, yapi_new);
   }
   else
   {
@@ -365,6 +590,8 @@ void patch_storage(Sym *sym, AttributeDef *ad, CType *type)
    * type information (func_type, func_args). */
   if (ad->asm_label)
     sym->asm_label = ad->asm_label;
+  if (ad->asm_label_written)
+    sym_facts(sym)->aliased = 1;
   update_storage(sym);
 }
 
@@ -460,6 +687,9 @@ Sym *external_sym(int v, CType *type, int r, AttributeDef *ad)
       s1->sys_globals[v >> 3] |= 1 << (v & 7);
     }
   }
+  /* remember where this declaration of a file-scope name is: a later one
+     that does not match says which one it conflicts with */
+  decl_place_here(v);
   if (!s)
   {
     /* push forward reference */
@@ -472,6 +702,8 @@ Sym *external_sym(int v, CType *type, int r, AttributeDef *ad)
      * static pure function called through a separate `U f`). The declaration
      * merges them into type.ref->f, which is where the readers look. */
     s->asm_label = ad->asm_label;
+    if (ad->asm_label_written)
+      sym_facts(s)->aliased = 1;
     s->type.ref = type->ref;
     /* copy type to the global stack */
     if (local_stack)
@@ -514,15 +746,51 @@ static Sym *find_global_alias_target_sym(int target_tok)
  * TU.  Installed as tcc_ir_sym_canonicalizer by tccgen_init. */
 Sym *canonical_global_sym(Sym *sym)
 {
-  if (!sym || sym->c <= 0 || sym->v < TOK_IDENT || sym->v >= SYM_FIRST_ANOM)
+  if (!sym)
+    return sym;
+  /* An alias names its target object: follow __attribute__((alias))
+   * links, recorded on the alias Sym by apply_alias_attribute, so a
+   * symref through an alias and one through the target carry the same
+   * Sym.  Only data objects: a function alias keeps its own Sym (its
+   * calls go through the adapter resolve_alias_symbol already made). */
+  for (int depth = 0; depth < 16; depth++)
+  {
+    const SymLocalFacts *f = sym_facts_get(sym);
+    Sym *target;
+    if (!f->alias_target_tok)
+      break;
+    target = f->alias_target;
+    if (!target)
+      target = find_global_alias_target_sym(f->alias_target_tok);
+    if (!target || target == sym || (target->type.t & VT_BTYPE) == VT_FUNC)
+      break;
+    sym = target;
+  }
+  if (sym->v < TOK_IDENT || sym->v >= SYM_FIRST_ANOM)
     return sym;
   TokenSym *ts = table_ident[sym->v - TOK_IDENT];
   if (!ts || SYM_IS_PARKED(ts->sym_identifier))
     return sym;
   Sym *best = sym;
   for (Sym *p = ts->sym_identifier; p; p = p->prev_tok)
-    if (p->c == sym->c && p->sym_scope == 0 && p->type.t == sym->type.t)
+  {
+    if (p->sym_scope != 0 || p->type.t != sym->type.t)
+      continue;
+    if (sym->c > 0)
+    {
+      if (p->c == sym->c)
+        best = p;
+    }
+    else if ((sym->type.t & VT_BTYPE) != VT_FUNC && (sym->type.t & VT_EXTERN))
+    {
+      /* No ELF index yet: external_sym made the file-scope Sym before
+         * copying it onto local_stack for a block-scope `extern`, so the
+         * copies share the file-scope one's name and type, not a `c`.
+         * A static local hiding the name is not VT_EXTERN and has c > 0
+         * before any use, so it never reaches this branch as `sym`. */
       best = p;
+    }
+  }
   return best;
 }
 
@@ -540,10 +808,16 @@ static int resolve_alias_symbol(Sym *alias_sym, int target_tok, int report_error
     goto not_found;
 
   esym = elfsym(target_sym);
-  if (!esym || esym->st_shndx == SHN_UNDEF)
+  /* A tentative definition waits in COMMON until the end of the TU gives it a
+   * section (finalize_tentative_definitions, which runs before
+   * resolve_pending_aliases).  While it waits there is no address to alias to:
+   * copying COMMON would make the alias a common symbol of its own, a second
+   * object.  Leave it pending, and resolve it once the target is placed.  */
+  if (!esym || esym->st_shndx == SHN_UNDEF || esym->st_shndx == SHN_COMMON)
     goto not_found;
 
   put_extern_sym2(alias_sym, esym->st_shndx, esym->st_value, esym->st_size, 1);
+  target_sym->a.addrtaken = 1; /* written by another name: no fold of its value */
   return 1;
 
 not_found:
@@ -572,6 +846,15 @@ void apply_alias_attribute(Sym *alias_sym, int target_tok)
   if (alias_sym->a.regpair_ret == REGPAIR_RET_UNKNOWN)
     alias_sym->a.regpair_ret = REGPAIR_RET_NO;
   unused_alias_target(target_tok); /* named: not unused */
+  sym_facts(alias_sym)->aliased = 1;
+  /* Record the link even when resolution is deferred (target not placed
+   * yet): canonical_global_sym resolves the token lazily, when the
+   * alias is actually used. */
+  sym_facts(alias_sym)->alias_target_tok = target_tok;
+  Sym *target = find_global_alias_target_sym(target_tok);
+  sym_facts(alias_sym)->alias_target = target;
+  if (target)
+    target->a.addrtaken = 1; /* written by another name: no fold of its value */
   if (!resolve_alias_symbol(alias_sym, target_tok, 0))
     queue_alias_symbol(alias_sym, target_tok);
 }

@@ -3,9 +3,19 @@
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
- *  This library is free software; you can redistribute it and/or
- *  modify it under the terms of the GNU Lesser General Public
- *  License as published by the Free Software Foundation.
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -29,101 +39,18 @@ typedef struct {
   IROperand       src2;
 } OptDslPair;
 
-/* vreg info of spec.link's single-def TEMP producer, or NULL on any spec mismatch. */
-static inline IRSSAVregInfo *opt_dsl_pair_find(IRSSAOptCtx *ctx, int i, IROptPairSpec spec)
-{
-  TCCIRState *ir = ctx->ir;
-  IRQuadCompact *q = &ir->compact_instructions[i];
-  IROperand linked = (spec.link == IR_PAIR_DEF_OF_SRC2)
-                       ? tcc_ir_op_get_src2(ir, q)
-                       : tcc_ir_op_get_src1(ir, q);
-  int32_t vr = irop_get_vreg(linked);
-  if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-    return NULL;
-  if (linked.is_lval || linked.tag != IROP_TAG_VREG)
-    return NULL;
-  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vr);
-  if (!vi || vi->def_instr < 0 || vi->def_count > 1)
-    return NULL;
-  if (spec.single_use && vi->use_count != 1)
-    return NULL;
-  if (spec.op >= 0 && ir->compact_instructions[vi->def_instr].op != spec.op)
-    return NULL;
-  return vi;
-}
-
-/* opt_dsl_pair_find, with the producer's index, opcode and operands in *out. */
-static inline int opt_dsl_pair_match(IRSSAOptCtx *ctx, int i,
-                                     IROptPairSpec spec, OptDslPair *out)
-{
-  IRSSAVregInfo *vi = opt_dsl_pair_find(ctx, i, spec);
-  if (!vi)
-    return 0;
-  TCCIRState *ir = ctx->ir;
-  IRQuadCompact *def = &ir->compact_instructions[vi->def_instr];
-  out->idx  = vi->def_instr;
-  out->op   = def->op;
-  out->vi   = vi;
-  out->dest = tcc_ir_op_get_dest(ir, def);
-  out->src1 = tcc_ir_op_get_src1(ir, def);
-  out->src2 = tcc_ir_op_get_src2(ir, def);
-  return 1;
-}
-
-/* i now reads new_linked instead of producer pidx; delete_second NOPs the producer, else drops one use edge. */
-OPT_DSL_OUTLINE static inline void opt_dsl_pair_release(IRSSAOptCtx *ctx, int i, IRSSAVregInfo *pvi, int pidx,
-                                        IROperand new_linked, int delete_second)
-{
-  IRSSAVregInfo *nvi = ssa_opt_vinfo(ctx, irop_get_vreg(new_linked));
-  if (delete_second) {
-    pvi->use_count = 0;
-    ssa_opt_nop_instr(ctx, pidx);
-  } else {
-    ssa_opt_remove_use_instr(pvi, i);
-  }
-  if (nvi)
-    ssa_opt_add_use_instr(nvi, i);
-}
-
-static inline void opt_dsl_pair_retire(IRSSAOptCtx *ctx, int i,
-                                       const OptDslPair *p,
-                                       IROperand new_linked, int delete_second)
-{
-  opt_dsl_pair_release(ctx, i, p->vi, p->idx, new_linked, delete_second);
-}
-
-/* Drop instruction i's use edge for *op's vreg (no-op unless a tracked TEMP). */
-OPT_DSL_OUTLINE static inline void opt_dsl_drop_use(IRSSAOptCtx *ctx, const IROperand *op, int i)
-{
-  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, irop_get_vreg(*op));
-  if (vi)
-    ssa_opt_remove_use_instr(vi, i);
-}
-
-/* Add a use edge for a plain (non-sym) vreg operand *op consumed by instruction i. */
-OPT_DSL_OUTLINE static inline void opt_dsl_add_use(IRSSAOptCtx *ctx, const IROperand *op, int i)
-{
-  if (op->tag != IROP_TAG_VREG || irop_is_sym(*op))
-    return;
-  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, irop_get_vreg(*op));
-  if (vi)
-    ssa_opt_add_use_instr(vi, i);
-}
-
 typedef int (*OptDslSSARule)(IRSSAOptCtx *ctx, int i);
 
-/* Run rules against instruction i in table order until one fires — the chain
- * body for ops whose generator is a sequence of OPT_GEN_SSA dispatches. */
-static inline int opt_dsl_chain(IRSSAOptCtx *ctx, int i,
-                                const OptDslSSARule *rules, int count)
-{
-  for (int r = 0; r < count; r++) {
-    int c = rules[r](ctx, i);
-    if (c)
-      return c;
-  }
-  return 0;
-}
+/* Out-of-line SSA DSL runtime helpers (defined in source/opt/ssa/engine/use_def.c). */
+IRSSAVregInfo *opt_dsl_pair_find(IRSSAOptCtx *ctx, int i, IROptPairSpec spec);
+int opt_dsl_pair_match(IRSSAOptCtx *ctx, int i, IROptPairSpec spec, OptDslPair *out);
+void opt_dsl_pair_release(IRSSAOptCtx *ctx, int i, IRSSAVregInfo *pvi, int pidx,
+                          IROperand new_linked, int delete_second);
+void opt_dsl_pair_retire(IRSSAOptCtx *ctx, int i, const OptDslPair *p,
+                         IROperand new_linked, int delete_second);
+void opt_dsl_drop_use(IRSSAOptCtx *ctx, const IROperand *op, int i);
+void opt_dsl_add_use(IRSSAOptCtx *ctx, const IROperand *op, int i);
+int opt_dsl_chain(IRSSAOptCtx *ctx, int i, const OptDslSSARule *rules, int count);
 
 /* PAIR(...) — after MATCH, bind the SSA def of a source operand (pidx/pop/pvi) or bail the dispatch. */
 #define PAIR(...) \

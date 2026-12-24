@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -23,6 +33,10 @@ const IRRegistersConfig irop_config[] = {
     [TCCIR_OP_MLA] = {1, 1, 1},  /* MLA has accumulator as extra operand at pool[operand_base+3] */
     [TCCIR_OP_UMULL] = {1, 1, 1},
     [TCCIR_OP_UMAAL] = {1, 1, 1},  /* accum (both addends) at pool[operand_base+3], as MLA */
+    [TCCIR_OP_SMULBB] = {1, 1, 1}, [TCCIR_OP_SMULBT] = {1, 1, 1},
+    [TCCIR_OP_SMULTB] = {1, 1, 1}, [TCCIR_OP_SMULTT] = {1, 1, 1},
+    [TCCIR_OP_SMLABB] = {1, 1, 1}, [TCCIR_OP_SMLABT] = {1, 1, 1}, /* accum at pool[operand_base+3] */
+    [TCCIR_OP_SMLATB] = {1, 1, 1}, [TCCIR_OP_SMLATT] = {1, 1, 1},
     [TCCIR_OP_SMULL] = {1, 1, 1},
     [TCCIR_OP_DIV] = {1, 1, 1},
     [TCCIR_OP_UMOD] = {1, 1, 1},
@@ -63,6 +77,8 @@ const IRRegistersConfig irop_config[] = {
     /* Floating point operations */
     [TCCIR_OP_FADD] = {1, 1, 1}, [TCCIR_OP_FSUB] = {1, 1, 1}, [TCCIR_OP_FMUL] = {1, 1, 1}, [TCCIR_OP_FDIV] = {1, 1, 1},
     [TCCIR_OP_FMIN] = {1, 1, 1}, [TCCIR_OP_FMAX] = {1, 1, 1},
+    /* accum at pool[operand_base+3], as MLA */
+    [TCCIR_OP_FMA] = {1, 1, 1}, [TCCIR_OP_FMS] = {1, 1, 1}, [TCCIR_OP_FNMS] = {1, 1, 1},
     [TCCIR_OP_FNEG] = {1, 1, 0}, /* unary: src1=input, dest */
     [TCCIR_OP_FCMP] = {0, 1, 1},
     /* Floating point conversion operations */
@@ -92,8 +108,10 @@ const IRRegistersConfig irop_config[] = {
     [TCCIR_OP_CALLSEQ_BEGIN] = {0, 1, 1}, [TCCIR_OP_CALLARG_REG] = {0, 1, 1}, [TCCIR_OP_CALLARG_STACK] = {0, 1, 1},
     [TCCIR_OP_CALLSEQ_END] = {0, 1, 1},
 
-    /* Init chain slot: src1 carries the chain slot symbol (SYMREF), no vreg */
-    [TCCIR_OP_INIT_CHAIN_SLOT] = {0, 1, 1}, /* src2: IMM chain level (nested_chain_level) */
+    /* A nested function's trampoline, written into this frame: dest = its
+     * address, src1 = the nested function (SYMREF), src2 = IMM block frame
+     * offset * 256 + chain level (nested_chain_level) */
+    [TCCIR_OP_INIT_CHAIN_SLOT] = {1, 1, 1},
     [TCCIR_OP_SET_CHAIN] = {0, 1, 0},       /* src1: IMM chain level (nested_chain_level) */
     /* No-operation */
     [TCCIR_OP_NOP] = {0, 0, 0},
@@ -129,6 +147,7 @@ const IRRegistersConfig irop_config[] = {
     [TCCIR_OP_RBIT] = {1, 1, 0},
     [TCCIR_OP_REV] = {1, 1, 0},
     [TCCIR_OP_REV16] = {1, 1, 0},
+    [TCCIR_OP_REV64] = {1, 1, 0},
     /* __builtin_return_address(0): dest only */
     [TCCIR_OP_RETURN_ADDRESS] = {1, 0, 0},
 }

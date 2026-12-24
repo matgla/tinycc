@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -53,6 +54,19 @@ static void ovf_cmp(int op)
 {
   gen_op(op);
   gv(RC_INT);
+}
+
+/* A compare whose result the sequence keeps while it emits the next one.  On
+ * LP64 a 64-bit compare stays in the CPU flags (VT_CMP) until used, and the
+ * next compare overwrote them: `(a == 0) + 2 * (a == -1)` read the second
+ * result twice and divided by zero (x86_64).  ARM lowers 64-bit compares to
+ * a value at once, and keeps its code unchanged. */
+static void ovf_cmp_keep(int op)
+{
+  gen_op(op);
+#if PTR_SIZE == 8
+  gv(RC_INT);
+#endif
 }
 
 /* x -> (x < 0) for a 64-bit pattern x. */
@@ -358,7 +372,106 @@ static int ovf_needs_exact(int res_bt, int res_unsigned, int arith_tok, int type
   return mism;
 }
 
+/* bool and enumerations included: what the generic builtins take as operands. */
+static int ovf_is_integer(const CType *type)
+{
+  int bt = type->t & VT_BTYPE;
+  return bt == VT_BOOL || bt == VT_BYTE || bt == VT_SHORT || bt == VT_INT || bt == VT_LLONG;
+}
+
+/* vtop[-1] and vtop[0] */
+static void ovf_check_operands(void)
+{
+  if (!ovf_is_integer(&vtop[-1].type) || !ovf_is_integer(&vtop[0].type))
+    tcc_error("operand of an overflow builtin must have an integer type");
+}
+
+static void ovf_check_result_pointer(const CType *type)
+{
+  const CType *res;
+
+  if ((type->t & VT_BTYPE) != VT_PTR)
+    tcc_error("third argument to overflow builtin must be a pointer");
+  res = pointed_type((CType *)type);
+  if (!ovf_is_integer(res) || (res->t & VT_BTYPE) == VT_BOOL || IS_ENUM(res->t))
+    tcc_error("third argument to overflow builtin must point to an integer type other than bool and enumerations");
+  if (res->t & VT_CONSTANT)
+    tcc_error("third argument to overflow builtin points to a const object");
+}
+
+/* a  b  res_ptr: the typed builtins' operands, converted to `type`. */
+static void ovf_convert_operands(const CType *type)
+{
+  CType t = *type;
+
+  t.t &= ~(VT_CONSTANT | VT_VOLATILE);
+  vrott(3); /* res_ptr  a  b */
+  gen_assign_cast(&t);
+  vswap();
+  gen_assign_cast(&t);
+  vswap();
+  vrott(3);
+  vrott(3); /* a  b  res_ptr */
+}
+
 /* Extracted from unary() to reduce stack frame size. */
+/* An integer constant operand's value as an int64 (a 64-bit unsigned one above INT64_MAX is not one). */
+static int ovf_const_operand(const SValue *sv, int64_t *out)
+{
+  const int bt = sv->type.t & VT_BTYPE;
+  int bits;
+  uint64_t v;
+  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST || (sv->type.t & VT_BITFIELD))
+    return 0;
+  bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_INT ? 32 : bt == VT_LLONG ? 64 : bt == VT_BOOL ? 8 : 0;
+  if (!bits)
+    return 0;
+  v = (uint64_t)sv->c.i;
+  if (bits < 64)
+  {
+    v &= ((uint64_t)1 << bits) - 1;
+    if (!(sv->type.t & VT_UNSIGNED) && (v >> (bits - 1)))
+      v |= ~(uint64_t)0 << bits;
+  }
+  else if ((sv->type.t & VT_UNSIGNED) && v > (uint64_t)INT64_MAX)
+    return 0;
+  *out = (int64_t)v;
+  return 1;
+}
+
+/* `__builtin_op_overflow_p(a, b, dummy)` of two integer constants, result type of W bits: whether it
+ * overflows, as 0 or 1 in *FLAG.  0 returned when the operands are not constants that fit (the run-time
+ * path then handles it).  A constant expression needs this: the run-time path keeps its operands in
+ * temporaries. */
+static int ovf_const_fold(int arith_tok, int res_unsigned, int w, int *flag)
+{
+  int64_t x, y, r;
+  uint64_t mask = w >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << w) - 1;
+  int ov;
+  if (!ovf_const_operand(&vtop[-1], &x) || !ovf_const_operand(&vtop[0], &y))
+    return 0;
+  ov = arith_tok == '+' ? __builtin_add_overflow(x, y, &r)
+       : arith_tok == '-' ? __builtin_sub_overflow(x, y, &r) : __builtin_mul_overflow(x, y, &r);
+  if (!res_unsigned)
+  {
+    const int64_t hi = (int64_t)(mask >> 1);
+    *flag = ov || r > hi || r < -hi - 1;
+    return 1;
+  }
+  if (ov)
+  {
+    uint64_t u;
+    if (x < 0 || y < 0 || arith_tok == '-')
+      return 0;
+    ov = arith_tok == '+' ? __builtin_add_overflow((uint64_t)x, (uint64_t)y, &u)
+                          : __builtin_mul_overflow((uint64_t)x, (uint64_t)y, &u);
+    *flag = ov || u > mask;
+    return 1;
+  }
+  *flag = r < 0 || (uint64_t)r > mask;
+  return 1;
+}
+
 void __attribute__((noinline)) unary_builtin_overflow(void)
 {
   switch (tok)
@@ -370,6 +483,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
   case TOK_builtin_uadd_overflow:
   case TOK_builtin_ssub_overflow:
   case TOK_builtin_usub_overflow:
+  case TOK_builtin_smul_overflow:
   case TOK_builtin_umul_overflow:
   {
     /* __builtin_{add,sub,mul}_overflow(a, b, *res) — type-generic
@@ -396,8 +510,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
     /* Stack: a  b  res_ptr */
 
-    if (!(vtop->type.t & VT_PTR))
-      tcc_error("third argument to overflow builtin must be a pointer");
+    ovf_check_result_pointer(&vtop->type);
     res_type = *pointed_type(&vtop->type);
     int res_bt = res_type.t & VT_BTYPE;
     int is_unsigned;
@@ -408,13 +521,18 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     case TOK_builtin_usub_overflow:
     case TOK_builtin_umul_overflow:
       is_unsigned = 1;
+      ovf_convert_operands(&res_type);
       break;
     case TOK_builtin_sadd_overflow:
     case TOK_builtin_ssub_overflow:
     case TOK_builtin_smul_overflow:
       is_unsigned = 0;
+      ovf_convert_operands(&res_type);
       break;
     default:
+      vtop--;
+      ovf_check_operands();
+      vtop++;
       is_unsigned = (res_type.t & VT_UNSIGNED) != 0;
       break;
     }
@@ -440,12 +558,14 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     {
       /* Stack: a  b  res_ptr -- the operands are vtop[-2], vtop[-1]. */
       vtop--;
-      int exact = ovf_needs_exact(res_bt, is_unsigned, arith_tok, res_bt == VT_LLONG && is_unsigned && op_tok == TOK_builtin_mul_overflow);
+      int is_bi = IS_BITINT(res_type.t);
+      int exact = is_bi || ovf_needs_exact(res_bt, is_unsigned, arith_tok, res_bt == VT_LLONG && is_unsigned && op_tok == TOK_builtin_mul_overflow);
       vtop++;
       if (exact)
       {
         int sa = !(vtop[-2].type.t & VT_UNSIGNED), sb = !(vtop[-1].type.t & VT_UNSIGNED);
-        int w = res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
+        int w = is_bi ? BITINT_WIDTH(res_type.t)
+                      : (res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1);
         vrott(3); /* res_ptr  a  b */
         ovf_exact(arith_tok, sa, sb, &res_type, is_unsigned, w, 1);
         break;
@@ -493,14 +613,22 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       int a_signed = !(vtop[-1].type.t & VT_UNSIGNED);
       int b_signed = !(vtop[0].type.t & VT_UNSIGNED);
       int signed_to_unsigned_mul = is_unsigned && arith_tok == '*' && op_tok == TOK_builtin_mul_overflow &&
-                                   (a_signed || b_signed) && (a_bt <= VT_INT && b_bt <= VT_INT);
+                                   (a_signed || b_signed) &&
+                                   (a_bt <= VT_INT || a_bt == VT_BOOL) && (b_bt <= VT_INT || b_bt == VT_BOOL);
 
       CType ll_type;
       ll_type.ref = NULL;
-      if (fits32)
-        ll_type.t = is_unsigned ? (VT_INT | VT_UNSIGNED) : VT_INT;
+      /* add/sub wrap by definition -- the overflow builtins report the wrap,
+       * they do not forbid it -- so the arithmetic is done unsigned even for
+       * a signed result: a signed ADD/SUB would let optimizers assume it
+       * cannot overflow and fold comparisons of the wrapped result against
+       * the operands wrong (add-overflow-builtin-emits-nonwrapping-signed-
+       * add).  The signed overflow checks below relabel their XOR-AND result
+       * signed for the `< 0` compare.  mul keeps its own signedness. */
+      if (arith_tok != '*')
+        ll_type.t = fits32 ? (VT_INT | VT_UNSIGNED) : (VT_LLONG | VT_UNSIGNED);
       else if (signed_to_unsigned_mul)
-        ll_type.t = VT_LLONG; /* signed — preserve sign for overflow check */
+        ll_type.t = VT_LLONG; /* signed — preserve sign for the overflow check */
       else
         ll_type.t = is_unsigned ? (VT_LLONG | VT_UNSIGNED) : VT_LLONG;
       gen_cast(&ll_type); /* cast b */
@@ -510,15 +638,15 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       /* Stack: res_ptr  a  b */
       /* The checks below read a and b again AFTER the store through res_ptr,
        * which may point at either (`__builtin_add_overflow(a, b, &a)`, gcc
-       * PR85095/PR108789).  Widening to long long loaded them; a cast to the
-       * same 32-bit type does not, so load them here. */
-      if (fits32)
-      {
+       * PR85095/PR108789).  Load both operands unconditionally when they are
+       * still lvalues, regardless of type width or target pointer size
+       * (gcc PR64006). */
+      if (vtop->r & VT_LVAL)
         gv(RC_INT);
-        vswap();
+      vswap();
+      if (vtop->r & VT_LVAL)
         gv(RC_INT);
-        vswap();
-      }
+      vswap();
 
       /* Save copies of a and b for the overflow check. */
       vpushv(vtop);     /* Stack: res_ptr  a  b  b2 */
@@ -536,7 +664,13 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vrott(3);     /* Stack: a2  b2  r2  res_ptr  result */
       }
 
-      /* Store result through pointer. */
+      /* Store result through pointer.  The value carries the unsigned
+       * arithmetic type, the result pointer the result type: convert the value
+       * to the pointed type first, as the narrow path below does.  Same width,
+       * so gen_cast only relabels it and no code is emitted; the builtin's own
+       * store is then not an implicit signedness conversion that
+       * -Wconversion/-Wsign-conversion or the yasc checks would look at. */
+      gen_cast(&res_type); /* ...  res_ptr  result (result type) */
       vswap();  /* ...  result  res_ptr */
       indir();  /* ...  result  *res_ptr */
       vswap();  /* ...  *res_ptr  result */
@@ -555,7 +689,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vswap();        /* a2  r2  b2 */
         vpop();         /* a2  r2 */
         vswap();        /* r2  a2 */
-        gen_op(TOK_LT); /* r2 < a2 */
+        ovf_cmp_keep(TOK_LT); /* r2 < a2 */
       }
       else if (is_unsigned && arith_tok == '-')
       {
@@ -563,7 +697,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
          * Stack: a2  b2  r2 */
         vswap();        /* a2  r2  b2 */
         vpop();         /* a2  r2 */
-        gen_op(TOK_LT); /* a2 < r2 */
+        ovf_cmp_keep(TOK_LT); /* a2 < r2 */
       }
       else if (!is_unsigned && arith_tok == '+')
       {
@@ -587,8 +721,17 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
         gen_op('&'); /* a2  b2  r2  (xor_br & xor_ar) */
 
+        /* The XOR-AND carries the same bits whichever signedness the operands
+         * had (the add is unsigned: it wraps by definition); the overflow
+         * condition is its sign bit, so relabel it signed for the compare. */
+        {
+          CType signed_ll;
+          signed_ll.ref = NULL;
+          signed_ll.t = ll_type.t & ~VT_UNSIGNED;
+          gen_cast(&signed_ll);
+        }
         vpushi(0);
-        gen_op(TOK_LT); /* overflow_flag  a2  b2  r2 */
+        ovf_cmp_keep(TOK_LT); /* overflow_flag  a2  b2  r2 */
 
         /* Discard unused copies */
         vrott(4);
@@ -615,8 +758,16 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
         gen_op('&'); /* a2  b2  r2  (xor_ab & xor_ar) */
 
+        /* As in the add check: the operands are unsigned (the sub wraps by
+         * definition), the overflow condition is the sign bit of the XOR-AND. */
+        {
+          CType signed_ll;
+          signed_ll.ref = NULL;
+          signed_ll.t = ll_type.t & ~VT_UNSIGNED;
+          gen_cast(&signed_ll);
+        }
         vpushi(0);
-        gen_op(TOK_LT); /* combined < 0 */
+        ovf_cmp_keep(TOK_LT); /* combined < 0 */
 
         /* Stack: a2  b2  r2  overflow_flag — discard unused copies */
         vrott(4); /* overflow_flag  a2  b2  r2 */
@@ -642,7 +793,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vpushi(0);
           gen_cast(&sll);
         }
-        gen_op(TOK_LT); /* r2 < 0  →  overflow_flag */
+        ovf_cmp_keep(TOK_LT); /* r2 < 0  →  overflow_flag */
       }
       else if (is_unsigned && arith_tok == '*')
       {
@@ -654,7 +805,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vpushv(vtop - 1); /* a2  b2  a3 */
         vpushi(0);
         gen_cast(&ll_type);
-        gen_op(TOK_EQ); /* a2  b2  (a3==0) */
+        ovf_cmp_keep(TOK_EQ); /* a2  b2  (a3==0) */
 
         /* Compute a3 | (a3==0) = safe_a */
         vpushv(vtop - 2); /* a2  b2  (a==0)  a4  (vtop-2 = a2) */
@@ -676,7 +827,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
         /* Check limit < b */
         vswap();        /* a2  limit  b2 */
-        gen_op(TOK_LT); /* a2  (limit < b2) */
+        ovf_cmp_keep(TOK_LT); /* a2  (limit < b2) */
 
         /* Discard a2 */
         vswap();
@@ -700,7 +851,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vpushv(vtop - 2); /* ...  a3 */
         vpushi(0);
         gen_cast(&ll_type);
-        gen_op(TOK_EQ); /* ...  (a==0) */
+        ovf_cmp_keep(TOK_EQ); /* ...  (a==0) */
 
         vpushv(vtop - 3); /* ...  (a==0)  a4   (vtop-3 = a2) */
         {
@@ -711,7 +862,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         } /* ...  (a==0)  a4  -1LL */
-        gen_op(TOK_EQ); /* ...  (a==0)  (a4==-1) */
+        ovf_cmp_keep(TOK_EQ); /* ...  (a==0)  (a4==-1) */
 
         vpushi(2);
         gen_op('*'); /* ...  (a==0)  2*(a==-1) */
@@ -728,7 +879,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         gen_op('/');      /* ...  (r3 / safe_a) = quot */
 
         vpushv(vtop - 2); /* ...  quot  b3   (vtop-2 = b2) */
-        gen_op(TOK_NE);   /* ...  (quot != b3) = div_check */
+        ovf_cmp_keep(TOK_NE);   /* ...  (quot != b3) = div_check */
 
         /* Stack: a2  b2  r2  div_check */
 
@@ -736,7 +887,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
         vpushv(vtop - 3); /* ...  div_check  a6   (vtop-3 = a2) */
         vpushi(0);
         gen_cast(&ll_type);
-        gen_op(TOK_NE); /* (a6 != 0) */
+        ovf_cmp_keep(TOK_NE); /* (a6 != 0) */
 
         vpushv(vtop - 4); /* ...  (a!=0)  a7   (vtop-4 = a2) */
         {
@@ -747,7 +898,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         }
-        gen_op(TOK_NE); /* (a7 != -1) */
+        ovf_cmp_keep(TOK_NE); /* (a7 != -1) */
         gen_op('&');    /* a_normal = (a!=0) & (a!=-1) */
 
         /* Stack: a2  b2  r2  div_check  a_normal */
@@ -765,7 +916,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         }
-        gen_op(TOK_EQ); /* (a8 == -1) */
+        ovf_cmp_keep(TOK_EQ); /* (a8 == -1) */
 
         vpushv(vtop - 3); /* ...  (a==-1)  b4   (vtop-3 = b2) */
         {
@@ -776,7 +927,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = (int64_t)((uint64_t)1 << 63); /* LLONG_MIN */
         }
-        gen_op(TOK_EQ); /* (b4 == LLONG_MIN) */
+        ovf_cmp_keep(TOK_EQ); /* (b4 == LLONG_MIN) */
         gen_op('&');    /* edge1 */
 
         /* Stack: a2  b2  r2  base_ovf  edge1 */
@@ -792,7 +943,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = -1;
         }
-        gen_op(TOK_EQ); /* (b5 == -1) */
+        ovf_cmp_keep(TOK_EQ); /* (b5 == -1) */
 
         vpushv(vtop - 4); /* ...  (b==-1)  a9   (vtop-4 = a2) */
         {
@@ -803,7 +954,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
           vtop->r = VT_CONST;
           vtop->c.i = (int64_t)((uint64_t)1 << 63);
         }
-        gen_op(TOK_EQ); /* (a9 == LLONG_MIN) */
+        ovf_cmp_keep(TOK_EQ); /* (a9 == LLONG_MIN) */
         gen_op('&');    /* edge2 */
 
         /* Stack: a2  b2  r2  (base|e1)  edge2 */
@@ -876,7 +1027,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     vrotb(3);
     /* Stack: res_ptr  truncated  extended  wide_result */
 
-    gen_op(TOK_NE);
+    ovf_cmp_keep(TOK_NE);
     /* Stack: res_ptr  truncated  overflow_flag */
 
     /* Rearrange to store truncated through res_ptr.
@@ -926,6 +1077,9 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     convert_parameter_type(&vtop->type);
     skip(',');
     expr_eq();
+    /* only its type is used, but a volatile object named there is still read (gcc evaluates it);
+       before the conversion drops the qualifier */
+    gv_discarded_volatile();
     convert_parameter_type(&vtop->type);
     skip(')');
 
@@ -933,12 +1087,19 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
 
     /* Get the result type from the dummy argument (it's a value, not a pointer) */
     dummy_type = vtop->type;
+    int bf_bits = 0;
+    if (dummy_type.t & VT_BITFIELD)
+    {
+      bf_bits = BIT_SIZE(dummy_type.t);
+      dummy_type.t &= ~VT_STRUCT_MASK;
+    }
     int res_bt = dummy_type.t & VT_BTYPE;
     int is_unsigned = (dummy_type.t & VT_UNSIGNED) != 0;
 
     /* Pop the dummy value - we only need its type */
     vpop();
     /* Stack: a  b */
+    ovf_check_operands();
 
     int arith_tok;
     switch (op_tok)
@@ -954,10 +1115,19 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
       break;
     }
 
-    if (res_bt == VT_LLONG || ovf_needs_exact(res_bt, is_unsigned, arith_tok, 0))
+    if (res_bt == VT_LLONG || bf_bits > 0 || ovf_needs_exact(res_bt, is_unsigned, arith_tok, 0))
     {
       int sa = !(vtop[-1].type.t & VT_UNSIGNED), sb = !(vtop[0].type.t & VT_UNSIGNED);
-      int w = res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
+      int w = bf_bits > 0 ? bf_bits
+              : res_bt == VT_LLONG ? 64 : res_bt == VT_INT ? 32 : res_bt == VT_SHORT ? 16 : res_bt == VT_BYTE ? 8 : 1;
+      int folded;
+      if (ovf_const_fold(arith_tok, is_unsigned, w, &folded))
+      {
+        vpop();
+        vpop();
+        vpushi(folded); /* a constant expression: a static initializer, an enumerator */
+        break;
+      }
       vpushi(0);
       vrott(3); /* dummy  a  b */
       ovf_exact(arith_tok, sa, sb, &dummy_type, is_unsigned, w, 0);
@@ -988,7 +1158,7 @@ void __attribute__((noinline)) unary_builtin_overflow(void)
     gen_cast(&wide_type); /* re-extend for comparison */
     /* Stack: wide_result  extended */
 
-    gen_op(TOK_NE);
+    ovf_cmp_keep(TOK_NE);
     /* Stack: overflow_flag - this is our return value */
 
     break;

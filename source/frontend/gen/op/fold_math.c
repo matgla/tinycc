@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -75,37 +76,22 @@ typedef struct ObjsizeVregFact
   unsigned char strlen_valid;
 } ObjsizeVregFact;
 
-static TCCIRState *objsize_fact_ir;
-static ObjsizeVregFact *objsize_vreg_facts;
-static int objsize_vreg_fact_count;
-static int objsize_vreg_fact_capacity;
-
-static void objsize_vreg_facts_switch_ir(TCCIRState *ir)
-{
-  if (objsize_fact_ir == ir)
-    return;
-
-  objsize_fact_ir = ir;
-  objsize_vreg_fact_count = 0;
-}
-
 static ObjsizeVregFact *objsize_vreg_fact_find(TCCIRState *ir, int vreg)
 {
-  objsize_vreg_facts_switch_ir(ir);
-
-  for (int i = 0; i < objsize_vreg_fact_count; i++)
+  ObjsizeVregFact *facts = (ObjsizeVregFact *)ir->objsize_vreg_facts;
+  for (int i = 0; i < ir->objsize_vreg_fact_count; i++)
   {
-    if (objsize_vreg_facts[i].vreg == vreg)
-      return &objsize_vreg_facts[i];
+    if (facts[i].vreg == vreg)
+      return &facts[i];
   }
-
   return NULL;
 }
 
 void objsize_vreg_fact_record(TCCIRState *ir, int vreg, int max_valid, unsigned long long max_value,
-                                     int strlen_valid, unsigned long long strlen_value)
+                              int strlen_valid, unsigned long long strlen_value)
 {
   ObjsizeVregFact *fact;
+  ObjsizeVregFact *facts;
 
   if (!ir || vreg < 0)
     return;
@@ -113,12 +99,15 @@ void objsize_vreg_fact_record(TCCIRState *ir, int vreg, int max_valid, unsigned 
   fact = objsize_vreg_fact_find(ir, vreg);
   if (!fact)
   {
-    if (objsize_vreg_fact_count >= objsize_vreg_fact_capacity)
+    if (ir->objsize_vreg_fact_count >= ir->objsize_vreg_fact_capacity)
     {
-      objsize_vreg_fact_capacity = objsize_vreg_fact_capacity ? objsize_vreg_fact_capacity * 2 : 32;
-      objsize_vreg_facts = tcc_realloc(objsize_vreg_facts, objsize_vreg_fact_capacity * sizeof(*objsize_vreg_facts));
+      int cap = ir->objsize_vreg_fact_capacity ? ir->objsize_vreg_fact_capacity * 2 : 32;
+      facts = tcc_realloc(ir->objsize_vreg_facts, cap * sizeof(*facts));
+      ir->objsize_vreg_facts = facts;
+      ir->objsize_vreg_fact_capacity = cap;
     }
-    fact = &objsize_vreg_facts[objsize_vreg_fact_count++];
+    facts = (ObjsizeVregFact *)ir->objsize_vreg_facts;
+    fact = &facts[ir->objsize_vreg_fact_count++];
     fact->vreg = vreg;
   }
 
@@ -475,8 +464,12 @@ int is_const_for_folding(SValue *sv)
 double get_const_double(SValue *sv)
 {
   int bt = sv->type.t & VT_BTYPE;
+  if ((sv->type.t & VT_UNSIGNED) && is_integer_btype(bt))
+    return (double)value64(sv->c.i, sv->type.t);
   switch (bt)
   {
+  case VT_BOOL:
+    return (double)(sv->c.i != 0);
   case VT_FLOAT:
     return (double)sv->c.f;
   case VT_DOUBLE:
@@ -488,7 +481,7 @@ double get_const_double(SValue *sv)
   case VT_SHORT:
     return (double)(short)sv->c.i;
   case VT_BYTE:
-    return (double)(char)sv->c.i;
+    return (double)(signed char)sv->c.i;
   case VT_LLONG:
     return (double)(long long)sv->c.i;
   default:
@@ -500,8 +493,12 @@ double get_const_double(SValue *sv)
 float get_const_float(SValue *sv)
 {
   int bt = sv->type.t & VT_BTYPE;
+  if ((sv->type.t & VT_UNSIGNED) && is_integer_btype(bt))
+    return (float)value64(sv->c.i, sv->type.t);
   switch (bt)
   {
+  case VT_BOOL:
+    return (float)(sv->c.i != 0);
   case VT_FLOAT:
     return sv->c.f;
   case VT_DOUBLE:
@@ -513,7 +510,7 @@ float get_const_float(SValue *sv)
   case VT_SHORT:
     return (float)(short)sv->c.i;
   case VT_BYTE:
-    return (float)(char)sv->c.i;
+    return (float)(signed char)sv->c.i;
   case VT_LLONG:
     return (float)(long long)sv->c.i;
   default:
@@ -729,38 +726,61 @@ int try_fold_complex_call(const char *func_name, SValue *args, int nb_args)
   }
   else
   {
-    /* double / long double (both 8-byte on target) */
-    double src_real, src_imag;
-    memcpy(&src_real, &arg->c, 8);
-    memcpy(&src_imag, (char *)&arg->c + 8, 8);
+    /* double / long double */
+    long double src_real, src_imag;
+    cplx_const_get(&arg->c, bt, &src_real, &src_imag);
 
     if (op == CFOLD_CONJ)
     {
-      src_imag = -src_imag;
-      memcpy(&result, &src_real, 8);
-      memcpy((char *)&result + 8, &src_imag, 8);
+      cplx_const_set(&result, bt, src_real, -src_imag);
       result_type.t = bt | VT_COMPLEX;
-    }
-    else if (op == CFOLD_CREAL)
-    {
-      result.d = src_real;
-      result_type.t = bt;
     }
     else
     {
-      result.d = src_imag;
+      long double part = op == CFOLD_CREAL ? src_real : src_imag;
+      if (TYPE_IS_X87_LDOUBLE(bt))
+        result.ld = part;
+      else
+        result.d = (double)part;
       result_type.t = bt;
     }
   }
 
 #ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
-  /* On ARM target, long double == double. Normalize so that the folded
-   * result type matches what the parser produces for 1.0L literals
-   * (VT_DOUBLE rather than VT_LDOUBLE). */
+  /* long double == double here: the folded result takes the long double
+   * spelling every other long double has. */
   if ((result_type.t & VT_BTYPE) == VT_LDOUBLE)
-    result_type.t = (result_type.t & ~VT_BTYPE) | VT_DOUBLE;
+    result_type.t = (result_type.t & ~VT_BTYPE) | VT_LDOUBLE_T;
 #endif
 
   vsetc(&result_type, VT_CONST, &result);
   return 1;
+}
+
+/* CALLEE is declared as the library declares the function: NARGS parameters and
+ * a result of basic type BT */
+static int fold_signature_matches(const Sym *callee, int nargs, int bt)
+{
+  Sym *ref = callee->type.ref;
+  const ElfSym *es = callee->c ? elfsym((Sym *)callee) : NULL;
+  int n = 0;
+  if ((callee->type.t & VT_BTYPE) != VT_FUNC || !ref || (ref->type.t & VT_BTYPE) != bt)
+    return 0;
+  if (es && es->st_shndx != SHN_UNDEF)
+    return 0; /* the program's own function */
+  if (ref->f.func_type == FUNC_OLD)
+    return bt == VT_DOUBLE; /* no prototype: the arguments are promoted */
+  for (Sym *a = sym_first(ref); a; a = a->next, n++)
+    if ((a->type.t & VT_BTYPE) != bt)
+      return 0;
+  return n == nargs && ref->f.func_type != FUNC_ELLIPSIS;
+}
+
+int fold_math_callee_ok(const char *func_name, const Sym *callee)
+{
+  for (int i = 0; i < NUM_FOLDABLE_MATH_FUNCS; i++)
+    if (!strcmp(foldable_math_funcs[i].name, func_name))
+      return callee && fold_signature_matches(callee, foldable_math_funcs[i].num_args,
+                                              foldable_math_funcs[i].arg_type == FOLD_TYPE_FLOAT ? VT_FLOAT : VT_DOUBLE);
+  return 0;
 }

@@ -169,6 +169,12 @@ uint32_t tcc_ir_pool_add_symref(TCCIRState *ir, Sym *sym, int32_t addend, uint32
 {
   if (tcc_ir_sym_canonicalizer)
     sym = tcc_ir_sym_canonicalizer(sym);
+  for (int i = ir->pool_symref_count - 1; i >= 0 && i >= ir->pool_symref_count - 64; i--)
+  {
+    const IRPoolSymref *e = &ir->pool_symref[i];
+    if (e->sym == sym && e->addend == addend && e->flags == flags)
+      return (uint32_t)i;
+  }
   if (ir->pool_symref_count >= ir->pool_symref_capacity)
   {
     ir->pool_symref_capacity *= 2;
@@ -210,6 +216,12 @@ IRPoolSymref *tcc_ir_pool_get_symref_ptr(const TCCIRState *ir, uint32_t idx)
 
 uint32_t tcc_ir_pool_add_ctype(TCCIRState *ir, const CType *ctype)
 {
+  for (int i = ir->pool_ctype_count - 1; i >= 0 && i >= ir->pool_ctype_count - 64; i--)
+  {
+    const CType *e = &ir->pool_ctype[i];
+    if (e->t == ctype->t && e->ref == ctype->ref)
+      return (uint32_t)i;
+  }
   if (ir->pool_ctype_count >= ir->pool_ctype_capacity)
   {
     ir->pool_ctype_capacity *= 2;
@@ -262,6 +274,14 @@ static int vt_btype_to_irop_btype(int vt_btype)
     return IROP_BTYPE_INT8;
   case VT_SHORT:
     return IROP_BTYPE_INT16;
+  case VT_HALF:
+    /* binary16 is a 16-bit storage type: the IR sees the same width as a short
+       (its is_unsigned is forced in irop_copy_svalue_info, so a load of a half
+       zero-extends the bit image, never sign-extends it) */
+    return IROP_BTYPE_INT16;
+  case VT_BF16:
+    /* bfloat16: the same 16-bit storage image as a half */
+    return IROP_BTYPE_INT16;
   case VT_LLONG:
     return IROP_BTYPE_INT64;
   case VT_FLOAT:
@@ -273,6 +293,10 @@ static int vt_btype_to_irop_btype(int vt_btype)
     return IROP_BTYPE_STRUCT;
   case VT_FUNC:
     return IROP_BTYPE_FUNC;
+#if PTR_SIZE == 8
+  case VT_PTR: /* LP64: a pointer is a 64-bit value */
+    return IROP_BTYPE_INT64;
+#endif
   default:
     /* VT_VOID, VT_INT, VT_PTR -> INT32 */
     return IROP_BTYPE_INT32;
@@ -313,6 +337,13 @@ static inline void irop_copy_svalue_info(IROperand *op, const SValue *sv)
   /* _Bool is always unsigned (0 or 1) */
   if ((sv->type.t & VT_BTYPE) == VT_BOOL)
     op->is_unsigned = 1;
+  /* A half is its 16-bit IEEE 754 bit image: reading one is never a signed
+     16-bit integer read.  A bf16 is the same kind of image. */
+  if ((sv->type.t & VT_BTYPE) == VT_HALF || (sv->type.t & VT_BTYPE) == VT_BF16)
+    op->is_unsigned = 1;
+#if LDOUBLE_SIZE == 16 && !TCC_IR_SMALL_QUAD
+  op->ldbl = (sv->type.t & VT_BTYPE) == VT_LDOUBLE ? ((sv->type.t & VT_COMPLEX) ? 2 : 1) : 0;
+#endif
   /* Don't overwrite is_sym, is_const, or is_param - those are set by irop_make_* */
 }
 
@@ -460,8 +491,70 @@ IROperand svalue_to_iroperand(TCCIRState *ir, const SValue *sv)
    *   materialized at the use site (callsite/vstore) from the second pool entry.
    *   TODO: for now, complex double constants should already be materialized to
    *   a stack local before reaching function calls (tccgen.c handles this). */
+#ifdef TCC_TARGET_X86_64
+  if (TYPE_IS_X87_LDOUBLE(sv->type.t) && !is_complex && val_kind == VT_CONST && !is_lval)
+  {
+    /* An x87 long double constant: its 10 bytes (and 6 of padding) in
+     * .rodata, named as memory -- an immediate holds 8. */
+    Section *sec = rodata_section ? rodata_section : data_section;
+    const size_t off = section_add(sec, 16, 16);
+    if (sec->data)
+    {
+      memset(sec->data + off, 0, 16);
+      memcpy(sec->data + off, &sv->c.ld, 10);
+    }
+    CType ctype = sv->type;
+    Sym *csym = get_sym_ref(&ctype, sec, off, 16);
+    uint32_t idx = tcc_ir_pool_add_symref(ir, csym, 0, IRPOOL_SYMREF_LVAL);
+    result = irop_make_symref(vr, idx, 1, irop_bt);
+    irop_copy_svalue_info(&result, sv);
+    result.is_lval = 1;
+    goto done;
+  }
+  if (is_complex && val_kind == VT_CONST && !is_float(vt_btype) && !is_lval)
+  {
+    /* An integer complex constant too (packed little-endian in CValue, as
+     * the frontend's complex.c builds it): memory, like the floating ones. */
+    int align;
+    const int size = type_size(&sv->type, &align);
+    Section *sec = rodata_section ? rodata_section : data_section;
+    const size_t off = section_add(sec, size, align < 8 ? 8 : align);
+    if (sec->data)
+      memcpy(sec->data + off, &sv->c, size);
+    CType ctype = sv->type;
+    Sym *csym = get_sym_ref(&ctype, sec, off, size);
+    uint32_t idx = tcc_ir_pool_add_symref(ir, csym, 0, IRPOOL_SYMREF_LVAL);
+    result = irop_make_symref(vr, idx, 1, irop_bt);
+    irop_copy_svalue_info(&result, sv);
+    result.is_lval = 1;
+    goto done;
+  }
+#endif
   if (is_complex && val_kind == VT_CONST && is_float(vt_btype))
   {
+#ifdef TCC_TARGET_X86_64
+    /* x86_64 keeps a _Complex constant in .rodata and names it as memory: a
+     * MachineOperand immediate holds one value, so a complex double's
+     * imaginary half (the second pool entry) never reached the code
+     * generator, and neither loads nor calls have a register pair to put
+     * either kind in. */
+    if (!is_lval)
+    {
+      int align;
+      const int size = type_size(&sv->type, &align);
+      Section *sec = rodata_section ? rodata_section : data_section;
+      const size_t off = section_add(sec, size, align < 8 ? 8 : align);
+      if (sec->data)
+        memcpy(sec->data + off, &sv->c, size);
+      CType ctype = sv->type;
+      Sym *csym = get_sym_ref(&ctype, sec, off, size);
+      uint32_t idx = tcc_ir_pool_add_symref(ir, csym, 0, IRPOOL_SYMREF_LVAL);
+      result = irop_make_symref(vr, idx, 1, irop_bt);
+      irop_copy_svalue_info(&result, sv);
+      result.is_lval = 1;
+      goto done;
+    }
+#endif
     if (vt_btype == VT_FLOAT)
     {
       /* Float complex: the two 32-bit floats are packed into CValue.i */
@@ -539,8 +632,12 @@ IROperand svalue_to_iroperand(TCCIRState *ir, const SValue *sv)
     goto done;
   }
 
-  /* Case 6: 64-bit integer constant - pool I64 */
-  if (vt_btype == VT_LLONG && val_kind == VT_CONST)
+  /* Case 6: 64-bit integer constant - pool I64.  LP64: every long and pointer
+   * offset is a 64-bit constant, and the passes read small constants through
+   * .u.imm32 (shift counts, scales, displacements), so one that fits a signed
+   * 32-bit immediate stays inline (IMM32 sign-extends to the INT64 btype). */
+  if (vt_btype == VT_LLONG && val_kind == VT_CONST &&
+      !(PTR_SIZE == 8 && (int64_t)sv->c.i >= INT32_MIN && (int64_t)sv->c.i <= INT32_MAX))
   {
     uint32_t idx = tcc_ir_pool_add_i64(ir, (int64_t)sv->c.i);
     result = irop_make_i64(vr, idx, irop_bt);
@@ -589,13 +686,15 @@ IROperand svalue_to_iroperand(TCCIRState *ir, const SValue *sv)
 
 done:
   /* DONE: Phase 2 - Set complex type flag in IROperand */
-  result.is_complex = is_complex;
+  result.is_complex = is_complex || TYPE_IS_X87_LDOUBLE(sv->type.t);
 
   /* For STRUCT types, encode CType pool index + preserve original data in split format */
   if (irop_bt == IROP_BTYPE_STRUCT)
   {
     uint32_t ctype_idx = tcc_ir_pool_add_ctype(ir, &sv->type);
     int tag = irop_get_tag(result);
+    if (ctype_idx > 0xffffu)
+      tcc_error("internal: struct operand ctype pool index %u exceeds 16-bit encoding range", ctype_idx);
 
     if (tag == IROP_TAG_STACKOFF)
     {
@@ -612,6 +711,8 @@ done:
     {
       /* Symbol ref: store symref pool index in aux_data (max 64K symbols) */
       uint32_t symref_idx = result.u.pool_idx;
+      if (symref_idx > 0xffffu)
+        tcc_error("internal: struct operand symref pool index %u exceeds 16-bit encoding range", symref_idx);
       result.u.s.ctype_idx = (uint16_t)ctype_idx;
       result.u.s.aux_data = (int16_t)symref_idx;
     }
@@ -625,6 +726,8 @@ done:
     {
       /* Immediate constant (e.g. GCC union cast): store imm32 in aux_data (±32K range) */
       int32_t imm_val = result.u.imm32;
+      if (imm_val < -32768 || imm_val > 32767)
+        tcc_error("internal: struct immediate operand %d is out of the 16-bit encoding range", imm_val);
       result.u.s.ctype_idx = (uint16_t)ctype_idx;
       result.u.s.aux_data = (int16_t)imm_val;
     }
@@ -632,6 +735,8 @@ done:
     {
       /* 64-bit integer constant: store pool index in aux_data */
       uint32_t i64_idx = result.u.pool_idx;
+      if (i64_idx > 0xffffu)
+        tcc_error("internal: struct operand i64 pool index %u exceeds 16-bit encoding range", i64_idx);
       result.u.s.ctype_idx = (uint16_t)ctype_idx;
       result.u.s.aux_data = (int16_t)i64_idx;
     }
@@ -643,7 +748,7 @@ done:
   }
 
   /* DONE: Phase 2 - Set complex flag for all paths */
-  result.is_complex = is_complex;
+  result.is_complex = is_complex || TYPE_IS_X87_LDOUBLE(sv->type.t);
 
   /* Only a proven word-aligned access may use LDRD/STRD or LDM/STM. */
   if (result.is_lval && !is_complex)
@@ -656,6 +761,10 @@ done:
     else if (sv->underaligned || access_align < 4)
       result.aux |= IROP_AUX_UNDERALIGN;
   }
+  /* A complex lvalue gets the underalign mark only: a packed member's halves
+   * must never be read or written as one LDRD/STRD/LDM pair. */
+  else if (result.is_lval && sv->underaligned)
+    result.aux |= IROP_AUX_UNDERALIGN;
 
   /* Volatility, recorded in the same proven-or-clear polarity: an lvalue
    * operand is marked only when the SValue it came from is non-volatile.
@@ -694,8 +803,10 @@ void iroperand_to_svalue(const TCCIRState *ir, IROperand op, SValue *out)
   out->type.t = irop_btype_to_vt_btype(irop_bt);
 
   /* DONE: Phase 2 - Restore complex type flag from IROperand to SValue */
-  if (op.is_complex)
+  if (irop_is_true_complex(op))
     out->type.t |= VT_COMPLEX;
+  if (irop_is_ldouble(op))
+    out->type.t = (out->type.t & ~VT_BTYPE) | VT_LDOUBLE;
 
   /* Keep round-trips conservative: a 64-bit lvalue that was NOT proven
    * 4-byte aligned must come back marked underaligned, or a later
@@ -936,6 +1047,8 @@ int irop_compare_svalue(const TCCIRState *ir, const SValue *sv, IROperand op, co
 
 int irop_type_size(IROperand op)
 {
+  if (irop_is_ldouble(op))
+    return irop_is_true_complex(op) ? 32 : 16;
   switch (op.btype)
   {
   case IROP_BTYPE_INT8:
@@ -971,6 +1084,13 @@ int irop_type_size(IROperand op)
 int irop_type_size_align(IROperand op, int *align_out)
 {
   int align = 4; /* default alignment */
+
+  if (irop_is_ldouble(op))
+  {
+    if (align_out)
+      *align_out = 16;
+    return irop_is_true_complex(op) ? 32 : 16;
+  }
 
   switch (op.btype)
   {
@@ -1078,12 +1198,28 @@ static int compute_aapcs_member_alignment(CType *ct)
     {
       /* Recurse into nested structs */
       member_align = compute_aapcs_member_alignment(&f->type);
+      /* The nested struct's own alignment counts too: an aligned(N) on the
+       * member's type (a typedef's, or on the struct definition) is in its
+       * storage alignment, not in f->a.aligned, and the recursion above
+       * ignores the top-level struct's attribute by design.  The packed
+       * override below still reduces it to 1. */
+      if (f->type.ref && is_plausible_sym_ptr(f->type.ref) && !(f->type.t & VT_ARRAY))
+      {
+        int type_align;
+        type_size(&f->type, &type_align);
+        if (type_align > member_align)
+          member_align = type_align;
+      }
     }
     else if (f->type.t & VT_BITFIELD)
     {
-      /* Bitfields: use underlying type alignment */
+      /* Bitfields: use underlying type alignment.  A long long bitfield
+       * demoted to int by struct_layout keeps its declared type in
+       * SYMF_LLONG_BF, and counts as doubleword-aligned. */
       CType base_type = f->type;
       base_type.t &= ~VT_BITFIELD;
+      if (sym_flag(f, SYMF_LLONG_BF))
+        base_type.t = (base_type.t & ~VT_BTYPE) | VT_LLONG;
       type_size(&base_type, &member_align);
     }
     else
@@ -1201,6 +1337,31 @@ uint8_t tcc_ir_barrel_shift_at(const TCCIRState *ir, const IRQuadCompact *q)
   if (!ir->barrel_shifts || q->orig_index < 0 || q->orig_index >= ir->barrel_shifts_len)
     return 0;
   return ir->barrel_shifts[q->orig_index];
+}
+
+int tcc_ir_fp_contract_at(const TCCIRState *ir, const IRQuadCompact *q)
+{
+  int i = q->orig_index;
+  if (!ir->fp_contract_bits || i < 0 || (i >> 3) >= ir->fp_contract_len)
+    return 0;
+  return (ir->fp_contract_bits[i >> 3] >> (i & 7)) & 1;
+}
+
+void tcc_ir_set_fp_contract(TCCIRState *ir, int orig_index)
+{
+  if (orig_index < 0)
+    return;
+  int need = (orig_index >> 3) + 1;
+  if (need > ir->fp_contract_len)
+  {
+    int len = ir->fp_contract_len ? ir->fp_contract_len : 32;
+    while (len < need)
+      len <<= 1;
+    ir->fp_contract_bits = tcc_realloc(ir->fp_contract_bits, (size_t)len);
+    memset(ir->fp_contract_bits + ir->fp_contract_len, 0, (size_t)(len - ir->fp_contract_len));
+    ir->fp_contract_len = len;
+  }
+  ir->fp_contract_bits[orig_index >> 3] |= (uint8_t)(1u << (orig_index & 7));
 }
 
 uint8_t tcc_ir_zero_half64_at(const TCCIRState *ir, const IRQuadCompact *q)
@@ -1835,7 +1996,7 @@ void irop_init_phys_regs(IROperand *op)
    * capacity guard of bug_hash_map_capacity_guard survived or not with the
    * include path.  Every operand reads alike in both layouts only if these
    * bits are clear. */
-  op->reserved2 = 0;
+  op->ldbl = 0;
 #endif
 }
 
@@ -2005,6 +2166,17 @@ IROperand irop_retype_scalar(IROperand op, int btype)
 
 int32_t irop_get_imm32(const IROperand op)
 {
+#if PTR_SIZE == 8
+  /* LP64: long and pointer constants are I64 operands (pooled), which the
+   * passes read through here as a small immediate (an address offset, a
+   * shift count) -- the pool index they used to get was a wrong value. */
+  if (irop_get_tag(op) == IROP_TAG_I64 && tcc_state && tcc_state->ir)
+  {
+    int64_t *p = tcc_ir_pool_get_i64_ptr(tcc_state->ir, op.u.pool_idx);
+    if (p)
+      return (int32_t)*p;
+  }
+#endif
   return op.u.imm32;
 }
 

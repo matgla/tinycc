@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -164,6 +174,10 @@ static int extract_eq_imm(IROperand op, int32_t *out)
  * on either side (32-bit only: an I64 constant names a register pair). */
 static int extract_eq_operands(TCCIRState *ir, IRQuadCompact *cq, CmpEqOperands *o)
 {
+  if (tcc_ir_barrel_shift_at(ir, cq) != 0 ||
+      tcc_ir_shift64_dead_half_at(ir, cq) != 0 ||
+      tcc_ir_zero_half64_at(ir, cq) != 0)
+    return 0;
   IROperand cs1 = tcc_ir_op_get_src1(ir, cq);
   IROperand cs2 = tcc_ir_op_get_src2(ir, cq);
   if (extract_eq_operand(cs1, &o->a_vr)) {

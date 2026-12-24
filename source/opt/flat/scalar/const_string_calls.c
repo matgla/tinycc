@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 /* Relocated flat pass, Branch A [A*]; see docs/plan_legacy_flat_ir_ssa_retire.md */
 
@@ -40,9 +50,12 @@ int tcc_ir_opt_const_string_calls(TCCIRState *ir)
     if (!callee)
       continue;
 
-    const char *name = get_tok_str(callee->v, NULL);
-    const int id = resolve_str_builtin_id(callee->v, name);
+    const char *name = ir_opt_helper_table_name(callee);
+    const int id = resolve_str_builtin_id(name ? callee->v : 0, name);
     if (id == STRBI_UNKNOWN)
+      continue;
+
+    if (!str_builtin_decl_matches(callee, id)) /* a program may define its own bcopy, index, stpncpy, ... */
       continue;
 
     if (id == STRBI_STRLEN)

@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -146,15 +147,25 @@ static inline unsigned tcc_getclock_us(void)
 #define PATHSEP ":"
 #endif
 
+/* long double: the x87 80-bit type in 16 bytes on x86_64 (SysV, glibc);
+ * double everywhere else. */
+#ifdef TCC_TARGET_X86_64
+#define LDOUBLE_SIZE 16
+#else
 #define LDOUBLE_SIZE 8
+#endif
 
 /* Target uses 8-byte long double (same as double).
  * This must be set whenever LDOUBLE_SIZE == sizeof(double) so that
  * constant folding code stores long double values as doubles, avoiding
- * host/target long double size mismatches during cross-compilation. */
-#ifndef TCC_USING_DOUBLE_FOR_LDOUBLE
+ * host/target long double size mismatches during cross-compilation.
+ * x86_64's constants fold in the host's long double, which must then be
+ * the x87 type itself (x86_64-defs.h checks). */
+#if LDOUBLE_SIZE == 8 && !defined TCC_USING_DOUBLE_FOR_LDOUBLE
 #define TCC_USING_DOUBLE_FOR_LDOUBLE 1
 #endif
+/* A long double that is the x87 type (16 bytes in memory, x86_64). */
+#define TYPE_IS_X87_LDOUBLE(t) (LDOUBLE_SIZE == 16 && ((t) & VT_BTYPE) == VT_LDOUBLE)
 
 /* -------------------------------------------- */
 
@@ -405,6 +416,13 @@ static inline unsigned tcc_getclock_us(void)
 #include "source/obj/dwarf.h"
 #include "source/driver/libtcc.h"
 #include "source/obj/stab.h"
+/* x86_64 sets PTR_SIZE 8, which tcctypes.h needs for the ELF class: include its
+ * target header first.  (The ARM header stays below: PTR_SIZE 4 is the
+ * default there.) */
+#if defined(TCC_TARGET_X86_64)
+#define ST_FUNC
+#include "source/backend/arch/x86_64/x86_64-defs.h"
+#endif
 #include "tcctypes.h"
 
 /* -------------------------------------------- */
@@ -441,6 +459,25 @@ static inline unsigned tcc_getclock_us(void)
 
 /* Call ABI assignment query (types; target hook prototype is later). */
 #include "source/machine/tccabi.h"
+
+/* Byte sizes, element counts and member offsets of C objects: 64-bit on an
+ * LP64 target, whose objects may pass 2 GB (`short buf[1L << 62]`), int
+ * elsewhere -- the device compiler's Sym and frontend stay as they are. */
+/* The count a shift by constant c of a `width`-bit value runs with: x86
+ * masks it (shl/shr/sar take it mod 32 or 64), ARM takes its low byte, so a
+ * count past the width shifts everything out.  The folds keep what the
+ * instruction does at -O0 (bug_const_fold_shift_count_out_of_range). */
+#ifdef TCC_TARGET_X86_64
+#define TARGET_SHIFT_COUNT(c, width) ((c) & ((width) - 1))
+#else
+#define TARGET_SHIFT_COUNT(c, width) (c)
+#endif
+
+#if PTR_SIZE == 8
+typedef long long tcc_size_t;
+#else
+typedef int tcc_size_t;
+#endif
 
 /* -------------------------------------------- */
 /* Forward declarations needed by target includes */
@@ -614,6 +651,10 @@ typedef union CValue
    * 8 bytes and every imag access would be out of bounds — complex double
    * constants silently lost their imaginary half when tcc ran on-target. */
   double cplx[2];
+#if LDOUBLE_SIZE == 16
+  /* an x87 _Complex long double constant: {real, imag} at 0 and 16 */
+  long double cplx_ld[2];
+#endif
 } CValue;
 
 /* value on stack */
@@ -762,6 +803,7 @@ struct FuncAttr
                                             grows by (sites - 1) bodies (gen_function, few_callers) */
       func_small_leaf : 1,              /* static leaf whose optimized body is a few straight-line ops: inlined
                                             whatever its token length (see gen_function's post-opt promotion) */
+      func_returns_twice : 1,           /* attribute((returns_twice)): as setjmp */
       func_leaf : 1,                    /* attribute((leaf)): never calls back into this unit, so it
                                            cannot touch its static globals (-Wlifetime keeps their paths) */
       func_sys_decl : 1,                /* declared in a system header (libc): it writes the program's
@@ -788,7 +830,8 @@ struct Sym
   {
     struct
     {
-      int c; /* associated number or Elf symbol index */
+      tcc_size_t c; /* associated number or Elf symbol index; a size, an
+                       element count or a member offset (64-bit on LP64) */
       union
       {
         int sym_scope;     /* scope level for locals */
@@ -825,8 +868,22 @@ struct Sym
   struct SymAttr a; /* symbol attributes */
   int vreg;
   struct Sym *prev_tok; /* previous symbol for this token */
+  /* A yasc defer entry (defer_str set): the token offset at which this
+   * defer was written in the enclosing defer body, -1 when the defer was
+   * written outside any defer body.  With the top-level entry's Sym it
+   * names the defer across its replays, when a nested defer gets a fresh
+   * entry each time its enclosing body is replayed. */
+  int defer_site;
 };
 #define SYM_SHORT_SIZE (offsetof(struct Sym, prev) + sizeof(struct Sym *))
+
+/* May two global symbols name one object?  Different names are different
+   objects unless one is an alias or has an asm label (SymAttr.aliased). */
+ST_FUNC int sym_is_aliased(const struct Sym *s);
+static inline int sym_may_same_object(const struct Sym *x, const struct Sym *y)
+{
+  return x == y || sym_is_aliased(x) || sym_is_aliased(y);
+}
 
 /* yasc ownership qualifiers.  Those of a pointer live in its pointer node
  * (type.ref, interned per pointee type and qualifiers by sym_pointer_node_q),
@@ -838,7 +895,7 @@ struct Sym
 #define YASC_DROP 0x08  /* `drop T *p`: the callee consumes *p */
 #define YASC_VIEW 0x10  /* `T * view p`: p borrows its target, never frees it */
 #define YASC_FRESH 0x20 /* a call's owned result, not yet taken by anything */
-/* yasc errors (docs/plans/yasc_errors.md), on other Syms than pointer nodes: */
+/* yasc errors (docs/yasc/errors.md), on other Syms than pointer nodes: */
 #define YASC_ERRSET 0x40   /* an error set's tag Sym (enum-like); also `error` alone */
 #define YASC_ERRUNION 0x80 /* an error union's node: type is the payload; in an
                               AttributeDef, a `!` before the type */
@@ -846,18 +903,54 @@ struct Sym
    pointer was written in regular C -- a header, or a macro defined in one --
    in a unit that has yasc in it.  C says nothing about ownership, so such a
    pointer converts to and from owned / view ones without a diagnostic:
-   checks start at the yasc variable it lands in (docs/yasc_modules.md,
+   checks start at the yasc variable it lands in (docs/yasc/modules.md,
    "Legacy C"). */
 #define YASC_UNCHECKED 0x40
 /* On a parameter's pointer node (ERRUNION's bit, which only goes on other
    Syms): the function's result takes it over -- `takes(p)` on the result */
 #define YASC_TAKEN 0x80
+/* on a function type's parameter Sym (never a node): declared in regular C,
+   which says nothing about an int handle (yasc_verify_assign) */
+#define YASC_PARAM_C 0x01
+/* on a parameter's variable in its function's body (or an inline expansion
+   of it): the messages name it a parameter */
+#define YASC_BODY_PARAM 0x02
+/* on a function type's parameter Sym: `?out T *p` -- out (never read before
+   it is written), but a return may leave *p unwritten: callers do not count
+   it as written, nor as read */
+#define YASC_PARAM_OUTMAYBE 0x04
+/* on a function type's parameter Sym: `int takes(p, ok: 0) f(...)` -- the
+   int result says whether p was taken: ok when it is 0 (OK0) or >= 0 (OKGE),
+   a failure otherwise (p is still the caller's) */
+#define YASC_PARAM_OK0 0x08
+#define YASC_PARAM_OKGE 0x10
+/* on a function type's parameter Sym: `const? char **endptr` -- its base
+   type's const is the caller's: an argument with it or without it (C23's
+   QChar), and the C header gets a _Generic twin (decl/module.c) */
+#define YASC_PARAM_QCONST 0x40
+/* on a function type's parameter Sym: `T *?@(p ? borrows(p) : owned(free))
+   f(?out T p[?n], ...)` -- p chooses the result: a null argument (nullptr
+   written) gets the declared result (owned), any other borrows p, and the
+   caller must prove it is not null (getcwd, realpath, tmpnam) */
+#define YASC_PARAM_SEL 0x20
+/* on a function type's parameter Sym: `literal T c` -- a constexpr function's
+   argument is an unsuffixed integer literal, read as one of T (decl/module.c) */
+#define YASC_PARAM_LITERAL 0x80
 /* yasc modules (decl/module.c), in Sym.ymod of a file-scope identifier Sym or
    a struct/union/enum tag Sym: declared by the module itself, and exported */
 #define YASC_MODULE_OWN 0x01
 #define YASC_EXPORT 0x02
 #define YASC_HAS_METHODS 0x04 /* a struct tag with yasc methods (decl/method.c) */
+/* a struct/union/enum tag the module's main file named first, defined or not:
+   importers know it as MODULE.tag (tag Syms only: -Wunused-* never marks one) */
+#define YASC_MODULE_TAG 0x08
 #define YASC_SLICE_NODE 0x80  /* a slice type's node (expr/yasc_slices.c): its type the element */
+/* an export of the module's `export public { ... }` (file-scope identifier and
+   tag Syms, never slice nodes): its C header is the installed one */
+#define YASC_EXPORT_PUBLIC 0x80
+/* a string literal's anonymous Sym where no static data is written (dead code,
+   an unused static, -fsyntax-only): its bytes are in no section to look at */
+#define SYM_STR_LITERAL 0x80
 /* -Wunused-* (frontend/gen/core/unused.c), in Sym.ymod of a variable, a
    parameter, a function or a label: set only while unused_on */
 #define SYM_UNUSED_TRACK 0x08 /* reported if still unused when its scope (or the unit) ends */
@@ -935,6 +1028,12 @@ ST_FUNC void yasc_errunion_misuse(void);
    const (in, the default) or not (inout) */
 #define YASC_INOUT 0x200
 #define YASC_IN 0x400
+/* yasc `?out` before a parameter's type: YASC_OUT with this, in
+   AttributeDef.yasc only; the parameter's Sym keeps it (YASC_PARAM_OUTMAYBE) */
+#define YASC_OUT_MAYBE 0x800
+/* yasc `literal` before a constexpr function parameter's type: in
+   AttributeDef.yasc only; the parameter's Sym keeps it (YASC_PARAM_LITERAL) */
+#define YASC_LITERAL 0x1000
 #define YASC_PMOD_RESTRICT 0x80
 #define type_yasc(type)                                                                                                \
   ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref)                                                     \
@@ -985,15 +1084,18 @@ ST_FUNC void yasc_requalify(CType *type, int yasc);
 
 /* yasc `borrows(...)`: where a view points.  On a pointer node, in its vreg
  * (-1 on every other one), part of the node's identity: the positions of a
- * function's parameters its result points into, and static storage.  Only a
- * function's result type is read this way (its own, or a callee's); a copy
- * of the type elsewhere carries the bits along unread. */
+ * function's parameters its result points into, static storage, and the
+ * caller's frame (`borrows(frame)`: alloca's memory, gone when the calling
+ * function returns).  Only a function's result type is read this way (its
+ * own, or a callee's); a copy of the type elsewhere carries the bits along
+ * unread.  An owned node's vreg is its deallocator instead (type_dealloc). */
 #define YASC_BORROWS_STATIC (1 << 28)
-#define YASC_BORROWS_ARGS ((1 << 28) - 1)
-#define YASC_BORROWS_MAX_PARAMS 28
+#define YASC_BORROWS_FRAME (1 << 27)
+#define YASC_BORROWS_ARGS ((1 << 27) - 1)
+#define YASC_BORROWS_MAX_PARAMS 27
 #define type_borrows(type)                                                                                             \
-  ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref && (type)->ref->vreg > 0 &&                          \
-    (type)->ref->vreg < (1 << 29))                                                                                     \
+  ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref && !((type)->ref->yasc & YASC_OWNED) &&             \
+    (type)->ref->vreg > 0 && (type)->ref->vreg < (1 << 29))                                                            \
        ? (type)->ref->vreg                                                                                             \
        : 0)
 ST_FUNC Sym *sym_pointer_node_b(CType *type, int yasc, int borrows);
@@ -1025,11 +1127,16 @@ typedef struct YascFieldBorrows
   int nsrc;
   int src_tok[YASC_FIELD_SRC_MAX], src_off[YASC_FIELD_SRC_MAX], src_size[YASC_FIELD_SRC_MAX];
   int is_static;
+  Sym *st; /* the struct's type Sym (its CType.ref) */
 } YascFieldBorrows;
 #define type_borrows_field(type)                                                                                       \
   ((((type)->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (type)->ref && (type)->ref->vreg <= -2) ? -2 - (type)->ref->vreg \
                                                                                               : -1)
 ST_FUNC YascFieldBorrows *yasc_field_borrows(int i);
+/* member MTOK of struct ST is accessed, its address in temp VREG: the
+   entries borrowing from it are the function's too (the flow check kills
+   them where it changes) */
+ST_FUNC void yasc_note_field_sources(Sym *st, int mtok, int vreg);
 /* yasc `struct T borrows(text) { ... }`: a struct whose values borrow (struct.c) */
 ST_FUNC int yasc_struct_params(Sym *s);              /* how many borrows(...) names it takes, 0: none */
 ST_FUNC int yasc_struct_param(Sym *s, int tok);      /* the name's position, -1 */
@@ -1038,7 +1145,25 @@ ST_FUNC void yasc_struct_result_bind(int name, int code); /* function NAME's res
 ST_FUNC int yasc_struct_result_code(int name);         /* -1: none recorded */
 ST_DATA int yasc_sbind_pending, yasc_sbind_static, yasc_sbind_nb, yasc_sbind_names[4];
 ST_DATA Sym yasc_static_bound; /* SValue.sym of a call result bound to static storage */
-ST_DATA int yasc_borrows_field_ok, yasc_field_bnb, yasc_field_bstatic, yasc_field_bnames[28];
+ST_DATA int yasc_borrows_field_ok, yasc_field_bnb, yasc_field_bstatic, yasc_field_bnames[YASC_BORROWS_MAX_PARAMS];
+/* yasc `static T *?borrows(owner) g;`: a file-scope global whose pointer
+ * points into what the global OWNER (an owned pointer) owns.  By the
+ * global's Sym, for the unit (declarator.c); ir/lifetime.c gb_check keeps
+ * the rule at every function's boundary. */
+#define YASC_GBORROW_MAX 4
+typedef struct YascGlobalBorrows
+{
+  Sym *self;
+  int nowner;
+  Sym *owner[YASC_GBORROW_MAX];
+} YascGlobalBorrows;
+ST_DATA YascGlobalBorrows *yasc_gborrows;
+ST_DATA int yasc_ngborrows;
+ST_FUNC const YascGlobalBorrows *yasc_gborrow_of(Sym *s); /* S borrows: its entry, else NULL */
+ST_FUNC int yasc_gborrow_is_owner(Sym *s);               /* some global borrows from S */
+ST_FUNC void yasc_gborrow_bind(Sym *self);               /* decl.c: the declarator's borrows(...) for SELF */
+ST_FUNC void yasc_gborrow_clear_pending(void);
+ST_FUNC void yasc_gborrows_free(void);                   /* the unit ends: its Syms die */
 
 /* Internal spill: the parameter list of a file-scope prototype goes to the spill
  * file between declarations and comes back when something reads it
@@ -1112,8 +1237,15 @@ typedef struct SymLocalFacts
   const char *deprecated_file; /* where `deprecated` was said, for the note (interned) */
   int deprecated_line;
   int nodiscard_msg;           /* a token, or 0 */
+  unsigned char aliased;       /* an alias, or declared with an asm label: may
+                                  be another name of another object */
   unsigned char deprecated;    /* -Wdeprecated-declarations at each use */
+  unsigned char yasc_unsafe;   /* -Wyasc-unsafe-call: yasc code calls it only inside unsafe */
+  int yasc_unsafe_msg;         /* what to use instead: a token, or 0 */
+  unsigned char unimplemented; /* yasc_unimplemented("why"): -Wunimplemented-call */
+  int unimplemented_msg;       /* why it is not implemented: a token, or 0 */
   unsigned char unused_result; /* ATTR_WUR / ATTR_NODISCARD: -Wunused-result */
+  unsigned char discardable;   /* yasc @discard: its result may be dropped (no "use every result") */
   unsigned char fmt_kind, fmt_idx, fmt_first; /* format(): -Wformat */
   unsigned char fmt_arg;                      /* format_arg(n): the result is argument n's format */
   unsigned char tainted_result;                /* tainted_result: -Wtainted-format (ir/taint.c) */
@@ -1121,6 +1253,8 @@ typedef struct SymLocalFacts
   /* -ffortify (builtin/fortify.c): AttributeDef's attr_cstr_args / attr_access */
   uint32_t fort_cstr;
   unsigned char fort_n;
+  unsigned char fort_own;    /* the program declares it over its header's declaration: not checked as the library's */
+  unsigned char fort_called; /* a call was checked as the library's (chk_implicit_call) */
   unsigned char fort_access[FORTIFY_MAX_ACCESS][3];
   unsigned char objsize_max_valid;
   unsigned char objsize_strlen_valid;
@@ -1145,10 +1279,34 @@ typedef struct SymLocalFacts
     struct Sym *nsym;             /* malloc(n): the variable n (the dynamic size) */
     unsigned nstores;             /* ... its store count at the allocation */
     unsigned factor;              /* calloc(n, k): k */
+    SValue nvalue;                /* the size argument's value at the allocation */
+    unsigned char nvalue_valid;   /* nvalue is a value, not a later load of nsym */
     unsigned char known;          /* lo and hi hold */
     unsigned char decl;           /* (also) a declared object's address: lo/hi its bytes from there */
+    unsigned char label_seen;     /* a goto label was passed since the allocation: without nvalue,
+                                     a back edge may run a later store to nsym before the use */
   } os_heap;
-  unsigned char flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
+  unsigned short flags; /* SYMF_*: 1-bit facts SymAttr has no room for (sym_flag_set) */
+  unsigned char bitint_bf_width; /* declared _BitInt(N) width when SYMF_BITINT_BF is set */
+  /* constructor(N) / destructor(N) priority on the function Sym, when
+     has_ctor_prio / has_dtor_prio: gen_function emits the pointer into
+     .init_array.%05d / .fini_array.%05d so the linker orders it.  Kept
+     here, not in FuncAttr: FuncAttr is 38 bits on every Sym and must
+     not grow. */
+  int ctor_prio, dtor_prio;
+  unsigned char has_ctor_prio, has_dtor_prio;
+  /* yasc c_api(T) (decl/c_api.c), on a function type Sym: in a yasc
+     declaration the function type C callers see; in regular C, from
+     yasc_c_api(n, T) attributes, the type the yasc declaration says */
+  struct Sym *c_api_ref;
+  struct Sym *yasc_api_ref;
+  /* __attribute__((alias("..."))): the target token, recorded by
+   * apply_alias_attribute even when the alias is still pending (its target
+   * not placed yet), and the target Sym if one was known then.
+   * canonical_global_sym follows it, so an IR symref through an alias
+   * names the target object. */
+  int alias_target_tok;
+  struct Sym *alias_target;
 } SymLocalFacts;
 typedef struct ObjHeap ObjHeap;
 /* SymLocalFacts.flags (SYMF_x (1u << n) as they come) */
@@ -1157,6 +1315,29 @@ typedef struct ObjHeap ObjHeap;
 #define SYMF_BC_SCOPED 4u /* -b: a local scalar its scope drops once its address is taken (op/bcheck.c) */
 #define SYMF_BC_ADDR 8u   /* -b: ... and `&x` was seen: registered there */
 #define SYMF_PARAM_MIN 16u /* an array parameter's element Sym, `[static N]`: at least N, no end (op/ubsan.c) */
+#define SYMF_IR_BODY 32u /* __attribute__((tcc_ir)): the body is textual IR (ir/tir.c) */
+#define SYMF_BITINT_BF 64u /* a bit-field declared with a bit-precise type
+                              (unsigned _BitInt(40) f : 36): its type cannot
+                              carry the VT_BITINT marker (the marker shares the
+                              position field; struct.c clears it when it makes
+                              a bit-field), so the fact lives here.  Read by
+                              gen_op_impl (op/op.c) to keep the declared
+                              type's width in arithmetic. */
+#define SYMF_LLONG_BF 128u /* a bit-field declared `long long` (or unsigned
+                              long long) of at most 32 bits, demoted to int
+                              by struct_layout's PCC promotion: the declared
+                              type's 8-byte alignment is lost with the
+                              promotion, so the fact lives here.  Read by
+                              the AAPCS member-alignment walks (tccir_operand.c,
+                              frontend/gen/type/size.c) to count the field
+                              as doubleword-aligned for parameter passing. */
+#define SYMF_TYPEDEF_ALIGNED 256u /* a member whose alignment is its typedef's: it may lower */
+#define SYMF_NORETURN_FOUND 512u  /* the optimizer saw this function's body never return: the
+                                     function's, not its type's, which others may share */
+#define SYMF_FULL_BF 1024u /* a member declared `T x : N` with N all of T's bits: kept a
+                              plain member, made a bit-field by struct_layout where
+                              the record turns out packed (#pragma pack, or an
+                              attribute not parsed yet at the member) */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -1167,9 +1348,16 @@ typedef struct ObjHeap ObjHeap;
 #define ATTR_FMT_STRFMON 5  /* %i / %n take a double (L: long double) */
 
 SymLocalFacts *sym_facts_peek(const struct Sym *s);
+/* yasc c_api(...) as regular C sees it (decl/c_api.c): a yasc_c_api attribute was
+   met in this unit; what a call to function type FTYPE hands back read-only
+   (ret: its result, out: bit k what argument k's target is set to) and which
+   arguments it may write through (wr: bit k, a pointer to non-const) */
+extern int yasc_capi_c_seen;
+void yasc_capi_call_masks(struct Sym *ftype, int *ret, uint32_t *out, uint32_t *wr);
 int objsize_alloc_size_args(struct Sym *fsym, int *a, int *b); /* ir/bounds.c: an allocator's size arguments */
 int objsize_dealloc_arg(struct Sym *fsym); /* ir/bounds.c: the argument a deallocator releases */
 void type_to_str(char *buf, int buf_size, CType *type, const char *varstr); /* gen/type: gcc's spelling of a type */
+extern int type_to_str_c_only; /* type_to_str leaves yasc's pointer words out: a C header's spelling */
 const SymLocalFacts *sym_facts_get(const struct Sym *s);
 #define SYM_FACTS(s) sym_facts_get(s)
 SymLocalFacts *sym_facts(struct Sym *s);
@@ -1184,6 +1372,11 @@ static inline void sym_flag_set(struct Sym *s, unsigned flag)
 static inline int sym_flag(const struct Sym *s, unsigned flag)
 {
   return s->a.attr_facts && (sym_facts_get(s)->flags & flag);
+}
+/* a call of the function symbol `s` does not come back: declared so, or seen */
+static inline int sym_func_noreturn(const struct Sym *s)
+{
+  return (s->type.ref && s->type.ref->f.func_noreturn) || sym_flag(s, SYMF_NORETURN_FOUND);
 }
 
 #include "source/ir/machine_op.h"
@@ -1233,6 +1426,7 @@ typedef struct SectionSpill
   int fd, src_fd;
   const char *src_path;
   char *path;
+  int unlinked; /* path removed already, the file lives on through fd (Unix host) */
 } SectionSpill;
 
 /* Where one object's relocations for a function are, and how to read them
@@ -1276,7 +1470,6 @@ typedef struct Section
   struct Section *link;    /* link to another section */
   struct Section *reloc;   /* corresponding section for relocation, if any */
   struct Section *hash;    /* hash table for symbols */
-  struct Section *prev;    /* previous section on section stack */
   /* Lazy loading support */
   unsigned char lazy;                /* 1 = section uses lazy loading */
   unsigned char materialized;        /* 1 = data has been loaded (legacy) */
@@ -1401,6 +1594,8 @@ typedef struct YaffImportLib
 #define MACRO_JOIN 2 /* macro uses ## */
 #define MACRO_YASC 4 /* defined in yasc code: its expansion is yasc too */
 #define MACRO_SYS 8  /* defined in a system header: warnings in its expansion are quiet (gcc) */
+#define MACRO_CONSTEXPR 16 /* a `constexpr` constant: the compiler made this
+                              macro, a yasc source may not #undef or redefine it */
 
 /* field 'Sym.r' for C labels */
 #define LABEL_DEFINED 0  /* label is defined */
@@ -1445,12 +1640,15 @@ typedef struct BufferedFile
   int prev_tok_flags;     /* saved tok_flags */
   char filename[1024];    /* filename */
   char *true_filename;    /* filename not modified by # line directive */
-  int col_base;           /* -fstack-usage: bytes of the current line before buffer[0] */
-  unsigned char unget[4];
+  int line_delta;         /* the text's own line = line_num + line_delta (a #line moved it) */
+  struct CString *src_copy; /* stdin: the text read so far, for reading lines back (pp_file_lines) */
+  int col_base;          /* -fstack-usage: bytes of the current line before buffer[0] */
   unsigned char yasc;      /* this file is yasc (see TCCState.yasc) */
   unsigned char sys;       /* found on a system include path (or next to such a header) */
   unsigned char pp_sys;    /* tcc -E: the sys of the last line marker written (flag 3) */
   unsigned char yasc_dir;  /* found through -iyasc (1), its #pragma yasc written by tcc -E (2) */
+  unsigned char bom_checked; /* 1 once initial UTF-8 BOM check ran at offset 0 */
+  unsigned char unget[8];  /* what is put back before buffer[0]: next to it */
   unsigned char buffer[1]; /* extra size for CH_EOB char */
 } BufferedFile;
 
@@ -1532,11 +1730,21 @@ typedef struct AttributeDef
   Sym *cleanup_func;
   int alias_target; /* token */
   int asm_label;    /* associated asm label */
+  unsigned char asm_label_written; /* ... spelled in the source: asm("name") */
   char attr_mode;   /* __attribute__((__mode__(...))) */
   unsigned short yasc; /* yasc qualifiers written before the type: out, inout, in, drop, view */
   unsigned char yslice; /* yasc `[]T` (1) or `[:0]T` (2): the declarator wraps the type */
+  int yslice_quals;     /* const and volatile written before the [ ]: the slice's own */
+  int ytakes;           /* yasc takes(NAME) after a result's type with no '*' (`!void takes(p) f(...)`) */
+  unsigned char ytakes_ok; /* ... `takes(p, ok: 0)` (1) or `ok: >= 0` (2): an int status result */
   unsigned char attr_unused; /* unused / maybe_unused: no -Wunused-* for it */
+  unsigned char auto_storage; /* `auto` written: a block-scope function prototype is a nested function's */
+  unsigned char thread_storage; /* `_Thread_local` / `__thread` written (decl.c checks its place) */
+  int static_line;  /* the line of a `static` written in the source (not from a macro): -Wredundant-static */
   int vector_size;  /* __attribute__((vector_size(N))) — total bytes, 0 if not a vector */
+  int ctor_prio;    /* __attribute__((constructor(N))): priority, when has_ctor_prio */
+  int dtor_prio;    /* __attribute__((destructor(N))): priority, when has_dtor_prio */
+  unsigned char has_ctor_prio, has_dtor_prio;
   /* What GCC attributes say about pointers (applied by attr_apply_pointer_facts):
      -Wnonnull reads nonnull, the yasc checks read all of them. */
   unsigned char attr_malloc;          /* malloc: a fresh block, nothing else points to it */
@@ -1550,10 +1758,14 @@ typedef struct AttributeDef
      pointer is `view` (YASC_VIEW), `view maybe` with YASC_MAYBE
      (attr_apply_member_facts) */
   unsigned char attr_yasc_ptr;
+  unsigned char typedef_aligned; /* SymAttr.aligned of the typedef that was named: apart from a.aligned
+                                    until the declarator says whether the type is still that one */
+  unsigned char own_aligned;     /* ... then: the declaration's own, which an object takes over it */
   /* Attributes the frontend checks at uses (decl/attribute.c, expr/attr_checks.c);
      attr_apply_decl_facts moves them into the declared Sym's SymLocalFacts. */
   unsigned char attr_deprecated;      /* deprecated; attr_deprecated_msg its text (a token), or 0 */
   unsigned char attr_unused_result;   /* ATTR_WUR / ATTR_NODISCARD */
+  unsigned char attr_discardable;     /* yasc @discard before the type */
   unsigned char attr_fmt_kind;        /* format(): ATTR_FMT_* */
   unsigned char attr_fmt_idx;         /* format(kind, idx, first): the format's argument, from 1 */
   unsigned char attr_fmt_first;       /* the first argument it formats, 0 for a va_list */
@@ -1561,12 +1773,17 @@ typedef struct AttributeDef
   unsigned char attr_tainted_result;  /* tainted_result: -Wtainted-format's source (ir/taint.c) */
   uint32_t attr_tainted_args;         /* tainted_arg(n): what argument n points to, bit n-1 */
   unsigned char attr_ssp;             /* stack_protect / no_stack_protector: SYMF_(NO_)STACK_PROTECT */
+  unsigned char attr_ir_body;         /* tcc_ir: the body is textual IR (SYMF_IR_BODY) */
   /* -ffortify's (builtin/fortify.c): null_terminated_string_arg(n), bit n-1;
      access(mode, ref[, size]): {mode (ATTR_ACCESS_*), ref, size} from 1 */
   uint32_t attr_cstr_args;
   unsigned char attr_access_n;
   unsigned char attr_access[FORTIFY_MAX_ACCESS][3];
   int attr_deprecated_msg;
+  unsigned char attr_yasc_unsafe;     /* yasc_unsafe; attr_yasc_unsafe_msg its text (a token), or 0 */
+  int attr_yasc_unsafe_msg;
+  unsigned char attr_unimplemented;   /* yasc_unimplemented("why"): -Wunimplemented-call */
+  int attr_unimplemented_msg;         /* ... its text: a token, or 0 */
   int attr_nodiscard_msg;             /* [[nodiscard("why")]]: a token, or 0 */
   /* C23 `auto` (C23 or yasc) or `__auto_type` with no type specifier: the
      keyword; the declaration takes its type from the initializer (decl.c) */
@@ -1576,6 +1793,15 @@ typedef struct AttributeDef
   int yhandle_dealloc;
   /* `regex_t owned(regfree)`: an object owned as a whole, its deallocator */
   int yobj_dealloc;
+  /* the `constexpr` declaration word (yasc): this declaration is a compile-time
+     constant with no storage; the compiler makes a same-named macro for it */
+  unsigned char yasc_constexpr;
+  /* the `alias` declaration word (yasc): `alias T f(params) = target;` names
+     TARGET by F (decl/module.c yasc_alias_decl); 2: no type followed it,
+     `alias complex = _Complex;`, another spelling of a C keyword */
+  unsigned char yasc_alias;
+  /* `const?` in a parameter's type (yasc): YASC_PARAM_QCONST */
+  unsigned char yasc_qconst;
   /* `struct T borrows(src)` where the type is used: what its values borrow */
   unsigned char sbind_set, sbind_static, sbind_nb;
   int sbind_names[4];
@@ -1593,6 +1819,7 @@ typedef struct AttributeDef
 #define SAN_BOUNDS 0x0080          /* bounds: an index outside an array of known size */
 #define SAN_TRAPV 0x0100           /* -ftrapv: signed + - * and negation only */
 #define SAN_UNREACHABLE 0x0200     /* unreachable: a __builtin_unreachable() reached (yasc's unreachable always is) */
+#define SAN_CAST 0x0400            /* cast: yasc cast<...>'s value checks (on unless -fno-sanitize=cast) */
 #define SAN_ARITH_ALL (SAN_SIGNED_OVERFLOW | SAN_SHIFT_BASE | SAN_SHIFT_EXP | SAN_DIV_ZERO)
 #define SAN_UNDEFINED (SAN_ARITH_ALL | SAN_NULL | SAN_ALIGN | SAN_VLA | SAN_BOUNDS | SAN_UNREACHABLE)
 /* TCCState.stack_protector */
@@ -1628,13 +1855,86 @@ typedef struct DiagSnap
   unsigned char unsafe; /* an unsafe region's edge: DIAG_UNSAFE_OFF where the strict options
                            go off (tcc_unsafe_begin), DIAG_UNSAFE_ON back on (_end); 0 none */
   unsigned char w[DIAG_SNAP_SIZE];
+  unsigned char levels[4]; /* the push stack's: the -Wfoo=N levels */
 } DiagSnap;
+
+/* The semantic / code-generation option state of a saved body, taken at its
+ * closing brace (opt_snap_take via skip_or_save_block, falling back to the
+ * state at its opening '{').  A body saved as tokens is replayed away from
+ * its place -- at the end of the TU, at a call site, or right after the
+ * look-ahead token past its closing brace -- and a #pragma comment(option)
+ * between the definition and the replay would otherwise change the meaning
+ * of the body (plain char's signedness, -fwrapv, ...).  A replay installs
+ * its snapshot (opt_snap_enter) and puts the live state back when done
+ * (opt_snap_leave).  `valid` is 0 for a record that never took one. */
+typedef struct OptSnap
+{
+  unsigned char valid;
+  unsigned char char_is_unsigned;
+  unsigned char no_strict_aliasing;
+  unsigned char leading_underscore;
+  unsigned char ms_extensions;
+  unsigned char dollars_in_identifiers;
+  unsigned char ms_bitfields;
+  unsigned char inline_atomics;
+  unsigned char reverse_funcargs;
+  unsigned char gnu89_inline;
+  unsigned char ccompat;
+  unsigned char fortify;
+  unsigned char cast_checks_off;
+  unsigned char stack_protector;
+  unsigned char fp_contract;
+  unsigned char fp_contract_on;
+  unsigned char optimize;
+  unsigned char optimize_size;
+  unsigned char opt_dce;
+  unsigned char opt_const_prop;
+  unsigned char opt_copy_prop;
+  unsigned char opt_cse;
+  unsigned char opt_bool_idempotent;
+  unsigned char opt_bool_simplify;
+  unsigned char opt_store_load_fwd;
+  unsigned char opt_redundant_store;
+  unsigned char opt_dead_store;
+  unsigned char opt_fp_offset_cache;
+  unsigned char opt_indexed_memory;
+  unsigned char opt_disp_fusion;
+  unsigned char opt_lea_fold;
+  unsigned char opt_mla_fusion;
+  unsigned char opt_stack_addr_cse;
+  unsigned char opt_licm;
+  unsigned char opt_strength_red;
+  unsigned char opt_iv_strength_red;
+  unsigned char opt_loop_unroll;
+  unsigned char opt_reroll;
+  unsigned char opt_unroll_loops;
+  unsigned char opt_vrp;
+  unsigned char opt_wrapv;
+  unsigned char opt_float_narrow;
+  unsigned char opt_peephole;
+  unsigned char opt_jump_threading;
+  unsigned char opt_inline_functions;
+  unsigned char opt_inline_small;
+  unsigned char opt_inline_called_once;
+  unsigned char opt_drop_unused_statics;
+  unsigned char opt_ipc;
+  unsigned char opt_inline_limit_user;
+  unsigned char instrument_functions;
+  uint32_t cversion;
+  uint32_t no_builtin_funcs;
+  uint16_t sanitize;
+  uint16_t sanitize_handler;
+  uint16_t sanitize_trap;
+  uint16_t sanitize_abort;
+  int opt_inline_limit;
+} OptSnap;
 
 typedef struct InlineFunc
 {
   TokenString *func_str;
   Sym *sym;
   int *pack;        /* #pragma pack state at the body (pp_pack_snapshot), NULL = default */
+  OptSnap opts;     /* option state at the body (opt_snap_take) */
   int caller_gen;   /* expansions into the function being compiled (tcc_state->inline_caller_gen) */
   struct InlineFuncRare *rare; /* NULL but for a guard head, a nested function, a va_arg_pack clone */
   const char *filename; /* tcc_filename_intern */
@@ -1665,6 +1965,7 @@ typedef struct InlineFuncRare
   struct Sym *def_func, *def_scope_top;
   struct NestedFunc *def_nf;
   int def_has_capture;
+  Section *section; /* the __attribute__((section)) of the definition: its out-of-line body goes there */
 } InlineFuncRare;
 
 /* FN's rare part, made on first use (emit.c); INLINE_RARE reads a field of it,
@@ -1682,6 +1983,7 @@ typedef struct DeferredFunc
   Section *section;
   TokenString *body;
   int *pack; /* #pragma pack state at the body (pp_pack_snapshot), NULL = default */
+  OptSnap opts; /* option state at the body (opt_snap_take) */
   /* A static function referenced only by this many direct calls (>= 2), none
    * from itself and none from code emitted before the end of the TU; else 0. */
   int call_sites;
@@ -1699,12 +2001,12 @@ typedef struct DeferredData
   AttributeDef ad;
   int r;
   TokenString *init;
+  int *pack; /* #pragma pack state at the initializer (pp_pack_snapshot), NULL = default */
   const char *filename; /* tcc_filename_intern */
   int anchor;           /* its diagnostics' place in the unit (tcc_diag_anchor) */
 } DeferredData;
 
 /* nested functions */
-#define MAX_CAPTURED_VARS 32
 #define MAX_NONLOCAL_GOTOS 8
 
 typedef struct NestedFunc
@@ -1715,19 +2017,24 @@ typedef struct NestedFunc
   AttributeDef ad;                             /* function attributes */
   int v;                                       /* token id (function name) */
   char filename[256];                          /* source filename for error messages */
-  int captured_offsets[MAX_CAPTURED_VARS];     /* FP offsets of captured parent vars (resolved after regalloc) */
-  int captured_tokens[MAX_CAPTURED_VARS];      /* token IDs of captured parent vars */
-  int captured_vregs[MAX_CAPTURED_VARS];       /* vreg IDs of captured parent vars (for offset resolution) */
-  CType captured_types[MAX_CAPTURED_VARS];     /* full type of captured vars */
-  int captured_chain_depth[MAX_CAPTURED_VARS]; /* 1 = parent, 2 = grandparent, ... */
-  struct NestedFunc *parent_nf;                /* parent nested function (for multi-level nesting) */
-  int nb_captured;                             /* number of captured parent variables */
+  /* The captured parent variables: parallel arrays of nb_captured entries
+   * (room for cap_captured), grown by nested_capture_add and owned (freed by
+   * nested_func_release); likewise the parent_* tables below. */
+  int *captured_offsets;        /* FP offsets of captured parent vars (resolved after regalloc) */
+  int *captured_tokens;         /* token IDs of captured parent vars */
+  int *captured_vregs;          /* vreg IDs of captured parent vars (for offset resolution) */
+  CType *captured_types;        /* full type of captured vars */
+  const Sym **captured_size_of; /* a VLA dimension whose size slot this entry
+                                 * is (its token is 0); NULL: a variable */
+  int *captured_chain_depth;    /* 1 = parent, 2 = grandparent, ... */
+  int *captured_overalign;      /* SymAttr.aligned of a VT_LLOCAL capture, else 0 */
+  struct NestedFunc *parent_nf; /* parent nested function (for multi-level nesting) */
+  int nb_captured;              /* number of captured parent variables */
+  int cap_captured;
   int needs_chain_save;                        /* 1 if a child func needs multi-hop chain (depth>1) */
   int compiled;                                /* number of captured parent variables */
   int trampoline_needed;                       /* address of this nested function was taken */
   int nb_real_calls;                           /* call sites that emitted a real call (were not inlined) */
-  Sym *trampoline_tcc_sym;                     /* TCC symbol for trampoline code (.text) */
-  Sym *chain_slot_tcc_sym;                     /* TCC symbol for chain slot (.data) */
   /* Non-local goto support: nested function does 'goto label' targeting parent __label__ */
   int nlgoto_label_tokens[MAX_NONLOCAL_GOTOS]; /* token IDs of parent labels targeted by goto */
   int nlgoto_buf_offsets[MAX_NONLOCAL_GOTOS];  /* FP-relative offset of 12-byte jmp_buf in parent frame */
@@ -1736,20 +2043,23 @@ typedef struct NestedFunc
   Sym *addr_label_syms[MAX_NONLOCAL_GOTOS]; /* parent label syms referenced via &&label */
   int nb_addr_labels;                       /* number of addr-taken parent labels */
   /* Parent scope typedefs visible to nested function body */
-  int parent_typedef_tokens[MAX_CAPTURED_VARS];  /* token IDs */
-  CType parent_typedef_types[MAX_CAPTURED_VARS]; /* saved types */
-  int nb_parent_typedefs;                        /* count of saved typedefs */
+  int *parent_typedef_tokens;  /* token IDs */
+  CType *parent_typedef_types; /* saved types */
+  int nb_parent_typedefs;      /* count of saved typedefs */
+  int cap_parent_typedefs;
   /* Parent scope enumeration constants visible to the nested function body
    * (copied: a constant's own Sym is freed with its scope when its value is 0) */
-  int parent_enum_tokens[MAX_CAPTURED_VARS];
-  CType parent_enum_types[MAX_CAPTURED_VARS];
-  long long parent_enum_vals[MAX_CAPTURED_VARS];
+  int *parent_enum_tokens;
+  CType *parent_enum_types;
+  long long *parent_enum_vals;
   int nb_parent_enums;
+  int cap_parent_enums;
   /* Parent scope static locals and block-scope extern variables visible to
    * the nested function body: their Syms outlive the scope (c is the ELF
    * symbol), relinked like the struct tags while the body is compiled. */
-  Sym *parent_static_syms[MAX_CAPTURED_VARS];
+  Sym **parent_static_syms;
   int nb_parent_statics;
+  int cap_parent_statics;
   /* The GNU nested functions whose names were bound at the definition, itself
    * included (nested_define); compile_nested_functions binds them for the
    * body.  Owned, freed by nested_func_release. */
@@ -1758,8 +2068,9 @@ typedef struct NestedFunc
   /* Parent scope struct/union/enum tags visible to nested function body.
    * We store pointers to the original Sym (which survives pop_local_syms
    * because completed struct tags have c != 0). */
-  Sym *parent_struct_tag_syms[MAX_CAPTURED_VARS]; /* original struct tag syms */
-  int nb_parent_struct_tags;                      /* count of saved struct tags */
+  Sym **parent_struct_tag_syms; /* original struct tag syms */
+  int nb_parent_struct_tags;     /* count of saved struct tags */
+  int cap_parent_struct_tags;
 } NestedFunc;
 
 /* captured_vregs[j] of `nf` names a vreg of the function captured_chain_depth[j]
@@ -1807,6 +2118,8 @@ enum
   TCC_PCH_REPLAY_ERROR,         /* an error said where the parse reaches it: index 0
                                    the lexer's error that cut a saved body (save_body_cut),
                                    else tcc_error_stash's entry index - 1 */
+  TCC_PCH_REPLAY_FP_CONTRACT,   /* #pragma STDC FP_CONTRACT in a saved body: 0 off, 1 on,
+                                   2 DEFAULT (what -ffp-contract says) */
 };
 
 #ifdef CONFIG_TCC_ASM
@@ -1814,7 +2127,7 @@ enum
 /* Target-specific register count for inline asm constraints.
  * In this fork we currently support ARM Thumb only. */
 #if defined(TCC_TARGET_ARM_THUMB) && !defined(NB_ASM_REGS)
-#define NB_ASM_REGS 16
+#define NB_ASM_REGS 48 /* 0..15 GPR r0..r15, 16..47 VFP s0..s31 */
 #endif
 
 typedef struct ExprValue
@@ -1822,6 +2135,7 @@ typedef struct ExprValue
   uint64_t v;
   Sym *sym;
   int pcrel;
+  Sym *minus; /* a data word's subtracted label, not placed yet */
 } ExprValue;
 
 #define MAX_ASM_OPERANDS 30
@@ -1838,13 +2152,26 @@ typedef struct ASMOperand
   int regvar;       /* 1 + register a `register T x __asm("rN")` operand names;
                        0 (what zero-initialisation gives) means none */
   int is_llong;     /* true if double register value */
+  int reg_pair;     /* ARM: the pair (reg, reg+1) is this operand's, so the
+                       prolog loads (and the body sees) both words of it */
+  int names_pair;   /* ARM: the text names the pair's second register (%R, %H) */
   int is_memory;    /* true if memory operand */
   int is_rw;        /* for '+' modifier */
-  int is_label;     /* for asm goto */
+  int is_label;     /* for asm goto: the name the asm's branch to this label
+                       uses.  A label the asm text names with %l and the
+                       statement has outputs gets an output stub instead
+                       (tcc_asm_emit_inline); otherwise this is the label. */
+  int label_goto;   /* that stub's other end: the name that does reach the user
+                       label, so the stub can branch to it after the stores;
+                       0 when the label has no stub */
   int label_sym;    /* ELF symbol identity, including block-scoped labels. */
   int label_jind;   /* Original IR label position, resolved at its definition. */
   int addr_read;    /* IR: a memory output addressed through a register; its
                        ASM_INPUT marker keeps that address live (tccasm.c) */
+  int x87_slot;     /* x86_64: 1 = st(0) ("t"), 2 = st(1) ("u"); 0 none */
+  int xmm_reg;      /* x86_64: xmm register 0..15 ("x"), -1 if none */
+  int vfp_reg;      /* ARM: VFP register ('t' s0..s31 or 'w' d0..d15), -1 if none */
+  uint8_t vfp_double; /* ARM: 1 for 'w' (dN), 0 for 't' (sN) */
 } ASMOperand;
 #endif
 
@@ -1884,12 +2211,13 @@ struct TCCState
   unsigned char nostdlib;          /* if true, no standard libraries are added */
   unsigned char nodefaultlibs;     /* if true, no default libraries at all (incl. compiler-rt) */
   unsigned char nocommon;          /* if true, do not use common symbols for .bss data */
+  unsigned char no_strict_aliasing; /* -fno-strict-aliasing: no C11 6.5p7 alias-class marks */
   unsigned char default_visibility; /* -fvisibility=: STV_* for definitions with no
                                       visibility attribute or #pragma */
   unsigned char static_link;       /* if true, static linking is performed */
   unsigned char rdynamic;          /* if true, all symbols are exported */
   unsigned char symbolic;          /* if true, resolve symbols in the current module first */
-  unsigned char filetype;          /* file type for compilation (NONE,C,ASM) */
+  unsigned short filetype;         /* file type for compilation (NONE,C,ASM; AFF_YASC, AFF_WHOLE_ARCHIVE) */
   unsigned char optimize;          /* only to #define __OPTIMIZE__ */
   unsigned char optimize_size;     /* -Os (1) / -Oz (2): the -O2 pipeline, but
                                       where a choice trades code size for
@@ -1908,6 +2236,12 @@ struct TCCState
    * leaves them out of the sections, as the linker pads between real ones. */
   unsigned *split_pads;
   int nb_split_pads, cap_split_pads;
+  /* Per-function alignment for split_text_by_function: parallel arrays of
+   * {start offset in .text, alignment}, sorted by start, for each function
+   * emitted into .text while text_split_pending.  split_pads_erased shifts
+   * them with the tail, as for the pads. */
+  unsigned *split_align_starts, *split_aligns;
+  int nb_split_aligns, cap_split_aligns;
   /* func_ind for the backend's split checks (arm-thumb-asm/gen): where the
    * function being generated starts in .text, -1 outside one. */
   int split_func_start;
@@ -1942,12 +2276,33 @@ struct TCCState
                                       _FORTIFY_SOURCE asks for it) */
   unsigned char yasc_main_decl_seen; /* the main file has had a declaration: too late for `module` */
   char *yasc_module;                /* `module NAME;` of this TU (decl/module.c), else NULL */
+  unsigned char yasc_module_private; /* its C header is internal: no `export public { ... }` block */
   char **yasc_includes;             /* the main file's #includes, for the module interface */
   int nb_yasc_includes;
+  int yasc_cur_include;              /* the one of them being read (its declarations: module.c yasc_note_global) */
   char **module_dirs;               /* -fmodule-dir=: where interfaces are written (the first) and read */
   unsigned char module_deps;        /* -fmodule-deps: print module/import lines, compile nothing */
   char *module_header_dir;          /* -fmodule-header=DIR: also write a module's C header there */
+  char *module_header_private_dir;  /* -fmodule-header-private=DIR: `module private NAME;` headers go
+                                       here instead, so the build keeps them out of the installed tree */
+  CString yasc_c_header_text;       /* the main file's `#pragma yasc c_header begin`..`end` lines, verbatim */
+  unsigned char yasc_iso646;        /* `#pragma tcc iso646` seen: and/or/not... are operators (yasc) */
+  int *yasc_c_header_lines;         /* per block, in that same order: the line its first stored line is on .. */
+  int *yasc_c_header_sizes;         /* .. and how many bytes of yasc_c_header_text it holds (an importer numbers its replay with these) */
+  int nb_yasc_c_headers, yasc_c_header_cap;
+  int yasc_c_header_line;           /* the open block's begin line, 0 when none is open */
+  unsigned char *yasc_c_header_place; /* per block: where the C header puts it (YASC_CH_*) */
+  int yasc_c_header_open_place;     /* the open block's, from its `begin` line */
   int nb_module_dirs;
+  char **module_src_dirs;           /* -fmodule-src=: where a missing interface's module source is looked for */
+  int nb_module_src_dirs;
+  unsigned char module_interface;   /* -fmodule-interface: write the module's interface (and C header),
+                                       read only up to the end of its export section, no object */
+  unsigned char no_module_build;    /* -fno-module-build: a missing or stale interface is an error,
+                                       never built from its source */
+  char *yasc_need_module;           /* the compile stopped for this module's interface, which the driver */
+  char *yasc_need_src;              /* builds from this source before compiling the unit again */
+  char *yasc_need_by;               /* where it was asked for ("FILE:LINE"), for a cycle's message */
   uint32_t warn_user[4];           /* options_W entries the command line set (by index) */
 
   /* C language options */
@@ -2009,14 +2364,21 @@ struct TCCState
   unsigned char warn_null_dereference;          /* a dereference the optimizer proved null */
   unsigned char warn_implicit_move;             /* yasc: ownership leaves a variable without move() */
   unsigned char warn_unchecked;                 /* yasc: a regular-C pointer becomes owned / view outside unsafe */
+  unsigned char warn_redundant_view;            /* yasc: `view` on a parameter's own pointer, which is one anyway */
+  unsigned char warn_implicit_module_import;   /* yasc: an #include'd header imported a module (#pragma yasc import) */
+  unsigned char warn_redundant_static;          /* yasc module: `static` on a file-scope declaration, private anyway */
+  unsigned char warn_redundant_const;           /* yasc: `const` on what an in parameter points to, which is const anyway */
+  unsigned char warn_param_access;              /* yasc: an inout parameter that only writes (out) or never writes (in) */
   unsigned char warn_zero_as_null_pointer_constant; /* yasc: a null pointer written NULL or 0, not nullptr */
   unsigned char warn_volatile_bitfield;         /* yasc: a bit-field store to volatile memory (hidden read-modify-write) */
   unsigned char warn_register_access;           /* yasc: a register field marked ro written, wo read, w1c written back */
   unsigned char warn_strict_prototypes;         /* a function declarator without parameter types */
   unsigned char warn_missing_prototypes;        /* a global function defined with no prototype before it */
+  unsigned char warn_override_init;             /* an initializer element replacing an earlier one (a union's other member) */
   unsigned char warn_pointer_arith;             /* arithmetic on void * / function pointers, sizeof(void) */
   unsigned char warn_cast_qual;                 /* a cast dropping const/volatile from the pointed-to type */
   unsigned char warn_cast_align;                /* a cast raising the pointed-to alignment */
+  unsigned char warn_old_style_cast;            /* yasc: a C cast `(T)x` (cast<...>(x) says what may change) */
   unsigned char warn_address_of_packed_member;  /* &packed->member converted to an over-aligned pointer */
   unsigned char warn_frame_larger_than;         /* -Wframe-larger-than=N: a frame over N bytes (stack_usage.c) */
   unsigned char warn_stack_usage;               /* -Wstack-usage=N: the same, and any dynamic frame */
@@ -2049,6 +2411,9 @@ struct TCCState
   unsigned char warn_shadow;                    /* a local hiding a local, a parameter or a global */
   unsigned char warn_cross_tu;                  /* a global's types differ between units (at the link) */
   unsigned char warn_tainted_format;            /* a printf format from untrusted input (ir/taint.c) */
+  unsigned char warn_yasc_c_api;                /* writes through what a yasc function's c_api(...) handed C (ir/capi_check.c) */
+  unsigned char warn_yasc_unsafe_call;          /* yasc code calls a yasc_unsafe function outside unsafe (attr_checks.c) */
+  unsigned char warn_unimplemented_call;        /* a call to a yasc_unimplemented function (expr/attr_checks.c) */
   /* -Wunused-* (frontend/gen/core/unused.c) */
   unsigned char warn_unused;                    /* -Wunused: the name of the group below */
   unsigned char warn_unused_variable;           /* a local, or a file-scope static, never used */
@@ -2082,6 +2447,7 @@ struct TCCState
 #define DIAG_SHOW_ON 1
 #define DIAG_SHOW_OFF 2
   unsigned char diag_last_shown; /* the last warning/error was printed: its notes are too */
+  int diag_asm_line;             /* line of the asm statement being assembled in codegen, or 0 */
   unsigned char diag_any_header; /* the next warning is given in a system header too (#warning) */
   unsigned char diag_noabort;    /* a warning made an error does not abort (a checker's report walk) */
   unsigned char diag_flow_only;  /* only diagnostics that carry their line ("%i:", the flow checks):
@@ -2092,8 +2458,9 @@ struct TCCState
                                     (sticky: a #pragma turning it off must not lose a use) */
   unsigned char syntax_only;     /* -fsyntax-only: parse and check, generate and write nothing */
   unsigned char unsafe_report;   /* -funsafe-report: a line per yasc unsafe region */
-  unsigned char yasc_facts;      /* -fyasc-facts: the optimizer may assume what checked yasc types say
-                                    (S4; only with strict_lifetime, never at -O0) */
+  unsigned char decls_dump;      /* -fdump-decls: a line per declared name, where it is (decl/decl_dump.c) */
+  unsigned char yasc_facts;      /* -fyasc-facts (default on): the optimizer may assume what checked yasc
+                                    types say (S4; only with strict_lifetime, never at -O0) */
   /* stack use (backend/generators/stack_usage.c) */
   unsigned long long frame_larger_than; /* -Wframe-larger-than=N (when frame_larger_than_set) */
   unsigned long long stack_usage_limit; /* -Wstack-usage=N (when stack_usage_limit_set) */
@@ -2111,6 +2478,9 @@ struct TCCState
   /* the last declarator's name (type_decl, only while TCC_SU_WANTED): a
    * function definition's .su location, gcc's line and column of the name */
   int su_name_tok, su_name_line, su_name_col;
+  /* the same for -fdump-decls (decl/decl_dump.c): the declarator's name and
+   * where its identifier was read, so a written line names that place */
+  int decl_dump_tok, decl_dump_line, decl_dump_col;
   unsigned warned_attributes;    /* -Wignored-attributes: the ones already reported in this unit */
   /* #pragma GCC/tcc diagnostic: the warning options as each pragma left them,
      by file and line, so a diagnostic reported later than its line was parsed
@@ -2145,6 +2515,7 @@ struct TCCState
   {
     const char *name;
     int line;
+    int end_line; /* 0: open-ended */
   } *sys_files;
   int nb_sys_files;
 
@@ -2167,6 +2538,7 @@ struct TCCState
   /* -fsanitize=... (frontend/gen/op/ubsan.c) and -ftrapv: SAN_* bits, 0 =
      off */
   unsigned short sanitize;
+  unsigned char cast_checks_off; /* -fno-sanitize=cast: yasc cast<...> without its runtime checks */
   /* the checks that call libc's __ubsan_handle_* instead of trapping:
      asked for by -fno-sanitize-trap / -fsanitize-recover /
      -fno-sanitize-recover, unless -fsanitize-trap names them; _abort
@@ -2190,13 +2562,22 @@ struct TCCState
   unsigned char opt_disp_fusion;      /* -fdisp-fusion: ADD+LOAD/STORE -> displacement-addressed mem op */
   unsigned char opt_lea_fold;         /* -flea-fold: LEA Addr[StackLoc]+deref -> direct stack slot access */
   unsigned char opt_mla_fusion;       /* -fmla-fusion: multiply-accumulate fusion */
+  /* -ffp-contract=off|on|fast (0/1/2, default on): may a float product fuse
+   * into the add or subtract that uses it (one rounding, VFMA)?  on: within
+   * one expression only, as C 6.5p8 allows, and #pragma STDC FP_CONTRACT
+   * turns it off and on; fast: any product whose only use is an add. */
+  unsigned char fp_contract;
+  unsigned char fp_contract_on; /* the pragma's state where the parse is (on: fp_contract != 0) */
+  unsigned char fp_contract_pragma_seen; /* this file said #pragma STDC FP_CONTRACT: saved bodies keep the state */
   unsigned char opt_stack_addr_cse;   /* -fstack-addr-cse: stack address CSE */
   unsigned char opt_licm;             /* -flicm: loop-invariant code motion */
   unsigned char opt_strength_red;     /* -fstrength-reduce: strength reduction for multiply */
   unsigned char opt_iv_strength_red;  /* -fiv-strength-red: IV strength reduction for array access */
   unsigned char opt_loop_unroll;      /* -floop-unroll: full unroll small constant-trip-count loops */
   unsigned char opt_reroll;           /* -freroll-blocks: re-roll N identical consecutive blocks into a loop */
+  unsigned char opt_unroll_loops;     /* -funroll-loops: partially unroll runtime-trip loops (x86_64 -O2 default) */
   unsigned char opt_vrp;              /* -fvrp: value range propagation branch folding */
+  unsigned char opt_wrapv;            /* -fwrapv / -fno-strict-overflow: signed overflow wraps */
   unsigned char opt_float_narrow;     /* -ffloat-narrow: narrow double math to float when safe */
   unsigned char opt_peephole;         /* -fpeephole: instruction fusion and code generation caches */
   unsigned char opt_jump_threading;   /* -fjump-threading: jump threading optimization */
@@ -2210,6 +2591,18 @@ struct TCCState
                                            TU and inline each static function called from one place there */
   unsigned char opt_drop_unused_statics; /* -fdrop-unused-statics: defer static functions and initialized static
                                             objects to the end of the TU and emit only those something live refers to */
+  /* Data global_base_share addresses as one symbol plus an offset: no
+   * relocation names the neighbours, so it stays whole */
+  struct TCCGcKeep
+  {
+    int sec;
+    addr_t lo, hi;
+  } *gc_keep;
+  int nb_gc_keep;
+  /* ELF symbols of block-scope statics marked `used`: their Syms are gone
+   * when the unused statics are dropped */
+  int *gc_used_syms;
+  int nb_gc_used_syms;
   unsigned char opt_ipc;              /* interprocedural constant propagation */
   int opt_inline_limit;               /* -finline-limit=N: token-stream word threshold (default 0=use level default) */
   unsigned char opt_inline_limit_user; /* -finline-limit=N given explicitly: -O levels must not override it */
@@ -2294,6 +2687,7 @@ struct TCCState
   unsigned char fp_inline;  /* -mfp-inline=: enum arm_fp_inline */
   unsigned char fp_lib;     /* -mfp-lib=: enum arm_fp_lib */
   const char *march_str;   /* -march= value, NULL means default */
+  const char *mcpu_str;    /* -mcpu= value: the core's -march when -march is not given */
 #endif
   unsigned char text_and_data_separation; /* support for GCC
                                              -mno-pic-data-is-text-relative */
@@ -2433,11 +2827,18 @@ struct TCCState
      error the lexer raises, or the end of the input, cuts the body there and
      the saved part is parsed at once -- the errors come where -O0 says them */
   jmp_buf *save_body_jmp;
+  OptSnap save_body_opts;      /* option state at a body being saved, taken at its
+                                 closing brace (skip_or_save_block) before the
+                                 look-ahead token past '}' is read: in-body
+                                 #pragma comment(option) directives are in, a
+                                 pragma after '}' is not.  save_function_body
+                                 copies it to its snapshot and clears valid. */
   char *save_body_msg;         /* the lexer's error, said when the parse reaches it */
   int save_body_line;
   struct DeferredFunc *save_body_deferred; /* defer_function_body's entry while its body is
                                               saved: an error there ends the compile, and
                                               tccgen_finish frees it */
+  struct InlineFunc *save_body_inline; /* the same for an auto-inline candidate's */
   /* errors said where the parse reaches their marker (tcc_error_stash): a
      macro used with the wrong number of arguments, a number's error in a
      body being saved as tokens */
@@ -2469,6 +2870,8 @@ struct TCCState
   int cached_includes_hash[CACHED_INCLUDES_HASH_SIZE];
   CachedInclude **cached_includes;
   int nb_cached_includes;
+  Sym **macro_pushes; /* #pragma push_macro: the macro definition each push saved, oldest first */
+  int nb_macro_pushes;
 
   /* #pragma pack stack */
   int pack_stack[PACK_STACK_SIZE];
@@ -2760,11 +3163,15 @@ struct TCCState
   uint8_t force_lr_save;        /* __builtin_return_address needs LR saved even in leaf */
   uint8_t func_save_apply_args; /* __builtin_apply_args: save r0-r3 in prologue */
   int apply_args_offset;        /* stack offset of saved r0-r3 block for apply_args */
+  int nested_tramp_floor;       /* lowest frame offset of a nested function's trampoline block */
   int stack_location;
 
   /* Inline expansion state: when replaying an inline function's token
      stream at a call site, these track the return value destination. */
   uint8_t in_inline_expansion; /* nonzero while expanding inline body */
+  uint16_t self_calls_seen;     /* direct self-calls parsed so far in this body, expansions aside */
+  uint8_t tre_return_expr;     /* parsing a return's expression outside any inline expansion: a self-call
+                                  ending it stays a call for tail recursion (tcc_ir_opt_tail_recursion) */
   uint8_t inline_expansion_depth; /* nested expansion depth, capped to bound work */
   /* The header replaying the body of the function being compiled from its own
    * saved tokens (tok_str_borrow): a call inside it may still inline the
@@ -2778,6 +3185,10 @@ struct TCCState
   /* The functions whose bodies are being expanded, outermost first: a callee
    * already here is recursion, never expanded again. */
   struct Sym *inline_expansion_syms[INLINE_NEST_MAX];
+  /* the name and file of each body being replayed (cleanup bodies too):
+     @src() in it names where it is written, not the caller */
+  int inline_src_funcs[INLINE_NEST_MAX];
+  const char *inline_src_files[INLINE_NEST_MAX];
   /* Tokens nested auto-inline expansions may still add to the function being
    * compiled (reset by gen_function): helpers calling helpers can fan out. */
   int nested_inline_budget;
@@ -2931,6 +3342,7 @@ typedef struct LabelDiffFixup
   struct Sym *sym_minus; /* negative label symbol (&&lab0) */
   struct LabelDiffFixup *next;
 } LabelDiffFixup;
+ST_FUNC int label_diff_pending(Section *sec, unsigned long off, int size);
 
 /* Forward declaration for linker script */
 struct LDScript;
@@ -2994,8 +3406,17 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define VT_DOUBLE 9     /* IEEE double */
 #define VT_LDOUBLE 10   /* IEEE long double */
 #define VT_BOOL 11      /* ISOC99 boolean type */
+#define VT_HALF 12      /* IEEE 754 binary16 (_Float16, __fp16).  Storage only:
+                             an rvalue is the 16-bit image in a core register and
+                             every arithmetic use converts it (combine_types(),
+                             gen_cast()) */
 #define VT_QLONG 13     /* 128-bit integer. Only used for x86-64 ABI */
 #define VT_QFLOAT 14    /* 128-bit float. Only used for x86-64 ABI */
+#define VT_BF16 15      /* bfloat16 (__bf16): the top 16 bits of a float (8-bit
+                             exponent, 7-bit mantissa), 2 bytes.  Storage only,
+                             like VT_HALF: an rvalue is the 16-bit image in a
+                             core register and every arithmetic use converts it
+                             (combine_types(), gen_cast()) */
 
 #define VT_UNSIGNED 0x0010 /* unsigned type */
 #define VT_DEFSIGN 0x0020  /* explicitly signed or unsigned */
@@ -3005,6 +3426,299 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define VT_VOLATILE 0x0200 /* volatile modifier */
 #define VT_VLA 0x0400      /* VLA type (also has VT_PTR and VT_ARRAY) */
 #define VT_LONG 0x0800     /* long type (also has VT_INT rsp. VT_LLONG) */
+
+/* The type bits of a long double in this build: every producer of one uses
+   them, so two long doubles always compare equal. */
+#ifdef TCC_USING_DOUBLE_FOR_LDOUBLE
+#define VT_LDOUBLE_T (VT_DOUBLE | VT_LONG)
+#else
+#define VT_LDOUBLE_T VT_LDOUBLE
+#endif
+
+static inline int is_long_double(int t)
+{
+  return (t & VT_BTYPE) == VT_LDOUBLE || (t & (VT_BTYPE | VT_LONG)) == (VT_DOUBLE | VT_LONG);
+}
+
+/* The value half of binary16 (VT_HALF): the nearest half to a float, and the
+ * value a stored image stands for.  Both round the way the IEEE conversion
+ * does -- to nearest, ties to even -- including the subnormal range and the
+ * overflow to infinity that binary16 has and binary32 does not. */
+static inline uint16_t tcc_float_to_half_bits(float f)
+{
+  union {
+    float f;
+    uint32_t u;
+  } v;
+  uint32_t x, fm, kept, rest, half, rem;
+  uint16_t sign;
+  int e, shift;
+
+  v.f = f;
+  x = v.u;
+  sign = (uint16_t)((x >> 16) & 0x8000);
+  fm = x & 0x7fffffu;
+
+  if (((x >> 23) & 0xffu) == 0xffu)
+    return sign | 0x7c00u | (fm ? 0x200u : 0u); /* inf, and a quiet NaN */
+  if (((x >> 23) & 0xffu) == 0u)
+    return sign; /* a float subnormal is below half of the smallest half */
+
+  e = (int)(x >> 23 & 0xffu) - 127 + 15; /* the half's biased exponent */
+  if (e >= 31)
+    return sign | 0x7c00u; /* 2^16 and above: past the largest half */
+
+  if (e > 0)
+  {
+    /* normal: round the 23 mantissa bits to 10 */
+    kept = fm >> 13;
+    rem = fm & 0x1fffu;
+    half = 0x1000u;
+    if (rem > half || (rem == half && (kept & 1)))
+      kept++;
+    /* added, not or-ed: a carry (kept == 0x400) bumps the exponent, and from the
+       largest one makes 0x7c00, the infinity */
+    return sign | (uint16_t)((e << 10) + kept);
+  }
+
+  if (e < -10)
+    return sign; /* below half of the smallest subnormal: zero, signed */
+
+  /* a normal float in the subnormal range of the half: 11 bits, the hidden
+     one included, so that a rounded-up 0x400 is the smallest normal */
+  rest = fm | 0x800000u;
+  shift = 14 - e; /* 4..24 */
+  kept = rest >> shift;
+  rem = rest & ((1u << shift) - 1);
+  half = 1u << (shift - 1);
+  if (rem > half || (rem == half && (kept & 1)))
+    kept++;
+  return sign | (uint16_t)kept;
+}
+
+/* The nearest half to a double, rounded once: through a float first, a value
+ * just above a half-way point of the half grid can become an exact tie and
+ * round down (1.00048828125 + 1e-12 is not 1.0 as a half). */
+static inline uint16_t tcc_double_to_half_bits(double d)
+{
+  union {
+    double d;
+    uint64_t u;
+  } v;
+  uint64_t x, fm, kept, rest, rem, half;
+  uint16_t sign;
+  int e, shift;
+
+  v.d = d;
+  x = v.u;
+  sign = (uint16_t)((x >> 48) & 0x8000);
+  fm = x & 0xfffffffffffffull;
+
+  if (((x >> 52) & 0x7ffu) == 0x7ffu)
+    return sign | 0x7c00u | (fm ? 0x200u : 0u); /* inf, and a quiet NaN */
+  if (((x >> 52) & 0x7ffu) == 0u)
+    return sign; /* a double subnormal is below half of the smallest half */
+
+  e = (int)((x >> 52) & 0x7ffu) - 1023 + 15; /* the half's biased exponent */
+  if (e >= 31)
+    return sign | 0x7c00u;
+
+  if (e > 0)
+  {
+    kept = fm >> 42;
+    rem = fm & ((1ull << 42) - 1);
+    half = 1ull << 41;
+    if (rem > half || (rem == half && (kept & 1)))
+      kept++;
+    return sign | (uint16_t)((e << 10) + kept);
+  }
+
+  if (e < -10)
+    return sign;
+
+  rest = fm | (1ull << 52);
+  shift = 43 - e; /* 43..53 */
+  kept = rest >> shift;
+  rem = rest & ((1ull << shift) - 1);
+  half = 1ull << (shift - 1);
+  if (rem > half || (rem == half && (kept & 1)))
+    kept++;
+  return sign | (uint16_t)kept;
+}
+
+/* the value the 16-bit image `h` stands for, exactly: binary16 is a subset of
+ * binary32, subnormals included. */
+static inline float tcc_half_bits_to_float(uint16_t h)
+{
+  union {
+    float f;
+    uint32_t u;
+  } v;
+  uint32_t sign = (uint32_t)(h & 0x8000) << 16;
+  uint32_t e = (uint32_t)((h >> 10) & 0x1f), m = (uint32_t)(h & 0x3ff);
+
+  if (e == 0)
+  {
+    v.f = (float)m * 5.9604644775390625e-8f; /* m * 2^-24, exact */
+    if (sign)
+      v.f = -v.f;
+    return v.f;
+  }
+  if (e == 0x1f)
+    v.u = sign | 0x7f800000u | (m << 13); /* inf, NaN */
+  else
+    v.u = sign | ((e - 15u + 127u) << 23) | (m << 13);
+  return v.f;
+}
+
+/* The value bfloat16 (VT_BF16): the nearest bf16 to a float.  bf16 is the top
+ * 16 bits of a float -- same 8-bit exponent, same bias -- so the conversion is
+ * a round of the low 16 mantissa bits to nearest, ties to even: add half an
+ * ulp plus the kept bit's parity, then drop the low half.  A carry out of the
+ * mantissa carries into the exponent (and to infinity), which is exactly the
+ * overflow behaviour; a float subnormal has the same exponent field (0) as a
+ * bf16 subnormal, so the truncation is the rounding there too. */
+static inline uint16_t tcc_float_to_bf16_bits(float f)
+{
+  union
+  {
+    float f;
+    uint32_t u;
+  } v;
+  uint32_t x, fm;
+  uint16_t sign;
+
+  v.f = f;
+  x = v.u;
+  sign = (uint16_t)((x >> 16) & 0x8000);
+  fm = x & 0x7fffffu;
+
+  if (((x >> 23) & 0xffu) == 0xffu)
+    return sign | 0x7f80u | (fm ? 0x40u : 0u); /* inf, and a quiet NaN */
+
+  x += 0x7fffu + ((x >> 16) & 1u);
+  return (uint16_t)(x >> 16);
+}
+
+/* The value bfloat16: the nearest bf16 to a double.  The exponent widths
+ * differ (11 against 8), so this rounds explicitly: keep the top 7 mantissa
+ * bits, round on bit 44, and renormalize a double that lands in the bf16
+ * subnormal range (below 2^-126) onto the 2^-133 grid. */
+static inline uint16_t tcc_double_to_bf16_bits(double d)
+{
+  union
+  {
+    double d;
+    uint64_t u;
+  } v;
+  uint64_t bits, mant, kept, rest, rem, halfway;
+  uint32_t exp;
+  uint16_t sign;
+  int e, shift;
+
+  v.d = d;
+  bits = v.u;
+  sign = (uint16_t)((bits >> 48) & 0x8000);
+  mant = bits & 0x000fffffffffffffu;
+  exp = (uint32_t)((bits >> 52) & 0x7ffu);
+
+  if (exp == 0x7ffu)
+    return sign | 0x7f80u | (mant ? 0x40u : 0u); /* inf, and a quiet NaN */
+  if (exp == 0)
+    return sign; /* a double subnormal is below half of the smallest bf16 */
+
+  e = (int)exp - 1023 + 127; /* the bf16's biased exponent */
+  if (e >= 255)
+    return sign | 0x7f80u; /* 2^128 and above: past the largest bf16 */
+
+  if (e > 0)
+  {
+    /* normal: round the 52 mantissa bits to 7.  A carry out of the mantissa
+       lands in the exponent field by the + below -- the next power of two --
+       and at e == 254 that is exactly the 0x7f80 infinity encoding. */
+    kept = mant >> 45;
+    rem = mant & ((1ULL << 45) - 1);
+    halfway = 1ULL << 44;
+    if (rem > halfway || (rem == halfway && (kept & 1)))
+      kept++;
+    /* the + carries a 0x80 mantissa into the exponent field; at e == 254
+       that sum is the 0x7f80 infinity encoding */
+    return (uint16_t)(sign | (((uint32_t)e << 7) + kept));
+  }
+
+  if (e < -7)
+    return sign; /* below half of the smallest bf16 subnormal: zero, signed */
+
+  /* a normal double in the bf16 subnormal range: 53 bits, the hidden one
+     included, shifted onto the 2^-133 grid so a rounded-up 0x80 is the
+     smallest normal */
+  rest = mant | (1ULL << 52);
+  shift = 46 - e; /* 46..53 */
+  kept = rest >> shift;
+  rem = rest & ((1ULL << shift) - 1);
+  halfway = 1ULL << (shift - 1);
+  if (rem > halfway || (rem == halfway && (kept & 1)))
+    kept++;
+  return sign | (uint16_t)kept;
+}
+
+/* The nearest bfloat16 to a 64-bit integer with a single round-to-nearest,
+ * ties-to-even (going through double rounds twice when the value exceeds 53
+ * bits of precision). */
+static inline uint16_t tcc_u64_to_bf16_bits(uint64_t u)
+{
+  uint64_t kept, rem, halfway, tmp;
+  int msb, e, shift;
+
+  if (!u)
+    return 0;
+  msb = 0;
+  tmp = u;
+  if (tmp >> 32)
+    msb += 32, tmp >>= 32;
+  if (tmp >> 16)
+    msb += 16, tmp >>= 16;
+  if (tmp >> 8)
+    msb += 8, tmp >>= 8;
+  if (tmp >> 4)
+    msb += 4, tmp >>= 4;
+  if (tmp >> 2)
+    msb += 2, tmp >>= 2;
+  if (tmp >> 1)
+    msb += 1;
+
+  e = msb + 127;
+  if (msb <= 7)
+    return (uint16_t)(((uint32_t)e << 7) | ((u << (7 - msb)) & 0x7fu));
+
+  shift = msb - 7;
+  kept = u >> shift; /* 0x80..0xff */
+  rem = u & ((1ULL << shift) - 1);
+  halfway = 1ULL << (shift - 1);
+  if (rem > halfway || (rem == halfway && (kept & 1)))
+    kept++;
+  return (uint16_t)(((uint32_t)(e - 1) << 7) + kept);
+}
+
+static inline uint16_t tcc_i64_to_bf16_bits(int64_t s)
+{
+  if (s >= 0)
+    return tcc_u64_to_bf16_bits((uint64_t)s);
+  return (uint16_t)(0x8000u | tcc_u64_to_bf16_bits((uint64_t)(-(s + 1)) + 1ULL));
+}
+
+/* the value the 16-bit image `b` stands for, exactly: a bf16 is the top half
+ * of a float, subnormals and NaN encodings included. */
+static inline float tcc_bf16_bits_to_float(uint16_t b)
+{
+  union
+  {
+    float f;
+    uint32_t u;
+  } v;
+  v.u = (uint32_t)b << 16;
+  return v.f;
+}
 /* storage */
 #define VT_EXTERN 0x00001000  /* extern definition */
 #define VT_STATIC 0x00002000  /* static variable */
@@ -3013,12 +3727,123 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define VT_COMPLEX 0x00010000 /* Complex type flag (bit 16) */
 #define VT_VECTOR 0x00020000  /* GCC vector type flag (bit 17): element type in sym->type, total bytes in sym->c */
 #define VT_RODATA_REL 0x00040000 /* __rodata_relative pointer: stored as an offset into .rodata (rodata_rel.c) */
-/* currently unused: 0x00080000  */
+#define VT_SELF_REL 0x00080000 /* self-relative pointer: the word holds target - &word (@src(), builtin/misc.c) */
 
 #define VT_STRUCT_SHIFT 20 /* shift for bitfield shift values (32 - 2*6) */
 #define VT_STRUCT_MASK (((1U << (6 + 6)) - 1) << VT_STRUCT_SHIFT | VT_BITFIELD)
 #define BIT_POS(t) (((t) >> VT_STRUCT_SHIFT) & 0x3f)
 #define BIT_SIZE(t) (((t) >> (VT_STRUCT_SHIFT + 6)) & 0x3f)
+
+/* C23 bit-precise integers, _BitInt(N) with N <= 64 (docs/bugs/bitint-up-to-64.md).
+   The type keeps a container's basic type -- the smallest of VT_BYTE..VT_LLONG
+   that holds N bits -- so its size, alignment and the 32/64-bit IR paths are
+   the container's, and its width sits in the two pseudo-fields a bit-field's
+   position and width use.  Those fields hold the struct tags as well, so the
+   type is marked by the value 16 in the position field: no tag uses it (VT_UNION,
+   VT_ENUM, VT_ENUM_VAL, VT_ASM and VT_ASM_FUNC use 1..3), and a plain struct or
+   a non-bit-field type leaves both fields zero.  The test below also requires
+   the bit-field flag clear, which every real bit-field has set: struct.c clears
+   the two fields (this marker with them) when it makes a bit-field, which leaves
+   the container's plain bit-field of the declared width. */
+#define VT_BITINT (16u << VT_STRUCT_SHIFT) /* bit-precise integer type: the
+                                              position field's value 16, which
+                                              only a type that is neither a
+                                              bit-field nor a struct tag can hold */
+#define VT_BITINT_WIDE (17u << VT_STRUCT_SHIFT) /* multi-word _BitInt: position
+                                                   field 17, width minus 65 in
+                                                   the following six bits */
+#define IS_BITINT_NARROW(t) (((t) & (0x3fu << VT_STRUCT_SHIFT | VT_BITFIELD)) == VT_BITINT)
+#define IS_BITINT_WIDE(t) (((t) & (0x3fu << VT_STRUCT_SHIFT | VT_BITFIELD)) == VT_BITINT_WIDE)
+#define IS_BITINT(t) (IS_BITINT_NARROW(t) || IS_BITINT_WIDE(t))
+#define TCC_BITINT_MAXWIDTH 128                /* multi-word values through 128 bits */
+#define BITINT_BITS(t) (((t) >> (VT_STRUCT_SHIFT + 6)) & 0x3f) /* narrow: N-1; wide: N-65 */
+#define BITINT_WIDTH(t) (IS_BITINT_WIDE(t) ? 65 + BITINT_BITS(t) : BITINT_BITS(t) + 1) /* N: 1..128 */
+#define BITINT_MASK(t) (BITINT_WIDTH(t) >= 64 ? ~(uint64_t)0 : ((uint64_t)1 << BITINT_WIDTH(t)) - 1)
+/* the value bits the container holds: every step of a reduction stays inside
+   them, because that is what the IR says a value of this type is.  A type whose
+   basic type is not one of the containers -- a pointer to a bit-precise integer
+   keeps the marker in its type -- has none: 0, so reducing a value of it is a
+   no-op. */
+static inline int bitint_container_bits(int t)
+{
+  int bt = t & VT_BTYPE;
+  return bt == VT_LLONG ? 64 : bt == VT_INT ? 32 : bt == VT_SHORT ? 16
+         : bt == VT_BYTE ? 8 : 0;
+}
+/* the width a value of this type is computed in: a byte or short container is
+   only the storage, the arithmetic runs in a 32-bit register, and only a
+   64-bit container computes in 64.  A reduction is needed whenever the type is
+   narrower than this; a type that fills the compute width (32 in a 32-bit
+   register, 64 in a 64-bit one) needs none.  A type without a container (a
+   pointer keeps the marker): 0, so reducing it is a no-op.
+   docs/bugs/bitint-container-width-result-not-truncated.md. */
+static inline int bitint_compute_bits(int t)
+{
+  int cb = bitint_container_bits(t);
+  return cb == 0 ? 0 : cb <= 32 ? 32 : 64;
+}
+/* the container as an unsigned standard integer: the type of a reduction's
+   constants, which are not values of the bit-precise type itself */
+#define BITINT_CONTAINER(t) (((t) & (VT_BTYPE | VT_LONG)) | VT_UNSIGNED)
+
+/* the type of an N-bit bit-precise integer, for N in 1..TCC_BITINT_MAXWIDTH.
+   Narrow values keep their scalar container.  Wide values use VT_STRUCT as
+   their memory representation; bitint_type_c() attaches the shared descriptor
+   that gives that representation its size and alignment. */
+static inline int bitint_type(int n, int uns)
+{
+  if (n > 64)
+    return VT_STRUCT | VT_DEFSIGN | (uns ? VT_UNSIGNED : 0) | VT_BITINT_WIDE |
+           ((unsigned)(n - 65) << (VT_STRUCT_SHIFT + 6));
+  int bt = n <= 8 ? VT_BYTE : n <= 16 ? VT_SHORT : n <= 32 ? VT_INT : VT_LLONG;
+  return bt | VT_DEFSIGN | (uns ? VT_UNSIGNED : 0) | VT_BITINT |
+         ((unsigned)(n - 1) << (VT_STRUCT_SHIFT + 6));
+}
+
+/* Effective bit-precise integer type of a _BitInt bit-field, or 0. */
+static inline int bitfield_bitint_type(const CType *ty)
+{
+  if ((ty->t & VT_BITFIELD) && ty->ref && sym_flag(ty->ref, SYMF_BITINT_BF))
+  {
+    int w = sym_facts_get(ty->ref)->bitint_bf_width;
+    if (w < 1)
+      w = BIT_SIZE(ty->t);
+    if (w >= 1 && w <= 64)
+      return bitint_type(w, ty->t & VT_UNSIGNED);
+  }
+  return 0;
+}
+
+/* the value of a bit-precise integer: an unsigned one wraps at N bits, a signed
+   one is sign-extended from bit N-1 (its overflow is UB, but a compare or a
+   conversion still needs the value in range) */
+static inline uint64_t bitint_value(uint64_t v, int t)
+{
+  uint64_t m;
+  if (IS_BITINT_WIDE(t))
+    return v; /* wide constants carry their limbs in CValue, not in c.i */
+  m = BITINT_MASK(t);
+  v &= m;
+  if (!(t & VT_UNSIGNED) && BITINT_WIDTH(t) < 64 && (v >> (BITINT_WIDTH(t) - 1)))
+    v |= ~m;
+  return v;
+}
+
+/* the bits a value needs, and the width of the smallest bit-precise integer
+   holding it: what a wb / uwb literal's type is (C23 6.4.4.1) */
+static inline int bitint_value_bits(uint64_t v)
+{
+  int n = 0;
+  while (v)
+    v >>= 1, n++;
+  return n;
+}
+
+static inline int bitint_literal_width(uint64_t v, int uns)
+{
+  int n = bitint_value_bits(v);
+  return uns ? (n < 1 ? 1 : n) : (n < 1 ? 2 : n + 1);
+}
 
 #define VT_UNION (1 << VT_STRUCT_SHIFT | VT_STRUCT)
 #define VT_ENUM (2 << VT_STRUCT_SHIFT)     /* integral type is an enum really */
@@ -3033,6 +3858,10 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 /* type mask (except storage) */
 #define VT_STORAGE (VT_EXTERN | VT_STATIC | VT_TYPEDEF | VT_INLINE)
 #define VT_TYPE (~(VT_STORAGE | VT_STRUCT_MASK))
+/* the bits that say which type a type is: not storage, and not the struct tag
+   or the bit-field pseudo-fields -- but a bit-precise integer's width is part
+   of what it is (_BitInt(7) and _BitInt(9) are different types) */
+#define TYPE_ID(t) (IS_BITINT(t) ? ~(VT_STORAGE | VT_BITFIELD) : VT_TYPE)
 
 /* symbol was created by tccasm.c first */
 #define VT_ASM (VT_VOID | 1 << VT_STRUCT_SHIFT)
@@ -3089,6 +3918,14 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define TOK_PLCHLDR 0xa4                       /* placeholder token as defined in C99 */
 #define TOK_PPJOIN (TOK_TWOSHARPS | SYM_FIELD) /* A '##' in a macro to mean pasting */
 #define TOK_SOTYPE 0xa7                        /* alias of '(' for parsing sizeof (type) */
+/* digraphs: told apart for `#` stringizing only; next() hands out the
+   primary spelling's token (C 6.4.6p3) */
+#define TOK_DG_LBRACKET 0xa8 /* <:   */
+#define TOK_DG_RBRACKET 0xa9 /* :>   */
+#define TOK_DG_LBRACE 0xaa   /* <%   */
+#define TOK_DG_RBRACE 0xab   /* %>   */
+#define TOK_DG_HASH 0xac     /* %:   */
+#define TOK_DG_PASTE 0xad    /* %:%: */
 #define TOK_EMBED_RESUME 0xa5                  /* #embed pushed its tokens: read them */
 
 /* assignment operators */
@@ -3130,8 +3967,25 @@ static inline SValue tcc_ir_svalue_call_id_argc(int call_id, int argc)
 #define TOK_PACK_REPLAY 0xd4 /* deferred #pragma pack action embedded in a saved
                                 token stream; tokc.i encodes (kind<<16)|value.
                                 Applied (not emitted) when replayed via next(). */
+#define TOK_CBITINT 0xd5     /* wb integer constant in tokc.i: its type is the
+                                smallest signed _BitInt holding it */
+#define TOK_CUBITINT 0xd6    /* uwb integer constant: the smallest unsigned one */
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_PACK_REPLAY)
+#define TOK_CCHAR16 0xd7 /* u'c': char16_t */
+#define TOK_STR16 0xd8   /* u"...": char16_t elements */
+#define TOK_STR32 0xd9   /* U"...": char32_t elements */
+
+/* imaginary integer constants of the other types (TOK_CINT_I: int) */
+#define TOK_CUINT_I 0xda
+#define TOK_CLLONG_I 0xdb
+#define TOK_CULLONG_I 0xdc
+
+/* _Float16 and __bf16 constants: the rounded value, as a float in tokc.f */
+#define TOK_CHALF 0xdd
+#define TOK_CBF16 0xde
+
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CBF16)
+#define TOK_IS_STR(t) ((t) == TOK_STR || (t) == TOK_LSTR || (t) == TOK_STR16 || (t) == TOK_STR32)
 
 #define TOK_EOF (-1)    /* end of file */
 #define TOK_LINEFEED 10 /* line feed */
@@ -3163,6 +4017,14 @@ enum tcc_token
  * source/opt/util/const_string_eval.c. */
 int resolve_str_builtin_by_tok(int tok);
 int resolve_str_builtin_id(int tok, const char *name);
+
+/* 1 when the callee's declared prototype matches the library signature of
+ * string builtin `id`, so a call by that name is the library's function and
+ * may be redirected/folded; 0 when the prototype belongs to the program's own
+ * function (a POSIX/BSD name it may define, e.g. bcopy, index, stpncpy).  No
+ * prototype (implicit / K&R) and __builtin_ spellings are trusted by name.
+ * Defined in source/opt/util/const_string_eval.c. */
+int str_builtin_decl_matches(Sym *sym, int id);
 
 /* Returns 1 if this STRBI id is a "simple redirect" target that the IR
    optimizer will replace with a __tcc_* helper call.  Inlining these
@@ -3345,6 +4207,7 @@ PUB_FUNC void _tcc_warning_once(int woff, int line, const char *fmt, ...) PRINTF
 ST_FUNC void tcc_vwarning_once(int woff, int line, const char *fmt, va_list ap);
 ST_FUNC int tcc_in_sys_header(void);
 ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line);
+ST_FUNC void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line);
 PUB_FUNC void _tcc_note(const char *fmt, ...) PRINTF_LIKE(1, 2);
 /* A fix-it for the diagnostic just shown (dropped with it): WORD, found once
    on LINE (0: the diagnostic's) of its file, is replaced by TEXT, or TEXT goes
@@ -3358,6 +4221,13 @@ PUB_FUNC void _tcc_note(const char *fmt, ...) PRINTF_LIKE(1, 2);
    (`const * view b` cannot follow `char *a = s,`) */
 #define FIXIT_REPLACE_FIRST 3
 PUB_FUNC int tcc_fixit(int line, const char *word, int where, const char *text);
+/* the same, for WORD known to start at column COL (from 1) of LINE: it and
+   the blanks after it are replaced by TEXT; nothing when it is not there */
+PUB_FUNC int tcc_fixit_col(int line, int col, const char *word, const char *text);
+/* WORD, found once on LINE (0: the diagnostic's), goes: it and the blanks
+   after it, or, a yasc pointer's word in `*@( )`, the group written again
+   without it (`*@(const, view)` -> `*const`) */
+PUB_FUNC int tcc_fixit_drop(int line, const char *word);
 /* A call's fix-its, for the diagnostic just shown.  tcc_fixit_call() finds
    the call `NAME(` once on LINE (0: the diagnostic's) of its file, with its
    arguments up to ARG (from 0) on that line, and copies the first
@@ -3371,9 +4241,14 @@ PUB_FUNC void tcc_fixit_call_emit(const char *rename, const char *append);
    an error, which aborts before its caller could add them.  Strings must live
    on (literals, token names). */
 PUB_FUNC void tcc_fixit_next(int line, const char *word, int where, const char *text, const char *note);
+/* the file the note tcc_fixit_next() gives is about, when not the file read */
+PUB_FUNC void tcc_fixit_next_at(const char *file);
 /* after tcc_fixit_next(): a fix-it to give instead when its word is not on
    the line exactly once (WORD NULL: none); up to two, tried in turn */
 PUB_FUNC void tcc_fixit_next_alt(const char *word, int where, const char *text);
+/* a second note for that same diagnostic, at LINE in FILE (0 / NULL: the
+   diagnostic's own place): what says why two declarations do not match */
+PUB_FUNC void tcc_note_next(int line, const char *file, const char *note);
 #define tcc_internal_error(msg) tcc_error("internal compiler error in %s:%d: %s", __FUNCTION__, __LINE__, msg)
 
 /* other utilities */
@@ -3410,6 +4285,9 @@ ST_FUNC int tcc_add_file_internal(TCCState *s1, const char *filename, int flags)
 /* file list markers */
 #define AFF_GROUP_START 0x100 /* begin --start-group */
 #define AFF_GROUP_END 0x200   /* end --end-group */
+/* a yasc source (.yc, -x yc): compiled as if the command line had no
+   -ccompat (with AFF_TYPE_C; outside AFF_TYPE_MASK, so a -l keeps it out) */
+#define AFF_YASC 0x400
 /* s->filetype: */
 #define AFF_TYPE_NONE 0
 #define AFF_TYPE_C 1
@@ -3445,6 +4323,9 @@ PUB_FUNC void tcc_init_stamp(const char *label);
 PUB_FUNC void tcc_init_stamps_dump(void);
 PUB_FUNC void tcc_print_stats(TCCState *s, unsigned total_time);
 PUB_FUNC int tcc_parse_args(TCCState *s, int *argc, char ***argv, int optind);
+/* tcc_set_options for `#pragma comment(option, ...)`: the file is being compiled, so the options that
+   change how (-b, -g, the compiler action) are refused */
+ST_FUNC int tcc_set_options_midfile(TCCState *s, const char *str);
 #ifdef _WIN32
 ST_FUNC char *normalize_slashes(char *path);
 #endif
@@ -3460,6 +4341,8 @@ ST_FUNC int normalized_PATHCMP(const char *f1, const char *f2);
 #define OPT_PRINT_DIRS 4
 #define OPT_AR 5
 #define OPT_IMPDEF 6
+#define OPT_YASC_C_HEADER 7
+#define OPT_FORMAT 8
 #define OPT_M32 32
 #define OPT_M64 64
 
@@ -3495,6 +4378,7 @@ ST_DATA CString tokcstr; /* current parsed string, if any */
 ST_DATA TokenString *pp_pragma_capture;
 /* yasc: is the token just read regular C, in a unit that has yasc in it?
    (TCCState.yasc follows the file and macro being read; tccpp.c) */
+ST_FUNC void yasc_maybe_gone(const char *where);
 ST_FUNC int pp_in_c(void);
 /* does the unit have yasc in it -- its main file, or any file from a #pragma
    yasc, or an imported interface?  (TCCState.yasc is the file being read) */
@@ -3532,6 +4416,13 @@ static inline int tok_is_ident(int t, const char *s, int len)
   return !memcmp(tok_name(ts), s, len);
 }
 ST_DATA int pp_expr;
+/* yasc `literal` parameters (decl/module.c): constexpr functions that have
+   one; the number next() reads now is such an argument (yasc_lit_read) */
+ST_DATA int yasc_lit_watch, yasc_lit_on;
+ST_FUNC void yasc_lit_track(void);
+ST_FUNC void yasc_lit_read(unsigned long long n, int ov, int suffixed);
+ST_FUNC void yasc_lit_unget(void);
+ST_FUNC int yasc_cfn_pp(TokenString *str);
 
 #define TOK_FLAG_BOL 0x0001   /* beginning of line before */
 #define TOK_FLAG_BOF 0x0002   /* beginning of file before */
@@ -3549,6 +4440,7 @@ ST_DATA int pp_expr;
 #define PARSE_FLAG_SPACES 0x0010        /* next() returns space tokens (for -E) */
 #define PARSE_FLAG_ACCEPT_STRAYS 0x0020 /* next() returns '\\' token */
 #define PARSE_FLAG_TOK_STR 0x0040       /* return parsed strings instead of TOK_PPSTR */
+#define PARSE_FLAG_NO_COMMENTS 0x0080   /* suppress block and line comments (:paste:) */
 
 /* isidnum_table flags: */
 #define IS_SPC 1
@@ -3570,6 +4462,7 @@ ST_FUNC int tok_alloc_const(const char *str);
 ST_FUNC const char *get_tok_str(int v, CValue *cv);
 ST_FUNC TokenString *tok_str_borrow(TokenString *str, int len);
 ST_FUNC void split_pad_note(TCCState *s1, unsigned off);
+ST_FUNC void split_align_note(TCCState *s1, unsigned start, unsigned align);
 ST_FUNC void text_window_spill(TCCState *s1);
 ST_FUNC void text_window_unspill_all(TCCState *s1);
 ST_FUNC const unsigned char *text_window_bytes(TCCState *s1, Section *sec, unsigned long off, unsigned long size,
@@ -3611,9 +4504,11 @@ enum
   DIAG_PRAGMA_WARNING,
   DIAG_PRAGMA_ERROR
 };
+ST_FUNC void tcc_diag_include_edge(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line);
 ST_FUNC void tcc_unsafe_begin(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_unsafe_end(TCCState *s1, const char *file, int line);
+ST_FUNC void tcc_unsafe_note(TCCState *s1, const char *file, int line, const char *what);
 ST_FUNC void tcc_unsafe_reset(TCCState *s1, const char *file, int line);
 ST_FUNC void tcc_diag_reset(TCCState *s1);
 ST_FUNC int tcc_diag_first(TCCState *s1, int line, int key);
@@ -3657,6 +4552,7 @@ ST_FUNC void tok_str_add(TokenString *s, int t);
 ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv);
 ST_FUNC void tok_str_lead_yasc(TokenString *s, int on);
 ST_FUNC void tok_str_add_tok(TokenString *s);
+ST_FUNC void tok_check_string_escapes(const char *s, int len);
 ST_FUNC void tok_get(int *t, const int **pp, CValue *cv);
 ST_FUNC long long pp_error_name(void);
 ST_FUNC void pp_errno_macros(void (*cb)(int tok, int value));
@@ -3665,8 +4561,12 @@ ST_FUNC void pp_apply_pack_replays(TCCState *s1, const int *p, const int *end);
 ST_FUNC int *pp_pack_snapshot(TCCState *s1);
 ST_FUNC void pp_pack_enter(TCCState *s1, const int *snap, int *saved);
 ST_FUNC void pp_pack_leave(TCCState *s1, const int *saved);
+ST_FUNC void opt_snap_take(TCCState *s1, OptSnap *snap);
+ST_FUNC void opt_snap_enter(TCCState *s1, const OptSnap *snap, OptSnap *saved);
+ST_FUNC void opt_snap_leave(TCCState *s1, const OptSnap *saved);
 ST_INLN void define_push(int v, int macro_type, int *str, Sym *first_arg);
 ST_FUNC void define_undef(Sym *s);
+ST_FUNC void define_restore(Sym *s);
 ST_INLN Sym *define_find(int v);
 ST_FUNC void free_defines(Sym *b);
 ST_FUNC void parse_define(void);
@@ -3674,6 +4574,8 @@ ST_FUNC void skip_to_eol(int warn);
 ST_FUNC void preprocess(int is_bof);
 ST_FUNC void next(void);
 ST_INLN void unget_tok(int last_tok);
+ST_FUNC void pp_subst_constexpr(Sym *s, int keep);
+ST_FUNC TokenString *pp_yasc_unexpanded_arg(CString *text, int marker, int *flag);
 ST_FUNC void preprocess_start(TCCState *s1, int filetype);
 ST_FUNC void preprocess_end(TCCState *s1);
 ST_FUNC void tccpp_new(TCCState *s);
@@ -3746,11 +4648,29 @@ ST_DATA Sym *local_label_stack;
 ST_DATA Sym *global_label_stack;
 ST_DATA Sym *define_stack;
 ST_DATA CType int_type, func_old_type, char_pointer_type;
+/* The type of a VLA's runtime byte-size slot: 64-bit on LP64, where a VLA
+ * (or a huge local made one, alloc.c) may pass 2 GB; int elsewhere. */
+static inline CType *vla_size_ctype(void)
+{
+#if PTR_SIZE == 8
+  static CType vla_size_t = {VT_LLONG, NULL};
+  return &vla_size_t;
+#else
+  return &int_type;
+#endif
+}
 ST_DATA SValue *vtop;
 ST_DATA int rsym, anon_sym, ind, loc;
+/* counts translation units: a backend's per-unit caches (x86_64's constant
+ * pools hold anonymous symbols, freed with the unit) start over */
+ST_DATA int tcc_unit_seq;
 ST_DATA char debug_modes;
 
 ST_DATA int nocode_wanted; /* true if no code generation wanted for an expression */
+/* -Wuninitialized: a local's initializer expression is being parsed, and an
+   IR operand read from that local is reported (init/initializer.c) */
+extern int init_self_on;
+void init_self_ir(int op, const SValue *src1, const SValue *src2, const SValue *dest);
 ST_DATA int yasc_decl_undefined; /* yasc: the local being declared said `= undefined` */
 ST_DATA int unevaluated_operand; /* inside the operand of sizeof/typeof/_Generic (expr_type) */
 ST_DATA SValue *discarded_call_vtop; /* vtop where an expression statement began, while its
@@ -3902,7 +4822,7 @@ ST_FUNC int tcc_stack_usage_call_sig(TCCState *s1, int call_id);
 ST_FUNC void tcc_stack_usage_function(TCCState *s1, Sym *sym, int line, int end_line, Section *sec, addr_t start,
                                       size_t reloc_mark, int naked);
 ST_FUNC void tcc_stack_usage_unit_end(TCCState *s1);
-ST_FUNC void tcc_stack_usage_write(TCCState *s1, const char *object);
+ST_FUNC int tcc_stack_usage_write(TCCState *s1, const char *object);
 ST_FUNC void tcc_stack_usage_free(TCCState *s1);
 ST_FUNC void tcc_gen_machine_stack_begin(int naked);
 ST_FUNC void tcc_gen_machine_stack_end(TCCStackFrame *f);
@@ -3910,21 +4830,47 @@ ST_FUNC void tcc_gen_machine_stack_indirect(int is_jmp);
 ST_FUNC void tcc_gen_machine_stack_call_sig(int sig);
 #if PTR_SIZE == 4
 ST_FUNC void greloc(Section *s, Sym *sym, unsigned long offset, int type);
+#else
+#define greloc(s, sym, offset, type) greloca(s, sym, offset, type, 0)
 #endif
 ST_FUNC void greloca(Section *s, Sym *sym, unsigned long offset, int type, addr_t addend);
 
 ST_INLN void sym_free(Sym *sym);
-ST_FUNC Sym *sym_push(int v, CType *type, int r, int c);
+ST_FUNC Sym *sym_push(int v, CType *type, int r, tcc_size_t c);
 ST_FUNC void sym_pop(Sym **ptop, Sym *b, int keep);
-ST_FUNC Sym *sym_push2(Sym **ps, int v, int t, int c);
+ST_FUNC Sym *sym_push2(Sym **ps, int v, int t, tcc_size_t c);
+ST_FUNC void sym_sink_to_bottom(Sym *above);
 ST_FUNC Sym *sym_find2(Sym *s, int v);
 ST_INLN Sym *sym_find(int v);
 ST_FUNC Sym *label_find(int v);
 ST_FUNC Sym *label_push(Sym **ptop, int v, int flags);
+ST_FUNC void gen_asm_goto_trampolines(Sym **from, Sym **to, int n, void (*emit)(void *), void *arg);
 ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep);
+ST_FUNC void label_discard(Sym **ptop, Sym *slast);
 ST_INLN Sym *struct_find(int v);
 /* yasc modules (frontend/gen/decl/module.c): -fmodule-deps */
 ST_FUNC void yasc_module_scan(TCCState *s1);
+ST_FUNC NORETURN void tcc_compile_stop(TCCState *s1, int failed);
+LIBTCCAPI void tcc_yasc_interface_job(TCCState *s, const char *src); /* tcc.c: build an interface a compile needs */
+ST_FUNC int yasc_header_module(TCCState *s1, const char *header, int angle);
+ST_FUNC void pp_yasc_import_inject(TCCState *s1, const char *name, int line);
+ST_FUNC int yasc_section_is_closed(void);
+/* yasc module namespaces (module.c): with an alias registered (`import M;`,
+   `import M as c;`) next() hands identifiers to yasc_ns_next, which reads
+   `M.name` as the one token M's export is declared under; with a `*` import,
+   sym_find and struct_find fall back to yasc_star_sym for a plain name. */
+ST_DATA int yasc_ns_active;
+ST_DATA int yasc_star_len;
+ST_DATA int yasc_self_ns; /* the module compiled reads its own exports as NAME.x (decl/module.c) */
+ST_FUNC void yasc_ns_next(void);
+ST_FUNC void yasc_ns_check_constexpr(const char *path, int x);
+ST_FUNC Sym *yasc_star_sym(int v, int tag);
+/* C 6.2.7 between modules: struct/union S1 and S2 are one type (same plain
+   tag, from different modules or plain C, one of them never completed) */
+ST_FUNC int yasc_tags_one_type(Sym *s1, Sym *s2);
+ST_FUNC void yasc_tag_complete(CType *type);
+ST_FUNC int yasc_ns_plain_tok(int v);
+ST_FUNC int yasc_dealloc_tok(int t);
 ST_FUNC Sym *sym_tag_head(int v);
 ST_FUNC void sym_set_tag_head(int v, Sym *s);
 ST_FUNC Sym *sym_label_head(int v);
@@ -3954,6 +4900,7 @@ ST_FUNC void sym_parked_free_all(void);
 
 ST_FUNC Sym *global_identifier_push(int v, int t, int c);
 ST_FUNC Sym *external_global_sym(int v, CType *type);
+ST_FUNC Sym *library_call_sym(int v, CType *type);
 ST_FUNC Sym *external_helper_sym(int v);
 ST_FUNC void vpush_helper_func(int v);
 ST_FUNC void vpush_return_address(void);
@@ -3977,17 +4924,20 @@ ST_FUNC void vpop_discarded(void);
 ST_FUNC void lexpand(void);
 #endif
 ST_FUNC void gaddrof(void);
+ST_FUNC void gaddrof_user(void);
 ST_FUNC int gv(int rc);
 ST_FUNC void sso_load_operand(const SValue *sv, SValue *out);
 ST_FUNC void gv2(int rc1, int rc2);
 ST_FUNC void gen_op(int op);
 ST_FUNC void gen_op_vector_reset(void);
-ST_FUNC int type_size(const CType *type, int *a);
+ST_FUNC tcc_size_t type_size(const CType *type, int *a);
 ST_FUNC void mk_pointer(CType *type);
 ST_FUNC void mk_pointer_yasc(CType *type, int yasc);
 ST_FUNC void type_yasc_strip(CType *type);
 ST_FUNC void type_yasc_derive(CType *type);
 ST_FUNC void yasc_verify_discard(void);
+ST_FUNC void yasc_verify_discard_owned(void);
+ST_FUNC void yasc_fnptr_sel_check(CType *dst, CType *src);
 ST_FUNC void mk_private_pointer(CType *type);
 ST_FUNC void vstore(void);
 ST_FUNC void inc(int post, int c);
@@ -4006,6 +4956,29 @@ ST_FUNC void unary(void);
 ST_FUNC void gexpr(void);
 ST_FUNC int64_t expr_const64(void);
 ST_FUNC int expr_const(void);
+ST_FUNC int64_t expr_const64(void);
+/* the macro of a `constexpr` constant (tccpp.c, called by decl.c): object-like,
+   body one number spelled SPELLING, marked MACRO_CONSTEXPR */
+ST_FUNC void yasc_const_define(int v, const char *spelling, int line, int replay);
+ST_FUNC void yasc_const_define_c(int v, const char *spelling, const char *c_text, int line, int replay);
+ST_FUNC int yasc_source_line(int line, struct CString *out);
+ST_FUNC void yasc_define_text(const char *text);
+ST_FUNC int yasc_source_lines(int line, int n, struct CString *out);
+extern int yasc_constexpr_name;
+ST_FUNC void yasc_const_define_body(int v, struct TokenString *body, const char *c_text, int line, int replay);
+/* `#pragma yasc c_header begin [after|unguarded]`: before the declarations
+   (the default), after them, or after the include guard's #endif */
+#define YASC_CH_BEFORE 0
+#define YASC_CH_AFTER 1
+#define YASC_CH_UNGUARDED 2
+ST_FUNC void yasc_c_header_block(TCCState *s1, int at, int line);
+ST_FUNC struct TokenString *yasc_read_raw_parens(void);
+ST_FUNC struct TokenString *yasc_expand_tokens(const int *raw);
+/* a file-scope yasc `constexpr if` (decl/module.c): a group is open, the arm
+   being read is another target's, a constant of the group wrote header text */
+extern int yasc_cif_open, yasc_cif_skip, yasc_cif_any;
+ST_FUNC void yasc_cif_define(int v, int *body);
+ST_FUNC void yasc_note_main_include(int i);
 /* get_sym_ref is used unconditionally by the IR optimization passes
    (ir/opt.c, ir/opt_switch_data.c) and for string/rodata literals in
    tccgen.c, so its prototype must always be visible. */
@@ -4042,6 +5015,7 @@ ST_FUNC Section *new_section(TCCState *s1, const char *name, int sh_type, int sh
 ST_FUNC void section_realloc(Section *sec, unsigned long new_size);
 ST_FUNC void section_fit(Section *sec);
 ST_FUNC void section_materialize(TCCState *s1, Section *sec);
+ST_FUNC int section_peek4(Section *s, unsigned long off, unsigned char *out, int *fd, const char **fd_path);
 ST_FUNC int deferred_chunks_read(TCCState *s1, DeferredChunk **chunks, unsigned char *dest, int *fd, const char **fd_path);
 ST_FUNC void section_reserve_exact(Section *sec, unsigned long size);
 ST_FUNC void section_release(Section *sec);
@@ -4085,6 +5059,7 @@ ST_FUNC int tcc_yaff_import_set_has(TCCState *s1, const char *name);
 /* 1 if the libtcc1.a found next to the import set defines `name`. */
 ST_FUNC int tcc_yaff_libtcc1_has(TCCState *s1, const char *name);
 ST_FUNC void tcc_yaff_import_set_free(TCCState *s1);
+ST_FUNC int section_range_relocated(Section *sec, addr_t off, addr_t len);
 ST_FUNC void put_elf_reloc(Section *symtab, Section *s, unsigned long offset, int type, int symbol);
 int ld_section_memory_region(TCCState *s1, const char *name, addr_t *origin);
 #ifdef TCC_TARGET_ARM
@@ -4196,6 +5171,10 @@ ST_FUNC void gsym_addr(int t, int a);
 ST_FUNC void gsym(int t);
 ST_FUNC int gfunc_sret(CType *vt, int variadic, CType *ret, int *align, int *regsize);
 ST_FUNC int gfunc_hfa(CType *type, int *base_size);
+#ifdef TCC_TARGET_X86_64
+int x86_64_struct_eightbytes(CType *t, int *sse_mask);
+int x86_64_type_is_sse(int t);
+#endif
 ST_FUNC int gfunc_sret_vfp_words(CType *vt, int variadic);
 ST_FUNC int gfunc_regpair_ret(Sym *fsym);
 ST_FUNC int gfunc_sret_fn(Sym *fsym, CType *vt, int variadic, CType *ret, int *align, int *regsize);
@@ -4232,7 +5211,6 @@ ST_FUNC void o(unsigned int c);
 ST_FUNC void gen_vla_sp_save(int addr);
 ST_FUNC void gen_vla_sp_restore(int addr);
 ST_FUNC void gen_vla_alloc(CType *type, int align);
-ST_FUNC addr_t gen_nested_func_trampoline(Sym *chain_slot_sym, Sym *func_sym);
 
 ST_FUNC uint16_t read16le(unsigned char *p);
 ST_FUNC void write16le(unsigned char *p, uint16_t x);
@@ -4241,6 +5219,10 @@ ST_FUNC void write32le(unsigned char *p, uint32_t x);
 ST_FUNC void add32le(unsigned char *p, int32_t x);
 ST_FUNC uint64_t read64le(unsigned char *p);
 ST_FUNC void write64le(unsigned char *p, uint64_t x);
+static inline void add64le(unsigned char *p, int64_t x)
+{
+  write64le(p, read64le(p) + x);
+}
 
 #define DWARF_MAX_128 ((8 * sizeof(int64_t) + 6) / 7)
 #define dwarf_read_1(ln, end) ((ln) < (end) ? *(ln)++ : 0)
@@ -4312,12 +5294,40 @@ ST_FUNC void gen_cvt_csti(int t);
 
 #include "source/machine/tcc_target.h"
 
+/* What a function symbol adds to its first instruction's address: the Thumb
+ * bit on ARM, nothing elsewhere. */
+#if defined(TCC_TARGET_ARM_THUMB)
+#define TCC_FUNC_ADDR_BIAS 1
+#else
+#define TCC_FUNC_ADDR_BIAS 0
+#endif
+/* A code symbol's value with that bit cleared: where its code starts.  x86
+ * code is byte-granular, so an odd value is a real address there. */
+#define TCC_CODE_ADDR_MASK (~(addr_t)TCC_FUNC_ADDR_BIAS)
+
+/* Floating point ABI questions generic code asks.  ARM answers from
+ * -mfloat-abi; x86_64 SysV always passes FP in SSE registers and always has
+ * an FPU. */
+#if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
+#define TCC_FP_ARGS_IN_FP_REGS(s) ((s)->float_abi == ARM_HARD_FLOAT)
+#define TCC_FP_ABI_SOFT(s) ((s)->float_abi == ARM_SOFT_FLOAT)
+#define TCC_FP_ABI_ID(s) ((s)->float_abi)
+#else
+#define TCC_FP_ARGS_IN_FP_REGS(s) ((void)(s), 1)
+#define TCC_FP_ABI_SOFT(s) ((void)(s), 0)
+#define TCC_FP_ABI_ID(s) ((void)(s), 0)
+#endif
+
+#ifdef TCC_TARGET_X86_64
+ST_FUNC void x86_64_init(struct TCCState *s); /* x86_64.c: the allocator's registers */
+#endif
 /* ------------ arm-gen.c ------------ */
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
 #if defined(TCC_ARM_EABI) && !defined(CONFIG_TCC_ELFINTERP)
 PUB_FUNC const char *default_elfinterp(struct TCCState *s);
 #endif
 ST_FUNC void arm_init(struct TCCState *s);
+ST_FUNC void arm_fpu_option_changed(struct TCCState *s);
 ST_FUNC void arm_deinit(struct TCCState *s);
 ST_FUNC void gen_increment_tcov(SValue *sv);
 
@@ -4340,6 +5350,7 @@ ST_FUNC void arm_get_eabi_attrs(struct TCCState *s, ArmEabiAttrs *out);
 ST_FUNC void asm_instr(void);
 ST_FUNC void asm_global_instr(void);
 ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess);
+ST_FUNC void tcc_asm_end_file(void);
 #ifdef CONFIG_TCC_ASM
 ST_FUNC void tcc_asm_cleanup(void);
 ST_FUNC int find_constraint(ASMOperand *operands, int nb_operands, const char *name, const char **pp);
@@ -4364,13 +5375,16 @@ ST_FUNC int asm_machine_call_name(const char *str, ASMOperand *operands, int nb_
 /* `.fpu <name>` directive: enable FP-unit instruction encodings for the rest
    of the translation unit (GNU as compatible). Defined in arm-thumb-asm.c. */
 ST_FUNC void tcc_asm_set_fpu(const char *name);
+/* arm-thumb-asm.c: symbolic-immediate fixups resolved at end of asm unit. */
+ST_FUNC void tcc_asm_resolve_symbolic_immediates(void);
+ST_FUNC void tcc_asm_free_symbolic_immediates(void);
 #endif
 
 /* Emit a fully prepared GCC-style inline asm block.
  * Used by IR codegen to lower TCCIR_OP_INLINE_ASM without relying on front-end load/store helpers. */
 ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                                  uint8_t *clobber_regs, const uint8_t *reserved_regs, const char *asm_str, int asm_len,
-                                 int must_subst);
+                                 int must_subst, int out_join);
 #endif
 
 /* ------------ tccpe.c -------------- */
@@ -4426,6 +5440,8 @@ ST_FUNC void tcc_run_free(TCCState *s1);
 /* ------------ tcctools.c ----------------- */
 #if 0 /* included in tcc.c */
 ST_FUNC int tcc_tool_ar(TCCState *s, int argc, char **argv);
+ST_FUNC int tcc_tool_yasc_c_header(TCCState *s, int argc, char **argv);
+ST_FUNC int tcc_tool_format(TCCState *s, int argc, char **argv);
 #ifdef TCC_TARGET_PE
 ST_FUNC int tcc_tool_impdef(TCCState *s, int argc, char **argv);
 #endif
@@ -4534,6 +5550,12 @@ ST_FUNC int tcc_machine_has_bit_ops(void);
 ST_FUNC int tcc_machine_has_unaligned_words(void);
 /* UMAAL (DSP extension): gates the umaal fusion; see tcc_gen_machine_umaal_mop. */
 ST_FUNC int tcc_machine_has_umaal(void);
+ST_FUNC int tcc_machine_has_ffma(void);
+/* SMUL<x><y> / SMLA<x><y> (DSP extension): gates ra:smulxy.  halves as
+ * tcc_ir_smulxy_halves; accum is MACH_OP_NONE for SMUL<x><y>. */
+ST_FUNC int tcc_machine_has_smulxy(void);
+ST_FUNC void tcc_gen_machine_smulxy_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
+                                        MachineOperand dest, int halves);
 ST_FUNC void tcc_gen_machine_umaal_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
                                        MachineOperand dest);
 ST_FUNC void tcc_gen_machine_assign_mop(MachineOperand src, MachineOperand dest, TccIrOp op);
@@ -4580,6 +5602,8 @@ ST_FUNC void tcc_gen_machine_umull_mop(MachineOperand src1, MachineOperand src2,
 ST_FUNC void tcc_gen_machine_smull_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest);
 ST_FUNC int tcc_gen_machine_mlal_accum_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum,
                                            MachineOperand dest, int is_signed);
+ST_FUNC void tcc_gen_machine_fma_mop(MachineOperand src1, MachineOperand src2, MachineOperand accum, MachineOperand dest,
+                                     TccIrOp op);
 ST_FUNC void tcc_gen_machine_fp_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest, TccIrOp op,
                                     int is_complex);
 ST_FUNC void tcc_gen_machine_vla_mop(MachineOperand dest, MachineOperand src1, MachineOperand src2, TccIrOp op);
@@ -4590,6 +5614,12 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
 ST_FUNC void tcc_gen_machine_func_call_mop(MachineOperand func_mop, IROperand call_id, MachineOperand dest,
                                            int drop_value, TCCIRState *ir, int call_idx);
 ST_FUNC int tcc_gen_machine_abi_assign_call_args(const TCCAbiArgDesc *args, int argc, TCCAbiCallLayout *out_layout);
+/* The frame pre-pass (ir/codegen.c) sizes each call's outgoing argument area
+ * with these; the backend's call emitter must agree.  layout_from_ir returns
+ * the argument count, or -1. */
+ST_FUNC void tcc_gen_machine_call_layout_abi_flags(TCCAbiCallLayout *layout, struct Sym *sym);
+ST_FUNC int tcc_gen_machine_call_layout_from_ir(TCCIRState *ir, int call_idx, int call_id, int argc_hint,
+                                                TCCAbiCallLayout *layout);
 ST_FUNC void tcc_gen_machine_save_call_context(void);
 ST_FUNC void tcc_gen_machine_restore_call_context(void);
 ST_FUNC int tcc_gen_machine_jump_mop(TccIrOp op, int32_t target_ir, int ir_idx);
@@ -4620,6 +5650,10 @@ ST_FUNC int tcc_gen_machine_pad_could_widen(void);
 ST_FUNC void tcc_gen_machine_widen_next_op(void);
 ST_FUNC int tcc_gen_machine_widen_next_op_done(void);
 ST_FUNC int tcc_gen_machine_const_needs_pool(int32_t value);
+/* 1 when a 32-bit ADD/SUB/CMP/AND/OR/XOR takes `value` as an immediate
+ * operand (directly or through its complementary form), so it never needs the
+ * constant in a register. */
+ST_FUNC int tcc_gen_machine_alu_takes_imm(int op, int32_t value);
 ST_FUNC int tcc_gen_machine_pending_pool_size(void);
 ST_FUNC int tcc_gen_machine_cbz_jump_mop(int rn, int nonzero, int32_t target_ir, int ir_idx);
 /* An inline compare-exchange whose result the next CMP + JUMPIF tests: offer
@@ -4638,7 +5672,7 @@ ST_FUNC void tcc_gen_machine_chain_reset(void);
 ST_FUNC void tcc_gen_machine_flush_chain(void);
 ST_FUNC int tcc_gen_machine_frame_top_offset(void);
 ST_FUNC void tcc_gen_machine_restore_chain(void);
-ST_FUNC void tcc_gen_machine_init_chain_slot(IROperand src1, int level);
+ST_FUNC void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand target, int64_t packed);
 ST_FUNC void tcc_gen_machine_backpatch_jump(int address, int offset);
 ST_FUNC void tcc_gen_machine_end_instruction(void);
 
@@ -4707,7 +5741,7 @@ ST_FUNC void tcc_gen_machine_nl_longjmp_mop(MachineOperand buf);
 /* __builtin_apply_args / __builtin_apply instruction generation */
 ST_FUNC void tcc_gen_machine_builtin_apply_args_mop(MachineOperand dest);
 ST_FUNC void tcc_gen_machine_return_address_mop(MachineOperand dest);
-ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand dest);
+ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand size, MachineOperand dest);
 
 /* Block copy from const data to stack (LDM/STM on ARM) */
 ST_FUNC void tcc_gen_machine_block_copy_mop(TCCIRState *ir, IROperand dest, IROperand src, int size);
@@ -4747,8 +5781,21 @@ ST_FUNC int tcc_gen_machine_can_predicate_alu(MachineOperand src1, MachineOperan
 ST_FUNC void tcc_gen_machine_predicated_alu_mop(MachineOperand src1, MachineOperand src2,
                                                 MachineOperand dest, TccIrOp op, int cond_code);
 
+/* dest = x | (cond ? 1 : 0) under the live flags of a compare: a copy of x, then
+ * `it cond; orr dlo, dlo, #1` (arm-thumb-alu.c). */
+ST_FUNC int tcc_gen_machine_can_or_flag(MachineOperand x, MachineOperand dest);
+ST_FUNC void tcc_gen_machine_or_flag_mop(MachineOperand x, MachineOperand dest, int cond_code);
+
 /* MachineOperand load/store into specific physical registers (for inline asm) */
 void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
+#ifdef TCC_TARGET_X86_64
+/* inline asm "t"/"u" operands (x86_64-asm.c): push onto the x87 stack, pop
+ * st(0) into an operand (NULL: drop it) */
+void tcc_gen_x87_asm_push(const MachineOperand *op);
+void tcc_gen_x87_asm_pop(const MachineOperand *op);
+void tcc_gen_xmm_asm_load(int xmm, const MachineOperand *op);
+void tcc_gen_xmm_asm_store(int xmm, const MachineOperand *op);
+#endif
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
 
 ST_FUNC const char *tcc_get_abi_softcall_name(SValue *src1, SValue *src2, SValue *dest, TccIrOp op);

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -28,17 +38,27 @@
  * The fill's stores go through `p`, `p + 4`, ... one TEMP each, the fields
  * through `p` with 64-bit indexed stores, so equal-vreg matching sees nothing.
  *
+ * An indexed store with a runtime index is placed when the index is a
+ * single-definition TEMP: the same root, index vreg and scale name the same
+ * element (`p[i] = a; ... p[i] = b`, Zig's bit_set.setRangeValue once its
+ * word reload is forwarded).
+ *
  * TCC_DISABLE_PASS=ptr_store_dse_affine goes back to matching only 32-bit
  * stores through one and the same single-definition TEMP. */
-typedef struct PSDPend { int32_t root; int off; int size; int idx; } PSDPend;
+typedef struct PSDPend { int32_t root; int64_t off; int size; int idx; int32_t idx_vr; int scale; } PSDPend;
 
 enum { PSD_CAP = 32, PSD_HOPS = 8 };
 
-/* The root and offset a pointer vreg holds; 0 when it is not a stable one. */
-static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, int32_t vr, int32_t *root, int *off)
+/* The root and offset a pointer vreg holds; 0 when it is not a stable one.
+ * The offset is 64 bits: a root near the middle of the address space makes the
+ * summed constant offsets wrap past INT_MAX in 32 bits, and two different bytes
+ * would compare as the same (docs/bugs/ptr-store-dse-offset-compare-overflows).
+ * A difference of 2^32 or more between two such offsets can never satisfy the
+ * coverage check anyway, so 64-bit arithmetic tells the wrapped pairs apart. */
+static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, int32_t vr, int32_t *root, int64_t *off)
 {
   TCCIRState *ir = ctx->ir;
-  int acc = 0;
+  int64_t acc = 0;
   for (int hop = 0;; hop++) {
     if (vr < 0)
       return 0;
@@ -70,7 +90,7 @@ static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, i
       return 1;
     }
     if (dq->op == TCCIR_OP_ADD)
-      acc += (int)tcc_ir_op_src2_imm(ir, dq);
+      acc += (int64_t)tcc_ir_op_src2_imm(ir, dq);
     vr = irop_get_vreg(s1);
   }
 }
@@ -79,16 +99,18 @@ static int psd_resolve(IRSSAOptCtx *ctx, const uint8_t *param_redef, int hops, i
  * does not place.  Without `affine`: a 32-bit deref store of a single-definition
  * TEMP only. */
 static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int affine, IRQuadCompact *q, int32_t *root,
-                           int *off, int *size)
+                           int64_t *off, int *size, int32_t *idx_vr, int *scale)
 {
   TCCIRState *ir = ctx->ir;
+  *idx_vr = -1;
+  *scale = 0;
   IROperand dest = tcc_ir_op_get_dest(ir, q);
   if (irop_is_local(dest) || irop_is_llocal(dest) || irop_is_sym(dest))
     return 0;
   const int32_t pvr = irop_get_vreg(dest);
   if (pvr < 0 || irop_get_tag(dest) != IROP_TAG_VREG)
     return 0;
-  int base_off = 0;
+  int64_t base_off = 0;
   int btype;
   if (q->op == TCCIR_OP_STORE) {
     if (!dest.is_lval)
@@ -98,13 +120,24 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
     if (!affine || dest.is_lval)
       return 0;
     IROperand sc = tcc_ir_op_get_scale(ir, q);
-    if (irop_get_tag(sc) != IROP_TAG_IMM32 || !tcc_ir_op_src2_is_imm(ir, q) || tcc_ir_op_src2_is_lval(ir, q) ||
-        tcc_ir_op_src2_is_sym(ir, q))
+    if (irop_get_tag(sc) != IROP_TAG_IMM32 || tcc_ir_op_src2_is_lval(ir, q) || tcc_ir_op_src2_is_sym(ir, q))
       return 0;
     const int shift = irop_get_imm32(sc);
     if (shift < 0 || shift > 3)
       return 0;
-    base_off = (int)((uint32_t)tcc_ir_op_src2_imm(ir, q) << shift); /* a negative offset too */
+    if (tcc_ir_op_src2_is_imm(ir, q))
+      /* The shift wraps in 32 bits as the address does; widen only after. */
+      base_off = (int32_t)((uint32_t)tcc_ir_op_src2_imm(ir, q) << shift); /* a negative offset too */
+    else {
+      IROperand ix = tcc_ir_op_get_src2(ir, q);
+      const int32_t iv = irop_get_vreg(ix);
+      IRSSAVregInfo *ivi = iv >= 0 ? ssa_opt_vinfo(ctx, iv) : NULL;
+      if (irop_get_tag(ix) != IROP_TAG_VREG || TCCIR_DECODE_VREG_TYPE(iv) != TCCIR_VREG_TYPE_TEMP || irop_is_local(ix) ||
+          irop_is_llocal(ix) || !ivi || ssa_opt_def_total(ivi) != 1)
+        return 0;
+      *idx_vr = iv;
+      *scale = shift;
+    }
     btype = irop_get_btype(tcc_ir_op_get_src1(ir, q));
   }
   if (!affine && btype != IROP_BTYPE_INT32 && btype != IROP_BTYPE_FLOAT32)
@@ -112,12 +145,27 @@ static int psd_store_range(IRSSAOptCtx *ctx, const uint8_t *param_redef, int aff
   const int w = ir_opt_store_btype_size_bytes(btype);
   if (w <= 0)
     return 0;
-  int o;
+  int64_t o;
   if (!psd_resolve(ctx, param_redef, affine, pvr, root, &o))
     return 0;
   *off = o + base_off;
   *size = w;
   return 1;
+}
+
+/* A plain PARAM/VAR operand is a read of its home slot when that object was
+ * address-taken.  It can therefore alias a pending store through &object,
+ * even though it is not an lval memory operand. */
+static int psd_plain_addrtaken_read(IRSSAOptCtx *ctx, IROperand s)
+{
+  if (s.is_lval || s.tag != IROP_TAG_VREG)
+    return 0;
+  int32_t vr = irop_get_vreg(s);
+  if (vr < 0)
+    return 0;
+  int type = TCCIR_DECODE_VREG_TYPE(vr);
+  return (type == TCCIR_VREG_TYPE_PARAM || type == TCCIR_VREG_TYPE_VAR) &&
+         tcc_ir_vreg_flag_addrtaken_get(ctx->ir, vr);
 }
 
 int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
@@ -147,7 +195,13 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
       if (t >= 0 && t < n)
         is_target[t / 8] |= (uint8_t)(1 << (t % 8));
     }
-    if (q->op != TCCIR_OP_STORE && q->op != TCCIR_OP_STORE_INDEXED && irop_config[q->op].has_dest) {
+    /* (a STORE whose dest is the parameter itself -- not an lvalue through
+     * it -- writes the parameter: x86_64's `p++` of a 64-bit pointer
+     * parameter is `T <- P + 1; P <- T [STORE]`, and with P taken for stable
+     * the two pointers of `*out++ = j; *out++ = j;` were one address, the
+     * first store dead -- MiBench pgp's base-64 decoder) */
+    if (irop_config[q->op].has_dest && q->op != TCCIR_OP_STORE_INDEXED &&
+        (q->op != TCCIR_OP_STORE || !tcc_ir_op_get_dest(ir, q).is_lval)) {
       const int32_t dv = irop_get_vreg(tcc_ir_op_get_dest(ir, q));
       if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM) {
         const int pos = TCCIR_DECODE_VREG_POSITION(dv);
@@ -164,6 +218,23 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
     if (q->op == TCCIR_OP_NOP)
       continue;
 
+    /* Check every source, including a store's value: a plain read of an
+     * address-taken PARAM/VAR may observe a pending store through &object. */
+    IROperand read_ops[3];
+    int nread_ops = 0;
+    if (irop_config[q->op].has_src1)
+      read_ops[nread_ops++] = tcc_ir_op_get_src1(ir, q);
+    if (irop_config[q->op].has_src2)
+      read_ops[nread_ops++] = tcc_ir_op_get_src2(ir, q);
+    if (q->op == TCCIR_OP_MLA)
+      read_ops[nread_ops++] = tcc_ir_op_get_accum(ir, q);
+    for (int k = 0; k < nread_ops; k++) {
+      if (read_ops[k].is_lval || psd_plain_addrtaken_read(ctx, read_ops[k])) {
+        np = 0;
+        break;
+      }
+    }
+
     if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED) {
       IROperand src = tcc_ir_op_get_src1(ir, q);
       /* Every volatile store happens: pico-sdk's pio_sm_clear_fifos writes the
@@ -174,12 +245,14 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
         np = 0;
         continue;
       }
-      int32_t root;
-      int off, size;
-      if (psd_store_range(ctx, param_redef, affine, q, &root, &off, &size)) {
+      int32_t root, idx_vr;
+      int64_t off;
+      int size, scale;
+      if (psd_store_range(ctx, param_redef, affine, q, &root, &off, &size, &idx_vr, &scale)) {
         /* Earlier stores this one covers entirely are dead. */
         for (int k = 0; k < np;) {
-          if (pend[k].root == root && off <= pend[k].off && pend[k].off + pend[k].size <= off + size) {
+          if (pend[k].root == root && pend[k].idx_vr == idx_vr && pend[k].scale == scale && off <= pend[k].off &&
+              pend[k].off + pend[k].size <= off + size) {
             ssa_opt_nop_instr(ctx, pend[k].idx);
             changes++;
             pend[k] = pend[--np];
@@ -192,6 +265,8 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
         pend[np].off = off;
         pend[np].size = size;
         pend[np].idx = i;
+        pend[np].idx_vr = idx_vr;
+        pend[np].scale = scale;
         np++;
       }
       continue;
@@ -204,10 +279,6 @@ int tcc_ir_ssa_opt_ptr_store_dse(IRSSAOptCtx *ctx)
       np = 0;
       continue;
     }
-    if ((irop_config[q->op].has_src1 && tcc_ir_op_src1_is_lval(ir, q)) ||
-        (irop_config[q->op].has_src2 && tcc_ir_op_src2_is_lval(ir, q)) ||
-        (q->op == TCCIR_OP_MLA && tcc_ir_op_get_accum(ir, q).is_lval))
-      np = 0;
   }
   tcc_free(param_redef);
   tcc_free(is_target);

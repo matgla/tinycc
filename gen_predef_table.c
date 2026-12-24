@@ -1,6 +1,22 @@
 /*
  *  gen_predef_table.c -- stage B of the predefine pipeline.
  *
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ *
  *  Stage A is c2str (conftest.c -DC2STR): include/tccdefs.h -> tccdefs_.h,
  *  which turns indented lines into C strings but deliberately KEEPS the
  *  column-1 conditionals as host directives, so one generated header serves
@@ -159,14 +175,27 @@ static int tokenize_body(const char *body, int *out_off, int *out_count)
   const char *p = body;
   *out_off = nb_toks;
   *out_count = 0;
+  int space = 0;
   while (*p)
   {
     TokItem *it;
     if (isspace((unsigned char)*p))
     {
       p++;
+      space = 1;
       continue;
     }
+    /* `signed char`: a ' ' token between, as parse_define stores, so `#` and
+       a redefinition see the spelling */
+    if (space && *out_count && nb_toks < MAX_TOKS)
+    {
+      it = &toks[nb_toks++];
+      memset(it, 0, sizeof(*it));
+      it->kind = PDT_FIXED;
+      it->tok = ' ';
+      (*out_count)++;
+    }
+    space = 0;
     if (nb_toks >= MAX_TOKS)
     {
       fprintf(stderr, "gen_predef_table: token table full\n");

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -62,13 +72,23 @@ static int rcmp_operand_same(IROperand a, IROperand b)
  * volatile x must still load x twice even though the second load provably
  * cannot make the pair true.  The volatility of `keep` does not matter: it
  * stays, so its access stays with it. */
+static int rcmp_next_real(TCCIRState *ir, int from);
+
 static int rcmp_can_drop(TCCIRState *ir, int keep, int del)
 {
   IRQuadCompact *qk = &ir->compact_instructions[keep];
   IRQuadCompact *qd = &ir->compact_instructions[del];
   if (qk->op != TCCIR_OP_CMP || qd->op != TCCIR_OP_CMP)
     return 0;
+  /* Codegen resets codegen_flags_live at jump targets and JUMPIF; only a CMP
+   * immediately feeding a JUMPIF is safe to drop without risking flag clobber
+   * by 16-bit flag-setting instructions before a SELECT/SETIF. */
+  int dn = rcmp_next_real(ir, del + 1);
+  if (dn < 0 || ir->compact_instructions[dn].op != TCCIR_OP_JUMPIF)
+    return 0;
   if (tcc_ir_instr_access_is_volatile(ir, qd))
+    return 0;
+  if (tcc_ir_barrel_shift_at(ir, qk) != tcc_ir_barrel_shift_at(ir, qd))
     return 0;
   /* A 64-bit CMP has no single flag result: the backend lowers it by what its
    * reader asks -- EQ/NE get `CMP hi; IT EQ; CMPEQ lo` or `ORRS t, lo, hi`,
@@ -123,58 +143,6 @@ static int rcmp_is_terminator(TccIrOp op)
          op == TCCIR_OP_RETURNVALUE || op == TCCIR_OP_RETURNVOID || op == TCCIR_OP_TRAP;
 }
 
-/* Branch targets, recomputed from the branches actually present.  The
- * IRQuadCompact is_jump_target bit outlives the branch that set it, so it is a
- * superset -- fine as the fallback for a computed jump, whose target list
- * cannot be enumerated, but too coarse to gate on by itself.
- *
- * `*out_multi` marks the indices targeted by two or more JUMP/JUMPIFs, so
- * "reached only by our JUMPIF" can be told from "reached by several branches"
- * without rescanning the function per compare.  The pass only ever turns
- * CMPs into NOPs, so neither map goes stale while it runs. */
-static uint8_t *rcmp_build_entry_map(TCCIRState *ir, int *out_indirect, uint8_t **out_multi)
-{
-  int n = ir->next_instruction_index;
-  size_t bytes = (size_t)(n + 7) / 8;
-  uint8_t *entry = tcc_mallocz(bytes * 2);
-  uint8_t *multi = entry + bytes;
-  int indirect = 0;
-
-  for (int j = 0; j < n; j++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[j];
-    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
-    {
-      indirect = 1;
-      continue;
-    }
-    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
-      continue;
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_is_none(d))
-      continue;
-    int t = (int)d.u.imm32;
-    if (t >= 0 && t < n)
-    {
-      uint8_t bit = (uint8_t)(1 << (t % 8));
-      if (entry[t / 8] & bit)
-        multi[t / 8] |= bit;
-      entry[t / 8] |= bit;
-    }
-  }
-
-  /* The exact target sets are only consulted when there is no computed jump
-   * (the taken edge is refused otherwise), so widening `entry` here is safe. */
-  if (indirect)
-    for (int j = 0; j < n; j++)
-      if (ir->compact_instructions[j].is_jump_target)
-        entry[j / 8] |= (uint8_t)(1 << (j % 8));
-
-  *out_indirect = indirect;
-  *out_multi = multi;
-  return entry;
-}
-
 static inline int rcmp_is_entry(const uint8_t *entry, int idx)
 {
   return (entry[idx / 8] >> (idx % 8)) & 1;
@@ -183,12 +151,12 @@ static inline int rcmp_is_entry(const uint8_t *entry, int idx)
 int tcc_ir_opt_redundant_cmp(TCCIRState *ir)
 {
   int n = ir->next_instruction_index;
-  if (n < 3)
+  if (n < 3 || ir->func_has_asm_goto)
     return 0;
 
   int indirect = 0;
   uint8_t *multi;
-  uint8_t *entry = rcmp_build_entry_map(ir, &indirect, &multi);
+  uint8_t *entry = ir_opt_build_entry_map(ir, &indirect, &multi);
   int changes = 0;
 
   for (int i = 0; i < n; i++)

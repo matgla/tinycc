@@ -1,3 +1,21 @@
+/*
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
 /* thop_customs_def.h -- the custom emitters by id (thop_shapes.h).
  * Included once, by thumb.c: direct calls, so no function-pointer table
  * (and no per-process RAM thunks on YasOS). */
@@ -35,6 +53,8 @@ thumb_opcode vmov_2gp_dp_emit(uint32_t base, const thop_args *a);
 thumb_opcode vcvt_fd_emit(uint32_t base, const thop_args *a);
 thumb_opcode vcvt_df_emit(uint32_t base, const thop_args *a);
 thumb_opcode vcvt_fp_int_emit(uint32_t base, const thop_args *a);
+thumb_opcode vcvt_half_emit(uint32_t base, const thop_args *a);
+thumb_opcode vcvt_fixed_emit(uint32_t base, const thop_args *a);
 
 static thumb_opcode thop_call_custom(int id, uint32_t base, const thop_args *a)
 {
@@ -106,6 +126,10 @@ static thumb_opcode thop_call_custom(int id, uint32_t base, const thop_args *a)
     return vcvt_df_emit(base, a);
   case THOP_CUSTOM_vcvt_fp_int_emit:
     return vcvt_fp_int_emit(base, a);
+  case THOP_CUSTOM_vcvt_half_emit:
+    return vcvt_half_emit(base, a);
+  case THOP_CUSTOM_vcvt_fixed_emit:
+    return vcvt_fixed_emit(base, a);
   default:
     return (thumb_opcode){.size = 0, .opcode = 0};
   }

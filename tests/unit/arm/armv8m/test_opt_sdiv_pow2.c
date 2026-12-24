@@ -123,9 +123,10 @@ UT_TEST(sdiv_pow2_refuses_int_min_divisor)
   return 0;
 }
 
-UT_TEST(sdiv_pow2_refuses_negative_and_non_power_of_two)
+/* -1 has no shift, and neither has anything that is not a power of two. */
+UT_TEST(sdiv_pow2_refuses_non_power_of_two)
 {
-  int32_t bad[] = {-2, -4, 3, 6, 10, 1, 0};
+  int32_t bad[] = {-1, -3, -6, 3, 6, 10, 1, 0};
   for (unsigned k = 0; k < sizeof(bad) / sizeof(bad[0]); k++)
   {
     TCCIRState *ir = build_one_div(bad[k], utb_temp(1, I32), I32);
@@ -136,18 +137,50 @@ UT_TEST(sdiv_pow2_refuses_negative_and_non_power_of_two)
   return 0;
 }
 
-/* An unsigned dividend has no sign bit to test; the 64-bit divide is a runtime
- * call, not an SDIV.  Both keep the DIV. */
-UT_TEST(sdiv_pow2_refuses_unsigned_and_64bit)
+/* x / -2^n is -(x / 2^n): the same sequence, then dest = 0 - quotient. */
+UT_TEST(sdiv_pow2_negates_for_a_negative_power_of_two)
+{
+  TCCIRState *ir = build_one_div(-4, utb_temp(1, I32), I32);
+  UT_ASSERT_EQ(tcc_ir_opt_sdiv_pow2(ir), 1);
+  UT_ASSERT_EQ(ir->next_instruction_index, 6);
+  UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_SAR);
+  UT_ASSERT_EQ(utb_op(ir, 1), TCCIR_OP_SHR);
+  UT_ASSERT_EQ(utb_op(ir, 2), TCCIR_OP_ADD);
+  UT_ASSERT_EQ(utb_op(ir, 3), TCCIR_OP_SAR);
+  UT_ASSERT_EQ(irop_get_imm32(tcc_ir_op_get_src2(ir, &ir->compact_instructions[3])), 2);
+  IRQuadCompact *neg = &ir->compact_instructions[4];
+  UT_ASSERT_EQ(neg->op, TCCIR_OP_SUB);
+  UT_ASSERT_EQ(irop_get_imm32(tcc_ir_op_get_src1(ir, neg)), 0);
+  UT_ASSERT_EQ(irop_get_vreg(tcc_ir_op_get_src2(ir, neg)),
+               irop_get_vreg(tcc_ir_op_get_dest(ir, &ir->compact_instructions[3])));
+  UT_ASSERT_EQ(irop_get_vreg(tcc_ir_op_get_dest(ir, neg)), irop_get_vreg(utb_temp(0, I32)));
+  utb_free(ir);
+  return 0;
+}
+
+/* An unsigned dividend has no sign bit to test: the DIV stays. */
+UT_TEST(sdiv_pow2_refuses_unsigned)
 {
   TCCIRState *ir = build_one_div(4, utb_unsigned(utb_temp(1, I32)), I32);
   UT_ASSERT_EQ(tcc_ir_opt_sdiv_pow2(ir), 0);
   UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_DIV);
   utb_free(ir);
+  return 0;
+}
 
-  ir = build_one_div(4, utb_temp(1, I64), I64);
-  UT_ASSERT_EQ(tcc_ir_opt_sdiv_pow2(ir), 0);
-  UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_DIV);
+/* 64 bits: the same sequence with 63 for 31. */
+UT_TEST(sdiv_pow2_expands_64bit)
+{
+  TCCIRState *ir = build_one_div(4, utb_temp(1, I64), I64);
+  UT_ASSERT_EQ(tcc_ir_opt_sdiv_pow2(ir), 1);
+  UT_ASSERT_EQ(ir->next_instruction_index, 5);
+  UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_SAR);
+  UT_ASSERT_EQ(utb_op(ir, 1), TCCIR_OP_SHR);
+  UT_ASSERT_EQ(utb_op(ir, 2), TCCIR_OP_ADD);
+  UT_ASSERT_EQ(utb_op(ir, 3), TCCIR_OP_SAR);
+  UT_ASSERT_EQ(irop_get_imm32(tcc_ir_op_get_src2(ir, &ir->compact_instructions[0])), 63);
+  UT_ASSERT_EQ(irop_get_imm32(tcc_ir_op_get_src2(ir, &ir->compact_instructions[1])), 62);
+  UT_ASSERT_EQ(irop_get_imm32(tcc_ir_op_get_src2(ir, &ir->compact_instructions[3])), 2);
   utb_free(ir);
   return 0;
 }

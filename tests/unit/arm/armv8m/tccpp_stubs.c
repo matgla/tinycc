@@ -361,6 +361,13 @@ void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
   (void)line;
 }
 
+void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line)
+{
+  (void)s1;
+  (void)filename;
+  (void)line;
+}
+
 int tcc_sys_file(TCCState *s1, const char *filename, int line)
 {
   (void)s1;
@@ -435,4 +442,81 @@ int tcc_attribute_supported(int t)
 {
   (void)t;
   return 0;
+}
+
+/* yasc module namespaces (frontend/gen/decl/module.c): no import here */
+int yasc_ns_active;
+void yasc_ns_next(void)
+{
+}
+
+/* yasc `literal` parameters and constexpr functions in #if (decl/module.c):
+   none here, so yasc_lit_watch stays 0 */
+void yasc_lit_track(void)
+{
+}
+
+void yasc_lit_unget(void)
+{
+}
+
+void yasc_lit_read(unsigned long long n, int ov, int suffixed)
+{
+  (void)n;
+  (void)ov;
+  (void)suffixed;
+}
+
+int yasc_cfn_pp(TokenString *str)
+{
+  (void)str;
+  return 0;
+}
+
+/* decl/module.c: a module's C header that is not written yet, and whether
+   the export section is over (a `#pragma yasc c_header` too late) */
+int yasc_header_module(TCCState *s1, const char *header, int angle)
+{
+  (void)s1;
+  (void)header;
+  (void)angle;
+  return 0;
+}
+
+int yasc_section_is_closed(void)
+{
+  return 0;
+}
+
+/* Identifier lookup (tccgen.c), asked whether a token names a typedef when a
+   macro's body has a C cast; no symbols here */
+Sym *sym_find(int v)
+{
+  (void)v;
+  return NULL;
+}
+
+/* -H / include-edge diagnostics (libtcc.c): nothing recorded here */
+void tcc_diag_include_edge(TCCState *s1, const char *file, int line)
+{
+  (void)s1;
+  (void)file;
+  (void)line;
+}
+
+/* decl/module.c: the main file's #include of a module header */
+void yasc_note_main_include(int i)
+{
+  (void)i;
+}
+/* libtcc.c, thumb.c: #pragma comment(option) and the -mcpu predefines */
+int tcc_set_options_midfile(TCCState *s, const char *str)
+{
+  (void)s, (void)str;
+  return 0;
+}
+const char *thumb_march_for_mcpu(const char *mcpu, char *buf, size_t size)
+{
+  (void)mcpu, (void)buf, (void)size;
+  return "armv8-m.main";
 }

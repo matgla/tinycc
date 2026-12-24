@@ -54,6 +54,10 @@ ARMF = ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft"]
 INSTRUMENTED = ("source/opt", "source/ir", "source/backend", "source/machine")
 # Unity TUs (source/unity/<group>.c) that #include instrumented sources.
 UNITY_PREFIXES = ("opt_", "ir", "arm", "machine")
+# the whole compiler (review_pipeline.py's judge: a frontend or object-file function is reviewed too, 2026-12-06)
+ALL = tuple("source/" + d for d in ("backend", "driver", "frontend", "ir", "machine", "memory", "obj", "opt", "support",
+                                    "utils"))
+ALL_PREFIXES = ("",)   # every unity TU
 LCOV_RC = ["--rc", "branch_coverage=1", "--ignore-errors",
            "inconsistent,unused,empty,mismatch,source,negative"]
 
@@ -91,9 +95,46 @@ def parse_args(argv=None):
 # --------------------------------------------------------------------------
 # build
 
-def build_instrumented(build: Path, jobs: int) -> Path:
+def drop_instrumented(build: Path, objroot: Path, dirs=INSTRUMENTED, prefixes=UNITY_PREFIXES):
+    for d in dirs:
+        sub = objroot / d[len("source/"):]
+        if sub.is_dir():
+            for o in sub.rglob("*.o"):
+                o.unlink()
+    unity = objroot / "unity"
+    if unity.is_dir():
+        for o in unity.glob("*.o"):
+            if o.name.startswith(prefixes):
+                o.unlink()
+    for a in objroot.rglob("*.a"):
+        a.unlink()
+    (build / f"{X}tcc").unlink(missing_ok=True)
+
+
+def host_config(build: Path) -> None:
+    """2026-12-06: build_rootfs.sh leaves the tree configured for the NATIVE compiler (CC=armv8m-tcc, TCC_IS_NATIVE);
+    rsync copies that config.mak, and the coverage build then fails.  Configure BUILD as the host cross build_rootfs.sh
+    makes (same options), so the instrumented compiler is an x86-64 cross whatever the tree was built for last."""
+    cm = (build / "config.mak").read_text() if (build / "config.mak").is_file() else ""
+    if cm and "TCC_IS_NATIVE" not in cm and not re.search(r"^CC=armv8m-tcc", cm, re.M):
+        return
+    root = TOP.parent.parent   # yasos.zig
+    rootfs = root / "rootfs"
+    print("==> the tree is configured native (build_rootfs.sh): configuring the coverage copy for the host cross")
+    run(["./configure", "--extra-cflags=-DTCC_DEBUG=0 -O2 -DTARGETOS_YasOS=1 -DCONFIG_TCC_BCHECK=0 -Wall -Werror "
+         "-DCONFIG_TCC_DEFAULT_FPU=ARM_FPU_RP2350",
+         "--enable-cross", "--config-asm=yes", "--config-bcheck=no", "--config-pie=yes", "--config-pic=yes",
+         f"--prefix={build}", f"--sysroot={rootfs}", f"--libpaths={rootfs}/usr/lib:{{B}}:{rootfs}/lib",
+         f"--crtprefix={rootfs}/usr/lib", f"--sysincludepaths={rootfs}/usr/include:{{B}}/include"],
+        cwd=build, stdout=subprocess.DEVNULL)
+
+
+def build_instrumented(build: Path, jobs: int, dirs=INSTRUMENTED, prefixes=UNITY_PREFIXES, target=None, cflags="") -> Path:
     """rsync the tree to BUILD, build normally, then rebuild the instrumented
-    directories with --coverage -O0 and relink.  Returns the compiler path."""
+    directories (DIRS, and the unity TUs named PREFIXES*) with --coverage -O0
+    and relink.  Returns the compiler path.  TARGET: another compiler than
+    armv8m-tcc (x86_64 for the review judge's x86_64 mode); CFLAGS go to both builds."""
+    X = f"{target}-" if target else globals()["X"]
     build.mkdir(parents=True, exist_ok=True)
     print(f"==> syncing sources to {build}")
     run(["rsync", "-a", "--delete",
@@ -102,32 +143,25 @@ def build_instrumented(build: Path, jobs: int) -> Path:
          "--exclude=*.o", "--exclude=*.a", "--exclude=*.gcda", "--exclude=*.gcno",
          "--exclude=/armv8m-tcc", "--exclude=/lib/fp/build/",
          f"{TOP}/", f"{build}/"], cwd=TOP)
+    # rsync keeps the excluded objects, so the last instrumented build is still
+    # there: drop it first, or the baseline links --coverage objects without
+    # --coverage (undefined __gcov_init).
+    host_config(build)
+    objroot = build / f"{X}source"
+    drop_instrumented(build, objroot, ALL, ALL_PREFIXES)   # whatever the last build instrumented
     print("==> baseline (uninstrumented) cross build")
-    run(["make", f"-j{jobs}", f"{X}tcc"], cwd=build, stdout=subprocess.DEVNULL)
+    run(["make", f"-j{jobs}", f"{X}tcc", *([f"CPPFLAGS={cflags}"] if cflags else [])], cwd=build, stdout=subprocess.DEVNULL)
 
     # Drop exactly the objects that come from the instrumented directories, plus
     # every library and the compiler, then rebuild them with --coverage.
-    objroot = build / f"{X}source"
-    for d in INSTRUMENTED:
-        sub = objroot / d[len("source/"):]
-        if sub.is_dir():
-            for o in sub.rglob("*.o"):
-                o.unlink()
-    unity = objroot / "unity"
-    if unity.is_dir():
-        for o in unity.glob("*.o"):
-            if o.name.startswith(UNITY_PREFIXES):
-                o.unlink()
-    for a in objroot.rglob("*.a"):
-        a.unlink()
-    (build / f"{X}tcc").unlink(missing_ok=True)
+    drop_instrumented(build, objroot, dirs, prefixes)
 
-    print("==> instrumented rebuild of " + " ".join(INSTRUMENTED))
+    print("==> instrumented rebuild of " + " ".join(dirs))
     # CPPFLAGS is appended to CFLAGS by the Makefile (and forwarded to the arch
     # sub-make), so it adds the instrumentation without clobbering the
     # configure/Makefile flags.  -O0 last: exact line/branch attribution.
     run(["make", f"-j{jobs}", f"{X}tcc",
-         "CPPFLAGS=--coverage -fprofile-update=atomic -O0",
+         f"CPPFLAGS=--coverage -fprofile-update=atomic -O0 {cflags}".strip(),
          "LDFLAGS=--coverage"], cwd=build, stdout=subprocess.DEVNULL)
     tcc = build / f"{X}tcc"
     gcnos = list(objroot.rglob("*.gcno"))

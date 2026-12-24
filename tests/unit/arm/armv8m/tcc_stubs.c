@@ -198,3 +198,74 @@ void tcc_stack_usage_write(struct TCCState *s1, const char *object)
   (void)s1;
   (void)object;
 }
+
+/* yasc module interface jobs (tcc.c's yasc_jobs_next): the cycle report
+   builds its message in a CString and keeps the built modules in a dynarray
+   (libtcc.c / tccpp.c); no test builds an interface, so plain versions do. */
+typedef struct UtCString
+{
+  int size;
+  int size_allocated;
+  char *data;
+} UtCString; /* layout of tcc.h's CString */
+
+void cstr_new(UtCString *cs)
+{
+  memset(cs, 0, sizeof *cs);
+}
+
+void cstr_free(UtCString *cs)
+{
+  free(cs->data);
+  memset(cs, 0, sizeof *cs);
+}
+
+static void ut_cstr_grow(UtCString *cs, int need)
+{
+  if (need <= cs->size_allocated)
+    return;
+  int n = cs->size_allocated ? cs->size_allocated : 16;
+  while (n < need)
+    n *= 2;
+  cs->data = realloc(cs->data, (size_t)n);
+  if (!cs->data)
+    abort();
+  cs->size_allocated = n;
+}
+
+void cstr_ccat(UtCString *cs, int ch)
+{
+  ut_cstr_grow(cs, cs->size + 1);
+  cs->data[cs->size++] = (char)ch;
+}
+
+int cstr_printf(UtCString *cs, const char *fmt, ...)
+{
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  if (n < 0)
+    return n;
+  ut_cstr_grow(cs, cs->size + n + 1);
+  va_start(ap, fmt);
+  vsnprintf(cs->data + cs->size, (size_t)n + 1, fmt, ap);
+  va_end(ap);
+  cs->size += n;
+  return n;
+}
+
+void dynarray_add(void *ptab, int *nb_ptr, void *data)
+{
+  void ***tab = (void ***)ptab;
+  *tab = realloc(*tab, (size_t)(*nb_ptr + 1) * sizeof(void *));
+  if (!*tab)
+    abort();
+  (*tab)[(*nb_ptr)++] = data;
+}
+
+void tcc_yasc_interface_job(struct TCCState *s, const char *src)
+{
+  (void)s;
+  (void)src;
+}

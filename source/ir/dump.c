@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -61,6 +71,8 @@ const char *tcc_ir_get_op_name(TccIrOp op)
     return "REV";
   case TCCIR_OP_REV16:
     return "REV16";
+  case TCCIR_OP_REV64:
+    return "REV64";
   case TCCIR_OP_RETURN_ADDRESS:
     return "RETURN_ADDRESS";
   case TCCIR_OP_PDIV:
@@ -124,6 +136,22 @@ const char *tcc_ir_get_op_name(TccIrOp op)
     return "FMIN";
   case TCCIR_OP_FMAX:
     return "FMAX";
+  case TCCIR_OP_SMULBB:
+    return "SMULBB";
+  case TCCIR_OP_SMULBT:
+    return "SMULBT";
+  case TCCIR_OP_SMULTB:
+    return "SMULTB";
+  case TCCIR_OP_SMULTT:
+    return "SMULTT";
+  case TCCIR_OP_SMLABB:
+    return "SMLABB";
+  case TCCIR_OP_SMLABT:
+    return "SMLABT";
+  case TCCIR_OP_SMLATB:
+    return "SMLATB";
+  case TCCIR_OP_SMLATT:
+    return "SMLATT";
   case TCCIR_OP_FNEG:
     return "FNEG";
   case TCCIR_OP_FCMP:
@@ -176,6 +204,12 @@ const char *tcc_ir_get_op_name(TccIrOp op)
     return "MLA";
   case TCCIR_OP_UMAAL:
     return "UMAAL";
+  case TCCIR_OP_FMA:
+    return "FMA";
+  case TCCIR_OP_FMS:
+    return "FMS";
+  case TCCIR_OP_FNMS:
+    return "FNMS";
   case TCCIR_OP_SWITCH_TABLE:
     return "SWITCH_TABLE";
   case TCCIR_OP_SWITCH_LOAD:
@@ -250,12 +284,23 @@ int tcc_ir_dump_passes_match(TCCState *s, const char *pass_name)
 
 /* Shared by tccgen.c RUN_PASS and ir/opt/ssa_opt.c so every pass is observable the same way */
 #ifdef CONFIG_TCC_DEBUG
+static const char *ir_dump_func_name = NULL;
+
+void tcc_ir_dump_set_func_name(const char *name)
+{
+  ir_dump_func_name = name;
+}
+
 void tcc_ir_dump_after_pass(TCCIRState *ir, const char *pass_name)
 {
+  tcc_ir_check_pass(ir, pass_name);
   if (!tcc_ir_dump_passes_match(tcc_state, pass_name))
     return;
   tcc_ir_dump_set_show_physical_regs(0);
-  printf("=== AFTER %s ===\n", pass_name);
+  if (ir_dump_func_name && ir_dump_func_name[0])
+    printf("=== AFTER %s: %s ===\n", pass_name, ir_dump_func_name);
+  else
+    printf("=== AFTER %s ===\n", pass_name);
   tcc_ir_dump(ir, stdout);
   /* Switch side tables consume absolute indices; print them so a stale target is visible */
   for (int t = 0; t < ir->num_switch_tables; t++) {
@@ -266,7 +311,10 @@ void tcc_ir_dump_after_pass(TCCIRState *ir, const char *pass_name)
       printf("%s%d", j ? "," : "", tbl->targets[j]);
     printf("]\n");
   }
-  printf("=== END AFTER %s ===\n", pass_name);
+  if (ir_dump_func_name && ir_dump_func_name[0])
+    printf("=== END AFTER %s: %s ===\n", pass_name, ir_dump_func_name);
+  else
+    printf("=== END AFTER %s ===\n", pass_name);
 }
 #endif
 
@@ -457,6 +505,8 @@ void tcc_ir_dump_op(TCCIRState *ir, IROperand op, FILE *out)
     break;
   }
   }
+  if (irop_is_ldouble(op))
+    fprintf(out, ":ld");
 }
 
 void print_iroperand_short(TCCIRState *ir, IROperand op)
@@ -619,6 +669,27 @@ void tcc_ir_dump_compact(TCCIRState *ir, IRQuadCompact *q, int pc, FILE *out)
     tcc_ir_dump_op(ir, src2, out);
     fprintf(out, op == TCCIR_OP_MLA ? " + " : " + lo+hi ");
     break;
+  case TCCIR_OP_FMA:
+  case TCCIR_OP_FMS:
+  case TCCIR_OP_FNMS:
+    tcc_ir_dump_op(ir, dest, out);
+    fprintf(out, op == TCCIR_OP_FNMS ? " <-- FNMS " : op == TCCIR_OP_FMS ? " <-- FMS " : " <-- FMA ");
+    tcc_ir_dump_op(ir, src1, out);
+    fprintf(out, " * ");
+    tcc_ir_dump_op(ir, src2, out);
+    fprintf(out, op == TCCIR_OP_FNMS ? " - " : op == TCCIR_OP_FMS ? " from " : " + ");
+    break;
+  case TCCIR_OP_SMLABB:
+  case TCCIR_OP_SMLABT:
+  case TCCIR_OP_SMLATB:
+  case TCCIR_OP_SMLATT:
+    tcc_ir_dump_op(ir, dest, out);
+    fprintf(out, " <-- ");
+    tcc_ir_dump_op(ir, src1, out);
+    fprintf(out, " %s ", tcc_ir_get_op_name((TccIrOp)op));
+    tcc_ir_dump_op(ir, src2, out);
+    fprintf(out, " + ");
+    break;
   default:
     tcc_ir_dump_op(ir, dest, out);
     fprintf(out, " <-- ");
@@ -648,6 +719,13 @@ void tcc_ir_dump_compact(TCCIRState *ir, IRQuadCompact *q, int pc, FILE *out)
     case TCCIR_OP_FUNCCALLVAL:
     case TCCIR_OP_MLA:
     case TCCIR_OP_UMAAL:
+    case TCCIR_OP_FMA:
+    case TCCIR_OP_FMS:
+    case TCCIR_OP_FNMS:
+    case TCCIR_OP_SMLABB:
+    case TCCIR_OP_SMLABT:
+    case TCCIR_OP_SMLATB:
+    case TCCIR_OP_SMLATT:
       break;
     default:
       fprintf(out, " %s ", tcc_ir_get_op_name((TccIrOp)op));
@@ -716,6 +794,15 @@ void tcc_ir_dump_compact(TCCIRState *ir, IRQuadCompact *q, int pc, FILE *out)
   {
     IROperand accum = tcc_ir_op_get_accum(ir, q);
     tcc_ir_dump_op(ir, accum, out);
+  }
+  {
+    uint8_t bs = tcc_ir_barrel_shift_at(ir, q);
+    if (bs)
+    {
+      static const char *const bs_names[5] = {"?", "lsl", "lsr", "asr", "ror"};
+      unsigned bt = bs >> 5;
+      fprintf(out, " %s #%u", bt < 5 ? bs_names[bt] : "?", (unsigned)(bs & 31));
+    }
   }
   fprintf(out, "\n");
 }

@@ -6,7 +6,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /*
@@ -277,7 +287,7 @@ static int dfe_temp_index(const Dfe *d, int32_t vr)
 
 static int dfe_has_slot3(int op)
 {
-  return tcc_ir_op_is_mac(op) || op == TCCIR_OP_LOAD_INDEXED || op == TCCIR_OP_STORE_INDEXED || op == TCCIR_OP_SELECT;
+  return tcc_ir_op_has_value_slot3(op) || op == TCCIR_OP_LOAD_INDEXED || op == TCCIR_OP_STORE_INDEXED || op == TCCIR_OP_SELECT;
 }
 
 static int dfe_nops(int op)
@@ -291,7 +301,7 @@ static const char *dfe_callee(TCCIRState *ir, IRQuadCompact *q)
   if (irop_get_tag(c) != IROP_TAG_SYMREF)
     return NULL;
   Sym *s = irop_get_sym_ex(ir, c);
-  return s ? get_tok_str(s->v, NULL) : NULL;
+  return ir_opt_helper_table_name(s);
 }
 
 /* For a helper: kind (DFE_COPY / DFE_SET), the parameter holding the count. */
@@ -1232,7 +1242,7 @@ static int dfe_rewrite(Dfe *d, int *deleted, int *shrunk)
     {
       IRPoolSymref *sr = irop_get_symref_ex(ir, ir->iroperand_pool[cp->spool]);
       int doff = irop_get_stack_offset(ir->iroperand_pool[cp->dpool]);
-      if (!sr || (sr->addend & 3) || (doff & 3))
+      if (!sr || !ir_opt_symref_word_aligned(sr) || (doff & 3))
         nn = cp->n - by < TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES ? cp->n - by : TCCIR_BLOCK_COPY_MEMCPY_MIN_BYTES;
     }
     if (!dfe_lower_off() && (dfe_plan_words(d, cp, nn) || dfe_plan_const(d, cp, nn)))
@@ -1666,7 +1676,9 @@ static int dfe_undef_stores(TCCIRState *ir)
       if (t >= ntemp)
         continue;
       if (q->op == TCCIR_OP_STORE && k == 1 && irop_get_tag(op) == IROP_TAG_VREG && !op.is_lval && !irop_is_llocal(op) &&
-          !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT)
+          !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT &&
+          dfe_width(ir->iroperand_pool[q->operand_base]) > 0 &&
+          dfe_width(ir->iroperand_pool[q->operand_base]) <= dfe_width(op))
         stores[t] = 1;
       else
         other[t] = 1;
@@ -1755,7 +1767,9 @@ static int dfe_undef_loads(Dfe *d)
         if (t < 0)
           continue;
         if (q->op == TCCIR_OP_STORE && k == 1 && irop_get_tag(op) == IROP_TAG_VREG && !op.is_lval && !irop_is_llocal(op) &&
-            !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT)
+            !irop_is_local(op) && op.btype != IROP_BTYPE_STRUCT &&
+            dfe_width(ir->iroperand_pool[q->operand_base]) > 0 &&
+            dfe_width(ir->iroperand_pool[q->operand_base]) <= dfe_width(op))
           stores[t] = 1;
         else
           other[t]++;

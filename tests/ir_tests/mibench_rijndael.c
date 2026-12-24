@@ -5,7 +5,15 @@
 #include <string.h>
 
 /* Include AES implementation from mibench submodule */
+/* MiBench's types "must be 32 bits" (aes.h word, sha.h LONG): unsigned long
+ * is that on ILP32 only, so on an LP64 target the sources see int. */
+#if __SIZEOF_LONG__ == 8
+#define long int
+#endif
 #include "../benchmarks/mibench/security/rijndael/aes.c"
+#if __SIZEOF_LONG__ == 8
+#undef long
+#endif
 
 static const byte rijndael_key[16] = {
     0x00, 0x11, 0x22, 0x33,

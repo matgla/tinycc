@@ -5,13 +5,24 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
 #include "opt_dsl_phi.h"
+#include "dce_common.h"
 #include "dce_passes.h"
 
 
@@ -50,15 +61,11 @@ static int ssa_dce_vreg_unread(IRSSAOptCtx *ctx, const IRPhiNode *self,
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    if (irop_config[q->op].has_src1 &&
-        tcc_ir_op_src1_vreg(ir, q) == v)
-      return 0;
-    if (irop_config[q->op].has_src2 &&
-        tcc_ir_op_src2_vreg(ir, q) == v)
-      return 0;
-    if (q->op == TCCIR_OP_MLA &&
-        tcc_ir_op_accum_vreg(ir, q) == v)
-      return 0;
+    IROperand src_ops[3];
+    int nops = dce_collect_src_ops(ir, q, src_ops);
+    for (int oi = 0; oi < nops; oi++)
+      if (irop_get_vreg(src_ops[oi]) == v)
+        return 0;
     if (irop_config[q->op].has_dest &&
         tcc_ir_op_dest_vreg(ir, q) == v) {
       if (reject_redef || q->op == TCCIR_OP_STORE ||
@@ -145,12 +152,10 @@ int dce_dead_phi_cycles(IRSSAOptCtx *ctx)
       }
       continue;
     }
-    if (irop_config[q->op].has_src1)
-      MARK_TEMP_LIVE(tcc_ir_op_src1_vreg(ir, q));
-    if (irop_config[q->op].has_src2)
-      MARK_TEMP_LIVE(tcc_ir_op_src2_vreg(ir, q));
-    if (q->op == TCCIR_OP_MLA)
-      MARK_TEMP_LIVE(tcc_ir_op_accum_vreg(ir, q));
+    IROperand src_ops[3];
+    int nops = dce_collect_src_ops(ir, q, src_ops);
+    for (int oi = 0; oi < nops; oi++)
+      MARK_TEMP_LIVE(irop_get_vreg(src_ops[oi]));
     if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
         q->op == TCCIR_OP_STORE_POSTINC)
       MARK_TEMP_LIVE(tcc_ir_op_dest_vreg(ir, q));
@@ -243,23 +248,7 @@ int dce_dead_phi_cycles(IRSSAOptCtx *ctx)
   } while (round_removed);
 
   if (changes) {
-    for (int p = 0; p < ctx->vinfo_cap; p++)
-      ctx->vinfo[p].use_count = 0;
-    for (int i = 0; i < ir->next_instruction_index; i++) {
-      IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op == TCCIR_OP_NOP)
-        continue;
-      ssa_opt_scan_instr_uses(ctx, i, q);
-    }
-    for (int b = 0; b < cfg->num_blocks; b++) {
-      for (IRPhiNode *phi = ssa->block_phis[b]; phi; phi = phi->next) {
-        for (int pi = 0; pi < phi->num_operands; pi++) {
-          IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, phi->operands[pi].vreg);
-          if (vi)
-            ssa_opt_add_use_phi(vi, b, pi);
-        }
-      }
-    }
+    ssa_opt_rebuild_uses(ctx);
     changes += dce_temp_worklist(ctx);
   }
 

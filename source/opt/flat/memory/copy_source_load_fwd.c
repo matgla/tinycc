@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /*
@@ -134,6 +144,8 @@ static uint32_t csf_ones_mask(TCCIRState *ir, IROperand op, int at_idx, int dept
   }
 }
 
+static uint64_t csf_width_mask(int bytes);
+
 /* Does `op` compute `<read of (sym, addend)> & imm`?  Returns the kept mask. */
 static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
                                     Sym *sym, int32_t addend, uint32_t *keep)
@@ -149,7 +161,7 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
     return 0;
   IROperand s1 = tcc_ir_op_get_src1(ir, dq);
   IROperand s2 = tcc_ir_op_get_src2(ir, dq);
-  IROperand mem, imm;
+  IROperand mem, imm, read_op;
   if (irop_is_immediate(s2) && !irop_is_sym(s2))
   {
     mem = s1;
@@ -166,6 +178,7 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
    * or through a LOAD temp.  Record where that read happens so the caller can
    * check nothing rewrote the location in between. */
   int read_at = d;
+  read_op = mem;
   MemLoc m = memloc_of(ir, mem, d);
   if (m.kind != MEMLOC_GLOBAL || m.sym != sym || m.off != addend)
   {
@@ -175,7 +188,8 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
     int md = tcc_ir_find_defining_instruction(ir, mv, d);
     if (md < 0 || ir->compact_instructions[md].op != TCCIR_OP_LOAD)
       return 0;
-    MemLoc lm = memloc_of(ir, tcc_ir_op_get_src1(ir, &ir->compact_instructions[md]), md);
+    read_op = tcc_ir_op_get_src1(ir, &ir->compact_instructions[md]);
+    MemLoc lm = memloc_of(ir, read_op, md);
     if (lm.kind != MEMLOC_GLOBAL || lm.sym != sym || lm.off != addend)
       return 0;
     read_at = md;
@@ -191,7 +205,14 @@ static int csf_and_of_same_location(TCCIRState *ir, IROperand op, int at_idx,
         jq->op == TCCIR_OP_INLINE_ASM)
       return 0;
   }
-  *keep = (uint32_t)irop_get_imm64_ex(ir, imm);
+  /* A narrow read is extended before the AND.  Bits above its own width are
+   * extension bits, not bits preserved from the old word (sign extension can
+   * rewrite them), so do not count them as kept. */
+  int read_bytes = ir_opt_store_btype_size_bytes(irop_get_btype(read_op));
+  uint32_t kept = (uint32_t)irop_get_imm64_ex(ir, imm);
+  if (read_bytes > 0 && read_bytes < 4)
+    kept &= (uint32_t)csf_width_mask(read_bytes);
+  *keep = kept;
   return 1;
 }
 
@@ -333,15 +354,19 @@ static uint64_t csf_demanded_of_result(TCCIRState *ir, int idx, int depth, int *
     IRQuadCompact *uq = &ir->compact_instructions[j];
     if (uq->op == TCCIR_OP_NOP)
       continue;
+    int redefines = 0;
     if (irop_config[uq->op].has_dest && tcc_ir_op_dest_vreg(ir, uq) == vr)
     {
       /* An lval dest is a store THROUGH the temp — a use of every bit. */
-      if (tcc_ir_op_dest_is_lval(ir, uq))
+      if (uq->op == TCCIR_OP_STORE_INDEXED || uq->op == TCCIR_OP_STORE_POSTINC ||
+          tcc_ir_op_dest_is_lval(ir, uq) ||
+          !irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, uq)))
         return CSF_ALL64;
-      break; /* redefined: later uses read a different value */
+      redefines = 1;
     }
-    /* MLA's accumulator and SELECT's condition live outside src1/src2. */
-    if ((uq->op == TCCIR_OP_MLA && tcc_ir_op_accum_vreg(ir, uq) == vr) ||
+    /* MLA/UMAAL's accumulator and SELECT's condition live outside src1/src2. */
+    if (((uq->op == TCCIR_OP_MLA || uq->op == TCCIR_OP_UMAAL) &&
+         tcc_ir_op_accum_vreg(ir, uq) == vr) ||
         (uq->op == TCCIR_OP_SELECT && irop_get_vreg(tcc_ir_op_get_cond(ir, uq)) == vr))
       return CSF_ALL64;
     for (int s = 0; s < 2; s++)
@@ -361,6 +386,8 @@ static uint64_t csf_demanded_of_result(TCCIRState *ir, int idx, int depth, int *
     }
     if (acc == CSF_ALL64)
       return acc;
+    if (redefines)
+      break; /* redefined: later uses read a different value */
   }
   return acc;
 }
@@ -679,7 +706,10 @@ int tcc_ir_opt_copy_source_load_fwd(TCCIRState *ir)
    * inside it is reached ONLY from inside it and only by a forward jump — which
    * is what makes the degenerate `JMP to <next>` markers the frontend leaves
    * around inlined bodies harmless (they are not real joins).  A target with an
-   * outside or backward predecessor is a genuine join and forbids forwarding. */
+   * outside or backward predecessor is a genuine join and forbids forwarding.
+   * An `asm goto` reaches its labels the same way, so its targets are recorded
+   * too: without them a label that only an asm goto names looks entered only by
+   * falling out of the copy, although the asm statement can skip the copy. */
   int *tgt_min = tcc_malloc(sizeof(int) * n);
   int *tgt_max = tcc_malloc(sizeof(int) * n);
   for (int i = 0; i < n; i++)
@@ -707,6 +737,23 @@ int tcc_ir_opt_copy_source_load_fwd(TCCIRState *ir)
     else if (q->op == TCCIR_OP_SWITCH_TABLE)
     {
       has_ijump = 1; /* switch targets not modeled here; bail whole function */
+    }
+    else if (q->op == TCCIR_OP_INLINE_ASM)
+    {
+      /* An asm goto can jump to any of its labels, including a target inside
+       * a copy->read region that no JUMP/JUMPIF names.  Record those targets
+       * like ordinary jumps so the region test below sees the entry.  A plain
+       * asm statement names no labels, so this records nothing for it. */
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+      {
+        if (t >= 0 && t < n)
+        {
+          if (i < tgt_min[t])
+            tgt_min[t] = i;
+          if (i > tgt_max[t])
+            tgt_max[t] = i;
+        }
+      }
     }
   }
   if (has_ijump)
@@ -755,7 +802,7 @@ int tcc_ir_opt_copy_source_load_fwd(TCCIRState *ir)
     {
       Sym *cs = tcc_ir_op_src1_sym(ir, q);
       IROperand p0, p1, p2;
-      if (cs && csf_is_block_copy_helper(get_tok_str(cs->v, NULL)) &&
+      if (cs && csf_is_block_copy_helper(ir_opt_helper_table_name(cs)) &&
           ir_opt_get_call_param_operand(ir, i, 0, &p0) &&
           ir_opt_get_call_param_operand(ir, i, 1, &p1) &&
           ir_opt_get_call_param_operand(ir, i, 2, &p2) &&

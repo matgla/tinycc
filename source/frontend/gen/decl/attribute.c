@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -30,14 +31,27 @@ ST_FUNC void inc(int post, int c)
   vdup(); /* save lvalue */
   if (post)
   {
-    gv_dup(); /* duplicate value */
+    if (vtop->type.t & VT_COMPLEX)
+      /* _Complex is a multi-word value: gv_dup's scalar ASSIGN would copy
+       * only the real word, and the complex + below would then read the
+       * imaginary half as memory at operand+elem_size -- the copied real
+       * value used as an address. Copy the whole value to a temp frame slot
+       * and duplicate the slot as an lvalue instead. */
+      gv_dup_multiword();
+    else
+      gv_dup(); /* duplicate value */
     vrotb(3);
     vrotb(3);
   }
-  /* add constant */
-  vpushi(c - TOK_MID);
+  /* add constant: of the operand's own type, so that ++ of a bit-precise
+     integer keeps its type rather than becoming int (see vstack.c) */
+  vpushi_of_type(&vtop->type, c - TOK_MID);
   if (!(tcc_state->sanitize && ubsan_gen_op('+')))
+  {
+    if (post && objsize_ab_watch)
+      objsize_ab_inc(vtop - 2); /* -Warray-bounds in loops: the step i++ */
     gen_op('+');
+  }
 
   /* For pre-increment on captured variables (nested functions): save the new
    * value before vstore(), because vstore() uses STORE (not ASSIGN) for
@@ -47,6 +61,18 @@ ST_FUNC void inc(int post, int c)
   int captured_preinc = 0;
   if (!post && tcc_state->ir && (vtop[-1].r & VT_VALMASK) == VT_LOCAL && vtop[-1].vr == -1 && (vtop[-1].r & VT_LVAL))
   {
+    /* gen_op promoted a narrow operand to int; the expression's value is the
+       one converted back to the operand's type (++uc[0] on 255 is 0, not 256) */
+    const int dbt = vtop[-1].type.t & VT_BTYPE;
+    if (!(vtop[-1].type.t & VT_BITFIELD) && (dbt == VT_BYTE || dbt == VT_SHORT || dbt == VT_BOOL))
+    {
+      CType dt = vtop[-1].type;
+      dt.t &= ~(VT_CONSTANT | VT_VOLATILE);
+      gen_cast(&dt);
+      /* a _Bool is still in the flags: one read of them for the store and the value */
+      if ((vtop->r & VT_VALMASK) == VT_CMP)
+        tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+    }
     saved_new_value = *vtop; /* save computed new value (N+1 / N-1) */
     captured_preinc = 1;
   }
@@ -336,6 +362,13 @@ static int parse_checked_attribute(AttributeDef *ad, int t)
     ad->attr_yasc_ptr |= YASC_MAYBE;
     return 1;
   }
+  /* yasc_c_api(n, T): the yasc declaration says T where this one says what
+     its c_api(...) gave (decl/c_api.c, -Wyasc-c-api) */
+  if (attr_named(t, "yasc_c_api"))
+  {
+    yasc_capi_attr_parse(ad);
+    return 1;
+  }
   /* -Wtainted-format's sources (ir/taint.c): the result, or what argument n
      points to after the call, is untrusted input */
   if (attr_named(t, "tainted_result"))
@@ -406,10 +439,46 @@ static int parse_checked_attribute(AttributeDef *ad, int t)
       ad->attr_deprecated_msg = m;
     return 1;
   }
+  /* yasc_unsafe("what to use"): yasc code calls it inside unsafe only
+     (-Wyasc-unsafe-call, expr/attr_checks.c) -- strcpy, sprintf: their
+     destination has no size */
+  if (attr_named(t, "yasc_unsafe"))
+  {
+    int m = attr_message();
+    ad->attr_yasc_unsafe = 1;
+    if (m)
+      ad->attr_yasc_unsafe_msg = m;
+    return 1;
+  }
+  /* yasc_unimplemented("why"): the function is a stub that always fails
+     (-Wunimplemented-call at each call: ENOSYS stubs, unsupported sockets...) */
+  if (attr_named(t, "yasc_unimplemented"))
+  {
+    int m = attr_message();
+    ad->attr_unimplemented = 1;
+    if (m)
+      ad->attr_unimplemented_msg = m;
+    return 1;
+  }
+  /* yasc_discard: yasc's @discard -- the result may be dropped (printf's
+     count); regular C headers write it __yl_discard (sys/_attrs.h) */
+  if (attr_named(t, "yasc_discard"))
+  {
+    ad->attr_discardable = 1;
+    return 1;
+  }
   /* -fstack-protector*'s choice for this function (op/ubsan.c
      ssp_begin_function).  Under -fstack-protector* not inlined, as gcc does
      not inline across a mismatch: an inlined body is protected or not with
      its caller.  Without one the attributes change nothing. */
+  /* tcc_ir: the body is IR text (ir/tir.c); never inlined, the inliner would
+     parse it as C */
+  if (attr_named(t, "tcc_ir"))
+  {
+    ad->attr_ir_body = 1;
+    ad->f.func_noinline = 1;
+    return 1;
+  }
   if (attr_named(t, "stack_protect") || attr_named(t, "no_stack_protector"))
   {
     ad->attr_ssp |= attr_named(t, "stack_protect") ? SYMF_STACK_PROTECT : SYMF_NO_STACK_PROTECT;
@@ -426,12 +495,16 @@ static int parse_checked_attribute(AttributeDef *ad, int t)
   return 0;
 }
 
+/* The per-attribute switch of __attribute__((...)), defined below; also used
+ * for [[gnu::T...]] here. */
+static int parse_attribute_one(AttributeDef *ad, int t);
+
 /* Parse C23 [[ ... ]] standard attributes.  Returns 1 if at least one
    attribute was consumed, 0 if the current '[' is not part of a C23
    attribute (token stream is left unchanged in that case).  deprecated and
-   nodiscard, and gnu:: the attributes parse_checked_attribute takes, have
+   nodiscard, and gnu:: every attribute parse_attribute_one takes, have
    their meaning; the others are skipped (-Wignored-attributes for those that
-   promise a check). */
+   promise a check, -Wunsupported for the rest of a gnu:: name). */
 int parse_c23_attribute(AttributeDef *ad)
 {
   int found = 0;
@@ -486,7 +559,7 @@ int parse_c23_attribute(AttributeDef *ad)
       else if (!prefix && attr_named(name, "deprecated"))
         done = parse_checked_attribute(ad, name);
       else if (prefix && attr_named(prefix, "gnu"))
-        done = parse_checked_attribute(ad, name);
+        done = parse_attribute_one(ad, name);
       /* [[maybe_unused]], [[gnu::unused]]: no -Wunused-* for it */
       if (!done && (prefix ? attr_named(prefix, "gnu") && attr_named(name, "unused") : attr_named(name, "maybe_unused")))
         ad->attr_unused = 1;
@@ -549,6 +622,7 @@ ST_FUNC int tcc_attribute_supported(int t)
   case TOK_WEAK1:
   case TOK_WEAK2:
   case TOK_NAKED1:
+  case TOK_NAKED2:
   case TOK_NODEBUG1:
   case TOK_NODEBUG2:
   case TOK_USED1:
@@ -559,6 +633,8 @@ ST_FUNC int tcc_attribute_supported(int t)
   case TOK_NORETURN2:
   case TOK_NOINSTRUMENT1:
   case TOK_NOINSTRUMENT2:
+  case TOK_RETURNS_TWICE1:
+  case TOK_RETURNS_TWICE2:
   case TOK_PURE1:
   case TOK_PURE2:
   case TOK_CONST2:
@@ -577,16 +653,352 @@ ST_FUNC int tcc_attribute_supported(int t)
              attr_named(t, "deprecated") || attr_named(t, "tainted_result") || attr_named(t, "tainted_arg") ||
              attr_named(t, "warn_unused_result") || attr_named(t, "fallthrough") ||
              attr_named(t, "stack_protect") || attr_named(t, "no_stack_protector") || attr_named(t, "yasc_view") ||
-             attr_named(t, "yasc_maybe");
+             attr_named(t, "yasc_maybe") || attr_named(t, "yasc_c_api") || attr_named(t, "yasc_unsafe") ||
+             attr_named(t, "yasc_unimplemented") || attr_named(t, "yasc_discard") ||
+             attr_named(t, "tcc_ir");
     return 0;
   }
+}
+
+/* constructor / destructor with an optional priority: `( constant )`.
+   Priorities below 101 are reserved (gcc warns); above 65535 is an error. */
+static void parse_ctor_dtor_priority(AttributeDef *ad, int is_ctor)
+{
+  int n;
+  if (tok != '(')
+    return;
+  next();
+  n = expr_const();
+  if (n < 0 || n > 65535)
+    tcc_error("%s priority %d is out of range (0..65535)", is_ctor ? "constructor" : "destructor", n);
+  if (n < 101)
+    tcc_warning("%s priority %d is below 101, reserved for the implementation", is_ctor ? "constructor" : "destructor", n);
+  skip(')');
+  if (is_ctor)
+    ad->ctor_prio = n, ad->has_ctor_prio = 1;
+  else
+    ad->dtor_prio = n, ad->has_dtor_prio = 1;
+}
+
+/* Apply one attribute named T to AD: the switch of __attribute__((...)),
+ * shared with C23 [[gnu::T...]] -- the gnu:: namespace carries the GNU
+ * attributes (docs/bugs/c23-gnu-attribute-aligned-packed-ignored.md).
+ * Returns 1 if T was applied or checked (its arguments consumed), 0 if T is
+ * not one of them: then the name is warned about and its arguments skipped,
+ * as __attribute__((...)) does. */
+static int parse_attribute_one(AttributeDef *ad, int t)
+{
+  int n, a;
+  char *astr;
+
+  /* `name()`: an empty argument list is the attribute written without one, as
+     in gcc and clang (`noinline()`, `nonnull()` meaning every pointer) */
+  if (tok == '(')
+  {
+    next();
+    if (tok == ')')
+      next();
+    else
+      unget_tok('(');
+  }
+
+  switch (t)
+  {
+  case TOK_CLEANUP1:
+  case TOK_CLEANUP2:
+  {
+    Sym *s;
+
+    skip('(');
+    if (tok < TOK_IDENT)
+      tcc_error("cleanup argument not an identifier");
+    s = sym_find(tok);
+    if (!s)
+    {
+      tcc_warning_once(warn_implicit_function_declaration, "implicit declaration of function '%s'",
+                       get_tok_str(tok, &tokc));
+      s = external_global_sym(tok, &func_old_type);
+    }
+    else if ((s->type.t & VT_BTYPE) != VT_FUNC)
+      tcc_error("'%s' is not declared as function", get_tok_str(tok, &tokc));
+    ad->cleanup_func = s;
+    s->ymod |= SYM_UNUSED_REF; /* -Wunused-function: named */
+    next();
+    skip(')');
+    break;
+  }
+  case TOK_CONSTRUCTOR1:
+  case TOK_CONSTRUCTOR2:
+    ad->f.func_ctor = 1;
+    parse_ctor_dtor_priority(ad, 1);
+    break;
+  case TOK_DESTRUCTOR1:
+  case TOK_DESTRUCTOR2:
+    ad->f.func_dtor = 1;
+    parse_ctor_dtor_priority(ad, 0);
+    break;
+  case TOK_ALWAYS_INLINE1:
+  case TOK_ALWAYS_INLINE2:
+    ad->f.func_alwinl = 1;
+    break;
+  case TOK_NOINLINE1:
+  case TOK_NOINLINE2:
+  case TOK_NOIPA1:
+  case TOK_NOIPA2:
+    ad->f.func_noinline = 1;
+    break;
+  case TOK_SECTION1:
+  case TOK_SECTION2:
+    skip('(');
+    astr = parse_mult_str("section name")->data;
+    ad->section = find_section(tcc_state, astr);
+    skip(')');
+    break;
+  case TOK_ALIAS1:
+  case TOK_ALIAS2:
+    skip('(');
+    astr = parse_mult_str("alias(\"target\")")->data;
+    /* save string as token, for later */
+    ad->alias_target = tok_alloc_const(astr);
+    skip(')');
+    break;
+  case TOK_VISIBILITY1:
+  case TOK_VISIBILITY2:
+    skip('(');
+    astr = parse_mult_str("visibility(\"default|hidden|internal|protected\")")->data;
+    if (!strcmp(astr, "default"))
+      ad->a.visibility = STV_DEFAULT;
+    else if (!strcmp(astr, "hidden"))
+      ad->a.visibility = STV_HIDDEN;
+    else if (!strcmp(astr, "internal"))
+      ad->a.visibility = STV_INTERNAL;
+    else if (!strcmp(astr, "protected"))
+      ad->a.visibility = STV_PROTECTED;
+    else
+      expect("visibility(\"default|hidden|internal|protected\")");
+    ad->a.vis_explicit = 1;
+    skip(')');
+    break;
+  case TOK_ALIGNED1:
+  case TOK_ALIGNED2:
+    if (tok == '(')
+    {
+      next();
+      n = expr_const();
+      if (n <= 0 || (n & (n - 1)) != 0)
+        tcc_error("alignment must be a positive power of two");
+      skip(')');
+    }
+    else
+    {
+      n = MAX_ALIGN;
+    }
+    /* A repeated aligned() may only raise the recorded alignment: gcc and
+       clang keep the largest (docs/bugs/aligned-attribute-repeated-last-wins.md). */
+    a = exact_log2p1(n);
+    if (n != 1 << (a - 1))
+      tcc_error("alignment of %d is larger than implemented", n);
+    if (a > ad->a.aligned)
+      ad->a.aligned = a;
+    break;
+  case TOK_PACKED1:
+  case TOK_PACKED2:
+    ad->a.packed = 1;
+    break;
+  case TOK_WEAK1:
+  case TOK_WEAK2:
+    ad->a.weak = 1;
+    break;
+  case TOK_NAKED1:
+  case TOK_NAKED2:
+    ad->a.naked = 1;
+    break;
+  case TOK_NODEBUG1:
+  case TOK_NODEBUG2:
+    ad->a.nodebug = 1;
+    break;
+  case TOK_USED1:
+  case TOK_USED2:
+    ad->a.used = 1;
+    break;
+  case TOK_UNUSED1:
+  case TOK_UNUSED2:
+    ad->attr_unused = 1; /* no -Wunused-* for it */
+    break;
+  case TOK_NORETURN1:
+  case TOK_NORETURN2:
+    ad->f.func_noreturn = 1;
+    break;
+  case TOK_NOINSTRUMENT1:
+  case TOK_NOINSTRUMENT2:
+    ad->f.func_no_instrument = 1;
+    break;
+  case TOK_RETURNS_TWICE1:
+  case TOK_RETURNS_TWICE2:
+    ad->f.func_returns_twice = 1;
+    break;
+  case TOK_LEAF1:
+  case TOK_LEAF2:
+    ad->f.func_leaf = 1;
+    break;
+  case TOK_PURE1:
+  case TOK_PURE2:
+    ad->f.func_pure = 1;
+    break;
+  case TOK_CONST2:
+  case TOK_CONST3:
+    ad->f.func_const = 1;
+    break;
+  case TOK_CDECL1:
+  case TOK_CDECL2:
+  case TOK_CDECL3:
+    ad->f.func_call = FUNC_CDECL;
+    break;
+  case TOK_STDCALL1:
+  case TOK_STDCALL2:
+  case TOK_STDCALL3:
+    ad->f.func_call = FUNC_STDCALL;
+    break;
+#ifdef TCC_TARGET_I386
+  case TOK_REGPARM1:
+  case TOK_REGPARM2:
+    skip('(');
+    n = expr_const();
+    if (n > 3)
+      n = 3;
+    else if (n < 0)
+      n = 0;
+    if (n > 0)
+      ad->f.func_call = FUNC_FASTCALL1 + n - 1;
+    skip(')');
+    break;
+  case TOK_FASTCALL1:
+  case TOK_FASTCALL2:
+  case TOK_FASTCALL3:
+    ad->f.func_call = FUNC_FASTCALLW;
+    break;
+  case TOK_THISCALL1:
+  case TOK_THISCALL2:
+  case TOK_THISCALL3:
+    ad->f.func_call = FUNC_THISCALL;
+    break;
+#endif
+  case TOK_VECTOR_SIZE1:
+  case TOK_VECTOR_SIZE2:
+    skip('(');
+    n = expr_const();
+    if (n < 1 || (n & (n - 1)) != 0)
+      tcc_error("vector_size must be a positive power of 2");
+    ad->vector_size = n;
+    skip(')');
+    break;
+  case TOK_MODE1:
+  case TOK_MODE2:
+    skip('(');
+    switch (tok)
+    {
+    case TOK_MODE_DI1:
+    case TOK_MODE_DI2:
+      ad->attr_mode = VT_LLONG + 1;
+      break;
+    case TOK_MODE_QI1:
+    case TOK_MODE_QI2:
+      ad->attr_mode = VT_BYTE + 1;
+      break;
+    case TOK_MODE_HI1:
+    case TOK_MODE_HI2:
+      ad->attr_mode = VT_SHORT + 1;
+      break;
+    case TOK_MODE_SI1:
+    case TOK_MODE_SI2:
+    case TOK_MODE_word1:
+    case TOK_MODE_word2:
+      ad->attr_mode = VT_INT + 1;
+      break;
+    default:
+      tcc_warning("__mode__(%s) not supported\n", get_tok_str(tok, &tokc));
+      break;
+    }
+    next();
+    skip(')');
+    break;
+  case TOK_DLLEXPORT:
+    ad->a.dllexport = 1;
+    break;
+  case TOK_NODECORATE:
+#ifdef TCC_TARGET_PE
+    ad->a.nodecorate = 1;
+#endif
+    break;
+  case TOK_DLLIMPORT:
+    ad->a.dllimport = 1;
+    break;
+  case TOK_SCALAR_STORAGE_ORDER1:
+  case TOK_SCALAR_STORAGE_ORDER2:
+    skip('(');
+    astr = parse_mult_str("scalar_storage_order(\"big-endian|little-endian\")")->data;
+    if (!strcmp(astr, "big-endian"))
+      ad->a.sso_be = 1;
+    else if (!strcmp(astr, "little-endian"))
+      ad->a.sso_be = 0;
+    else
+      tcc_error("scalar_storage_order must be one of \"big-endian\" or \"little-endian\"");
+    skip(')');
+    break;
+  default:
+  {
+    if (attr_named(t, "transparent_union"))
+    {
+      ad->a.transparent_union = 1;
+      break;
+    }
+    if (parse_checked_attribute(ad, t))
+      break;
+    /* weakref("t"): the name is another name for t */
+    if (attr_named(t, "weakref"))
+    {
+      if (tok == '(')
+      {
+        next();
+        ad->alias_target = tok_alloc_const(parse_mult_str("weakref(\"target\")")->data);
+        skip(')');
+      }
+      break;
+    }
+    if (attr_named(t, "fallthrough"))
+    {
+      /* `__attribute__((fallthrough));`: block() reads it as a statement
+         (-Wimplicit-fallthrough) */
+      attr_fallthrough_seen = 1;
+      break;
+    }
+  }
+    if (attribute_carries_check(get_tok_str(t, NULL)))
+      warn_unchecked_attribute(get_tok_str(t, NULL));
+    else
+      tcc_warning_c(warn_unsupported)("'%s' attribute ignored", get_tok_str(t, NULL));
+    /* skip parameters */
+    if (tok == '(')
+    {
+      int parenthesis = 0;
+      do
+      {
+        if (tok == '(')
+          parenthesis++;
+        else if (tok == ')')
+          parenthesis--;
+        next();
+      } while (parenthesis && tok != -1);
+    }
+    return 0;
+  }
+  return 1;
 }
 
 /* Parse __attribute__((...)) GNUC extension. */
 void parse_attribute(AttributeDef *ad)
 {
-  int t, n;
-  char *astr;
+  int t;
 
 redo:
   if (tok != TOK_ATTRIBUTE1 && tok != TOK_ATTRIBUTE2)
@@ -596,276 +1008,19 @@ redo:
   skip('(');
   while (tok != ')')
   {
+    /* An empty comma-separated entry (gcc and clang allow
+     * __attribute__((,unused)) and __attribute__((unused,,noinline))):
+     * skip it, like parse_c23_attribute() does. */
+    if (tok == ',')
+    {
+      next();
+      continue;
+    }
     if (tok < TOK_IDENT)
       expect("attribute name");
     t = tok;
     next();
-    switch (t)
-    {
-    case TOK_CLEANUP1:
-    case TOK_CLEANUP2:
-    {
-      Sym *s;
-
-      skip('(');
-      s = sym_find(tok);
-      if (!s)
-      {
-        tcc_warning_once(warn_implicit_function_declaration, "implicit declaration of function '%s'",
-                         get_tok_str(tok, &tokc));
-        s = external_global_sym(tok, &func_old_type);
-      }
-      else if ((s->type.t & VT_BTYPE) != VT_FUNC)
-        tcc_error("'%s' is not declared as function", get_tok_str(tok, &tokc));
-      ad->cleanup_func = s;
-      s->ymod |= SYM_UNUSED_REF; /* -Wunused-function: named */
-      next();
-      skip(')');
-      break;
-    }
-    case TOK_CONSTRUCTOR1:
-    case TOK_CONSTRUCTOR2:
-      ad->f.func_ctor = 1;
-      break;
-    case TOK_DESTRUCTOR1:
-    case TOK_DESTRUCTOR2:
-      ad->f.func_dtor = 1;
-      break;
-    case TOK_ALWAYS_INLINE1:
-    case TOK_ALWAYS_INLINE2:
-      ad->f.func_alwinl = 1;
-      break;
-    case TOK_NOINLINE1:
-    case TOK_NOINLINE2:
-    case TOK_NOIPA1:
-    case TOK_NOIPA2:
-      ad->f.func_noinline = 1;
-      break;
-    case TOK_SECTION1:
-    case TOK_SECTION2:
-      skip('(');
-      astr = parse_mult_str("section name")->data;
-      ad->section = find_section(tcc_state, astr);
-      skip(')');
-      break;
-    case TOK_ALIAS1:
-    case TOK_ALIAS2:
-      skip('(');
-      astr = parse_mult_str("alias(\"target\")")->data;
-      /* save string as token, for later */
-      ad->alias_target = tok_alloc_const(astr);
-      skip(')');
-      break;
-    case TOK_VISIBILITY1:
-    case TOK_VISIBILITY2:
-      skip('(');
-      astr = parse_mult_str("visibility(\"default|hidden|internal|protected\")")->data;
-      if (!strcmp(astr, "default"))
-        ad->a.visibility = STV_DEFAULT;
-      else if (!strcmp(astr, "hidden"))
-        ad->a.visibility = STV_HIDDEN;
-      else if (!strcmp(astr, "internal"))
-        ad->a.visibility = STV_INTERNAL;
-      else if (!strcmp(astr, "protected"))
-        ad->a.visibility = STV_PROTECTED;
-      else
-        expect("visibility(\"default|hidden|internal|protected\")");
-      ad->a.vis_explicit = 1;
-      skip(')');
-      break;
-    case TOK_ALIGNED1:
-    case TOK_ALIGNED2:
-      if (tok == '(')
-      {
-        next();
-        n = expr_const();
-        if (n <= 0 || (n & (n - 1)) != 0)
-          tcc_error("alignment must be a positive power of two");
-        skip(')');
-      }
-      else
-      {
-        n = MAX_ALIGN;
-      }
-      ad->a.aligned = exact_log2p1(n);
-      if (n != 1 << (ad->a.aligned - 1))
-        tcc_error("alignment of %d is larger than implemented", n);
-      break;
-    case TOK_PACKED1:
-    case TOK_PACKED2:
-      ad->a.packed = 1;
-      break;
-    case TOK_WEAK1:
-    case TOK_WEAK2:
-      ad->a.weak = 1;
-      break;
-    case TOK_NAKED1:
-      ad->a.naked = 1;
-      break;
-    case TOK_NODEBUG1:
-    case TOK_NODEBUG2:
-      ad->a.nodebug = 1;
-      break;
-    case TOK_USED1:
-    case TOK_USED2:
-      ad->a.used = 1;
-      break;
-    case TOK_UNUSED1:
-    case TOK_UNUSED2:
-      ad->attr_unused = 1; /* no -Wunused-* for it */
-      break;
-    case TOK_NORETURN1:
-    case TOK_NORETURN2:
-      ad->f.func_noreturn = 1;
-      break;
-    case TOK_NOINSTRUMENT1:
-    case TOK_NOINSTRUMENT2:
-      ad->f.func_no_instrument = 1;
-      break;
-    case TOK_LEAF1:
-    case TOK_LEAF2:
-      ad->f.func_leaf = 1;
-      break;
-    case TOK_PURE1:
-    case TOK_PURE2:
-      ad->f.func_pure = 1;
-      break;
-    case TOK_CONST2:
-    case TOK_CONST3:
-      ad->f.func_const = 1;
-      break;
-    case TOK_CDECL1:
-    case TOK_CDECL2:
-    case TOK_CDECL3:
-      ad->f.func_call = FUNC_CDECL;
-      break;
-    case TOK_STDCALL1:
-    case TOK_STDCALL2:
-    case TOK_STDCALL3:
-      ad->f.func_call = FUNC_STDCALL;
-      break;
-#ifdef TCC_TARGET_I386
-    case TOK_REGPARM1:
-    case TOK_REGPARM2:
-      skip('(');
-      n = expr_const();
-      if (n > 3)
-        n = 3;
-      else if (n < 0)
-        n = 0;
-      if (n > 0)
-        ad->f.func_call = FUNC_FASTCALL1 + n - 1;
-      skip(')');
-      break;
-    case TOK_FASTCALL1:
-    case TOK_FASTCALL2:
-    case TOK_FASTCALL3:
-      ad->f.func_call = FUNC_FASTCALLW;
-      break;
-    case TOK_THISCALL1:
-    case TOK_THISCALL2:
-    case TOK_THISCALL3:
-      ad->f.func_call = FUNC_THISCALL;
-      break;
-#endif
-    case TOK_VECTOR_SIZE1:
-    case TOK_VECTOR_SIZE2:
-      skip('(');
-      n = expr_const();
-      if (n < 1 || (n & (n - 1)) != 0)
-        tcc_error("vector_size must be a positive power of 2");
-      ad->vector_size = n;
-      skip(')');
-      break;
-    case TOK_MODE1:
-    case TOK_MODE2:
-      skip('(');
-      switch (tok)
-      {
-      case TOK_MODE_DI1:
-      case TOK_MODE_DI2:
-        ad->attr_mode = VT_LLONG + 1;
-        break;
-      case TOK_MODE_QI1:
-      case TOK_MODE_QI2:
-        ad->attr_mode = VT_BYTE + 1;
-        break;
-      case TOK_MODE_HI1:
-      case TOK_MODE_HI2:
-        ad->attr_mode = VT_SHORT + 1;
-        break;
-      case TOK_MODE_SI1:
-      case TOK_MODE_SI2:
-      case TOK_MODE_word1:
-      case TOK_MODE_word2:
-        ad->attr_mode = VT_INT + 1;
-        break;
-      default:
-        tcc_warning("__mode__(%s) not supported\n", get_tok_str(tok, NULL));
-        break;
-      }
-      next();
-      skip(')');
-      break;
-    case TOK_DLLEXPORT:
-      ad->a.dllexport = 1;
-      break;
-    case TOK_NODECORATE:
-#ifdef TCC_TARGET_PE
-      ad->a.nodecorate = 1;
-#endif
-      break;
-    case TOK_DLLIMPORT:
-      ad->a.dllimport = 1;
-      break;
-    case TOK_SCALAR_STORAGE_ORDER1:
-    case TOK_SCALAR_STORAGE_ORDER2:
-      skip('(');
-      astr = parse_mult_str("scalar_storage_order(\"big-endian|little-endian\")")->data;
-      if (!strcmp(astr, "big-endian"))
-        ad->a.sso_be = 1;
-      else if (!strcmp(astr, "little-endian"))
-        ad->a.sso_be = 0;
-      else
-        tcc_error("scalar_storage_order must be one of \"big-endian\" or \"little-endian\"");
-      skip(')');
-      break;
-    default:
-    {
-      if (attr_named(t, "transparent_union"))
-      {
-        ad->a.transparent_union = 1;
-        break;
-      }
-      if (parse_checked_attribute(ad, t))
-        break;
-      if (attr_named(t, "fallthrough"))
-      {
-        /* `__attribute__((fallthrough));`: block() reads it as a statement
-           (-Wimplicit-fallthrough) */
-        attr_fallthrough_seen = 1;
-        break;
-      }
-    }
-      if (attribute_carries_check(get_tok_str(t, NULL)))
-        warn_unchecked_attribute(get_tok_str(t, NULL));
-      else
-        tcc_warning_c(warn_unsupported)("'%s' attribute ignored", get_tok_str(t, NULL));
-      /* skip parameters */
-      if (tok == '(')
-      {
-        int parenthesis = 0;
-        do
-        {
-          if (tok == '(')
-            parenthesis++;
-          else if (tok == ')')
-            parenthesis--;
-          next();
-        } while (parenthesis && tok != -1);
-      }
-      break;
-    }
+    parse_attribute_one(ad, t);
     if (tok != ',')
       break;
     next();
@@ -893,7 +1048,7 @@ void parse_decl_attributes(AttributeDef *ad)
 /* A pointer node with these yasc qualifiers instead of "unchecked" */
 static void attr_requalify(CType *ptr, int add)
 {
-  ptr->ref = sym_pointer_node_q(&ptr->ref->type, (type_yasc(ptr) & ~YASC_UNCHECKED) | add);
+  ptr->ref = sym_pointer_node_b(&ptr->ref->type, (type_yasc(ptr) & ~YASC_UNCHECKED) | add, ptr->ref->vreg);
 }
 
 /* A struct member V of TYPE was declared with AD: yasc_view makes its pointer
@@ -910,7 +1065,8 @@ void attr_apply_member_facts(CType *type, AttributeDef *ad, int v)
     return;
   if ((type->t & (VT_BTYPE | VT_ARRAY)) != VT_PTR)
   {
-    tcc_warning_c(warn_ignored_attributes)("yasc_view on '%s', which is not a pointer: ignored", name);
+    tcc_warning_c(warn_ignored_attributes)("%s on '%s', which is not a pointer: ignored",
+                                           (q & YASC_VIEW) ? "yasc_view" : "yasc_maybe", name);
     return;
   }
   if (!(q & YASC_VIEW))
@@ -952,7 +1108,7 @@ void attr_apply_pointer_facts(CType *type, AttributeDef *ad, int own_functype)
     attr_requalify(ret, YASC_OWNED | (ad->attr_returns_nonnull ? 0 : YASC_MAYBE));
     /* malloc(fclose, 1): released by fclose, as `owned(fclose)` says */
     if (ad->attr_dealloc)
-      ret->ref = sym_pointer_node_b(&ret->ref->type, ret->ref->yasc, ad->attr_dealloc);
+      ret->ref = sym_pointer_node_b(&ret->ref->type, ret->ref->yasc, yasc_dealloc_tok(ad->attr_dealloc));
   }
   if (ad->attr_dealloc)
   {
@@ -967,7 +1123,7 @@ void attr_apply_pointer_facts(CType *type, AttributeDef *ad, int own_functype)
     if (p && (p->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR)
     {
       attr_requalify(&p->type, YASC_OWNED | YASC_MAYBE | YASC_DROP);
-      p->type.ref = sym_pointer_node_b(&p->type.ref->type, p->type.ref->yasc, ad->attr_dealloc);
+      p->type.ref = sym_pointer_node_b(&p->type.ref->type, p->type.ref->yasc, yasc_dealloc_tok(ad->attr_dealloc));
     }
   }
 }
@@ -981,16 +1137,58 @@ void attr_apply_decl_facts(Sym *s, AttributeDef *ad)
   attr_apply_decl_facts_at(s, ad, 0);
 }
 
+/* yasc @discard on S: only a result whose loss loses nothing.  An owned
+   one leaks, an error union drops its error, a takes(p, ok: ...) status
+   says who owns p; nodiscard / warn_unused_result say the opposite. */
+static void yasc_discardable_check(Sym *s, AttributeDef *ad)
+{
+  const char *n = get_tok_str(s->v, NULL), *why = NULL;
+  CType *rt;
+  if ((s->type.t & VT_BTYPE) != VT_FUNC || !s->type.ref)
+  {
+    tcc_error_noabort("'@discard' goes on a function: '%s' is not one", n);
+    return;
+  }
+  rt = &s->type.ref->type;
+  if ((type_yasc(rt) & YASC_OWNED) || (type_is_handle(rt) && (type_yasc(rt) & YASC_OWNED)))
+    why = type_is_handle(rt) ? "its result is an owned handle: dropping it never releases it"
+                             : "its result is owned: dropping it leaks it";
+  else if (type_is_errunion(rt))
+    why = "its result is an error union: dropping it loses the error";
+  else
+    for (Sym *pa = sym_first(s->type.ref); pa; pa = pa->next)
+      if (pa->yasc & (YASC_PARAM_OK0 | YASC_PARAM_OKGE))
+      {
+        why = "its status says whether it took a parameter: dropping it loses who owns it";
+        break;
+      }
+  if (!why && ad->attr_unused_result)
+    why = ad->attr_unused_result == ATTR_NODISCARD ? "it is also 'nodiscard'" : "it is also 'warn_unused_result'";
+  if (why)
+    tcc_error_noabort("'@discard' on '%s', but %s", n, why);
+}
+
 /* The same, the declaration at LINE of this file (0: the current line) */
 void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
 {
   SymLocalFacts *f;
-  if (!s || !(ad->attr_deprecated | ad->attr_unused_result | ad->attr_fmt_kind | ad->attr_fmt_arg | ad->attr_alloc_a |
-               ad->attr_malloc | ad->attr_tainted_result | ad->attr_tainted_args | ad->attr_ssp | ad->attr_cstr_args |
-               ad->attr_access_n))
+  if (s)
+    yasc_capi_attr_apply(&s->type, ad);
+  if (s && ad->attr_discardable)
+    yasc_discardable_check(s, ad);
+  if (!s || !(ad->attr_deprecated | ad->attr_yasc_unsafe | ad->attr_unimplemented | ad->attr_unused_result | ad->attr_discardable | ad->attr_fmt_kind | ad->attr_fmt_arg | ad->attr_alloc_a |
+               ad->attr_malloc | ad->attr_tainted_result | ad->attr_tainted_args | ad->attr_ssp | ad->attr_ir_body | ad->attr_cstr_args |
+               ad->attr_access_n | ad->has_ctor_prio | ad->has_dtor_prio))
     return;
   f = sym_facts(s);
   s->a.attr_facts = 1;
+  if ((s->type.t & VT_BTYPE) == VT_FUNC)
+  {
+    if (ad->has_ctor_prio)
+      f->ctor_prio = ad->ctor_prio, f->has_ctor_prio = 1;
+    if (ad->has_dtor_prio)
+      f->dtor_prio = ad->dtor_prio, f->has_dtor_prio = 1;
+  }
   /* stack_protect / no_stack_protector: no_stack_protector wins (gcc) */
   if (ad->attr_ssp && (s->type.t & VT_BTYPE) == VT_FUNC)
   {
@@ -1001,6 +1199,8 @@ void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
       tcc_warning_once(warn_ignored_attributes, "'stack_protect' attribute conflicts with 'no_stack_protector': ignored");
     }
   }
+  if (ad->attr_ir_body && (s->type.t & VT_BTYPE) == VT_FUNC)
+    f->flags |= SYMF_IR_BODY;
   /* alloc_size, malloc, malloc(dealloc, i): builtin/objsize.c */
   if ((ad->attr_alloc_a || ad->attr_malloc) && (s->type.t & VT_BTYPE) == VT_FUNC)
     objsize_apply_alloc_attrs(s, f, ad);
@@ -1012,8 +1212,26 @@ void attr_apply_decl_facts_at(Sym *s, AttributeDef *ad, int line)
     if (ad->attr_deprecated_msg)
       f->deprecated_msg = ad->attr_deprecated_msg;
   }
+  if (ad->attr_yasc_unsafe)
+  {
+    if (!f->deprecated && !f->yasc_unsafe)
+      attr_decl_place(f, line);
+    f->yasc_unsafe = 1;
+    if (ad->attr_yasc_unsafe_msg)
+      f->yasc_unsafe_msg = ad->attr_yasc_unsafe_msg;
+  }
+  if (ad->attr_unimplemented)
+  {
+    if (!f->deprecated && !f->yasc_unsafe && !f->unimplemented)
+      attr_decl_place(f, line);
+    f->unimplemented = 1;
+    if (ad->attr_unimplemented_msg)
+      f->unimplemented_msg = ad->attr_unimplemented_msg;
+  }
   if (ad->attr_unused_result > f->unused_result)
     f->unused_result = ad->attr_unused_result;
+  if (ad->attr_discardable && (s->type.t & VT_BTYPE) == VT_FUNC)
+    f->discardable = 1;
   if (ad->attr_nodiscard_msg)
     f->nodiscard_msg = ad->attr_nodiscard_msg;
   if (ad->attr_fmt_arg)

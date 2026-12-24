@@ -15,11 +15,15 @@
  * test_narrow_volatile_load_codegen.py. */
 #include <stdio.h>
 
+#ifdef __arm__
 static volatile unsigned *const SYST_CSR = (volatile unsigned *)0xE000E010;
 static volatile unsigned *const SYST_RVR = (volatile unsigned *)0xE000E014;
 static volatile unsigned *const SYST_CVR = (volatile unsigned *)0xE000E018;
 
 #define COUNTFLAG (1u << 16)
+#else
+#include "host_countflag.h" /* the flag off the board */
+#endif
 
 __attribute__((noinline)) void w_short(volatile unsigned *r) { short x = *r; }
 __attribute__((noinline)) void w_char(volatile unsigned *r) { char x = *r; }
@@ -43,6 +47,7 @@ __attribute__((noinline)) void p_char(int *r) { char x = *r; }
 /* A narrow local that is read keeps its value. */
 __attribute__((noinline)) int v_value(volatile int *r) { signed char x = *r; short y = *r; return x + y; }
 
+#ifdef __arm__
 /* Run SysTick until it has wrapped (COUNTFLAG set), then stop it: a stopped
  * timer keeps the flag until something reads the CSR. */
 static int arm_countflag(void)
@@ -67,6 +72,7 @@ static int flag_left(void)
 {
   return (*SYST_CSR & COUNTFLAG) != 0;
 }
+#endif
 
 int main(void)
 {

@@ -623,6 +623,44 @@ UT_TEST(test_symref_operand_cse_call_barrier_no_fold)
 }
 
 /* ========================================================================
+ * ssa_opt_symref_operand_cse: preserve is_unsigned / btype on rewritten deref
+ * ======================================================================== */
+
+UT_TEST(test_symref_operand_cse_preserves_unsigned_narrow)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  utb_pools_init(c.ir);
+  static Sym g;
+  memset(&g, 0, sizeof(g));
+  g.v = 3;
+
+  /* t0 = &g; t1 = *t0 [LOAD]; t2 = *(uint16_t *)&g [LOAD, INT16, unsigned] */
+  int addr_i = ssa_add_instr(&c, TCCIR_OP_ASSIGN, utb_temp(0, I32),
+                             utb_symref(c.ir, &g, 0, 0, 0, I32));
+  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(1, I32),
+                utb_lval(utb_temp(0, I32)));
+  IROperand sym_u16 = utb_symref(c.ir, &g, 1, 0, 0, IROP_BTYPE_INT16);
+  sym_u16.is_unsigned = 1;
+  int load_i = ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(2, I32), sym_u16);
+
+  ssa_ctx_build_cfg(&c);
+  ssa_ctx_build_ssa_plain(&c);
+  ssa_ctx_rebuild(&c);
+
+  int changed = ssa_opt_symref_operand_cse(c.ctx);
+  UT_ASSERT(changed >= 1);
+  IROperand src = utb_src1(c.ir, load_i);
+  UT_ASSERT_EQ(irop_get_tag(src), IROP_TAG_VREG);
+  UT_ASSERT_EQ(irop_get_vreg(src), irop_get_vreg(utb_dest(c.ir, addr_i)));
+  UT_ASSERT(src.is_lval);
+  UT_ASSERT_EQ(src.btype, IROP_BTYPE_INT16);
+  UT_ASSERT_EQ(src.is_unsigned, 1);
+
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+/* ========================================================================
  * ssa_opt_var_to_param_forward: single-def VAR value forwarded across blocks
  * ======================================================================== */
 
@@ -797,28 +835,38 @@ UT_TEST(test_cprop_copy_param_btype_mismatch_no_fold)
 }
 
 /* ========================================================================
- * ssa_gen_cprop_copy_param: src/dest unsigned mismatch -> no fold
+ * ssa_gen_cprop_copy_param: src/dest unsigned mismatch.  A whole register has
+ * no signedness; a halfword is extended by it.
  * ======================================================================== */
 
-UT_TEST(test_cprop_copy_param_unsigned_mismatch_no_fold)
+static int copy_param_unsigned_mismatch(int btype, IROperand *use)
 {
   ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
-  /* t0 = P0 [LOAD unsigned]; t1 = t0 + #1 (use directly) */
-  ssa_add_instr(&c, TCCIR_OP_LOAD, utb_temp(0, I32),
-                utb_unsigned(utb_param(0, I32)));
+  /* t0 = P0 (unsigned); t1 = t0 + #1 */
+  ssa_add_instr(&c, TCCIR_OP_ASSIGN, utb_temp(0, btype),
+                utb_unsigned(utb_param(0, btype)));
   int use_i = ssa_add_instr(&c, TCCIR_OP_ADD, utb_temp(1, I32),
-                            utb_temp(0, I32));
+                            utb_temp(0, btype));
 
   ssa_ctx_build_cfg(&c);
   ssa_ctx_build_ssa_plain(&c);
   ssa_ctx_rebuild(&c);
 
   int changed = ssa_opt_cprop(c.ctx);
-  /* LOAD unsigned mismatch -> P0 is not forwarded into t0's use. */
-  UT_ASSERT_EQ(changed, 0);
-  UT_ASSERT_EQ(IROP_VR(utb_src1(c.ir, use_i)), IROP_VR(utb_temp(0, I32)));
-
+  *use = utb_src1(c.ir, use_i);
   ssa_ctx_free(&c);
+  return changed;
+}
+
+UT_TEST(test_cprop_copy_param_unsigned_mismatch)
+{
+  IROperand use;
+  UT_ASSERT_EQ(copy_param_unsigned_mismatch(I32, &use), 1);
+  UT_ASSERT_EQ(IROP_VR(use), IROP_VR(utb_param(0, I32)));
+  UT_ASSERT_EQ(use.is_unsigned, 0); /* the use keeps its own */
+
+  UT_ASSERT_EQ(copy_param_unsigned_mismatch(IROP_BTYPE_INT16, &use), 0);
+  UT_ASSERT_EQ(IROP_VR(use), IROP_VR(utb_temp(0, IROP_BTYPE_INT16)));
   return 0;
 }
 
@@ -964,6 +1012,31 @@ UT_TEST(test_cprop_load_redundant_addrtaken_def_lval_src_no_fold)
   int changed = ssa_opt_cprop(c.ctx);
   UT_ASSERT_EQ(changed, 0);
   UT_ASSERT_EQ(utb_op(c.ir, load2_i), TCCIR_OP_LOAD);
+
+  ssa_ctx_free(&c);
+  return 0;
+}
+
+UT_TEST(test_cprop_copy_fwd_across_call_for_non_addrtaken_param)
+{
+  ssa_ctx c = ssa_ctx_new(/*blocks=*/1, /*temps=*/4);
+  c.ir->parameters_live_intervals_size = 2;
+  c.ir->parameters_live_intervals = tcc_mallocz(2 * sizeof(IRLiveInterval));
+  c.ir->parameters_live_intervals[0].addrtaken = 0;
+
+  /* t0 = P0 [ASSIGN]; FUNCCALLVOID; t1 = t0 ADD #1 -> t0 forwards across call */
+  ssa_add_instr(&c, TCCIR_OP_ASSIGN, utb_temp(0, I32), utb_param(0, I32));
+  ssa_add_instr(&c, TCCIR_OP_FUNCCALLVOID, UTB_NONE, UTB_NONE);
+  int add_i = ssa_add_instr3(&c, TCCIR_OP_ADD, utb_temp(1, I32),
+                             utb_temp(0, I32), utb_imm(1, I32));
+
+  ssa_ctx_build_cfg(&c);
+  ssa_ctx_build_ssa_plain(&c);
+  ssa_ctx_rebuild(&c);
+
+  int changed = ssa_opt_cprop(c.ctx);
+  UT_ASSERT(changed > 0);
+  UT_ASSERT_EQ(irop_get_vreg(utb_src1(c.ir, add_i)), irop_get_vreg(utb_param(0, I32)));
 
   ssa_ctx_free(&c);
   return 0;

@@ -5,11 +5,22 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
+#include "opt.h"
 #include "ssa.h"
 #include "memory/dynamic_bitset.h"
 #include "memory/vector.h"
@@ -30,6 +41,14 @@ static inline void raw_bitset_set(uint8_t *bits, int pos)
  * SSA Construction
  * ============================================================================ */
 
+/* A phi (and the copies that resolve it) must say what the variable's operand was, not just its
+ * btype: an x87 long double or a complex is a FLOAT64 whose ldbl/is_complex bits decide how the
+ * backend moves it. */
+static int ssa_pack_var_btype(IROperand d)
+{
+  return d.btype | ((int)irop_ldouble_kind(d) << 8) | ((int)d.is_complex << 10) | ((int)d.is_unsigned << 11);
+}
+
 static IRPhiNode *ssa_alloc_phi(int32_t orig_vreg, int32_t dest_vreg, int num_preds, int btype)
 {
   IRPhiNode *phi = tcc_mallocz(sizeof(IRPhiNode));
@@ -37,7 +56,11 @@ static IRPhiNode *ssa_alloc_phi(int32_t orig_vreg, int32_t dest_vreg, int num_pr
   phi->dest_vreg = dest_vreg;
   phi->num_operands = num_preds;
   phi->cap_operands = num_preds;
-  phi->btype = btype;
+  /* var_btype packs the operand's type bits above the btype (ssa_pack_var_btype) */
+  phi->btype = btype & 0xFF;
+  phi->ldbl = (uint8_t)((btype >> 8) & 3);
+  phi->is_complex = (uint8_t)((btype >> 10) & 1);
+  phi->is_unsigned = (uint8_t)((btype >> 11) & 1);
   phi->operands = tcc_mallocz(num_preds * sizeof(IRPhiOperand));
   for (int i = 0; i < num_preds; i++) {
     phi->operands[i].vreg = -1;
@@ -84,15 +107,12 @@ static int32_t ssa_narrow_store_imm(IROperand d, int32_t c)
   return c;
 }
 
-/* A var-SLOT STORE of a plain VALUE covering every read completely redefines the
- * variable, so the renamer turns it into an ASSIGN with a FRESH SSA name.
- * Phi placement must agree, or a fresh name defined on one arm is lost at the
- * join (wrong code) — hence this single predicate shared by both.  Returns the
- * VAR position, or -1 when the store must stay a real memory write.
- *
- * The source must be a plain value: a STORE whose src is StackLoc/SYMREF/deref
- * is a memory LOAD into the var, and as an ASSIGN it would vanish from the
- * stack/global store-liveness scans and let DSE drop the slot's init stores. */
+/* A var-SLOT STORE covering every read completely redefines the variable:
+ * either a plain VALUE (converted to ASSIGN with a fresh SSA name) or a memory
+ * LOAD (converted to LOAD with a fresh SSA name).  Phi placement must agree, or
+ * a fresh name defined on one arm is lost at the join (wrong code) — hence this
+ * single predicate shared by both.  Returns the VAR position, or -1 when the
+ * store must stay a real memory write. */
 static int ssa_store_slot_def_pos(TCCIRState *ir, IRQuadCompact *q,
                                   const uint8_t *store_def_ok, int num_vars)
 {
@@ -102,30 +122,50 @@ static int ssa_store_slot_def_pos(TCCIRState *ir, IRQuadCompact *q,
   int32_t dvr = irop_get_vreg(d);
   if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_VAR)
     return -1;
-  /* A word or a 64-bit integer write, covering every read of the var.  An
-   * inlined helper's int64_t parameter is bound with a 64-bit STORE; updated
-   * in place it stayed one multi-def TEMP that no constant reaches.  A narrow
-   * STORE truncates, so it defines the var only when it stores a constant,
-   * which the renamer writes as the var holds it (ssa_narrow_store_imm). */
   IROperand s = tcc_ir_op_get_src1(ir, q);
-  int bytes = d.btype == IROP_BTYPE_INT32 ? 4 : d.btype == IROP_BTYPE_INT64 ? 8 : 0;
+  int stag = irop_get_tag(s);
+  int src_is_load =
+      !d.is_complex && !s.is_complex &&
+      (s.is_lval || irop_is_local(s)) &&
+      (stag == IROP_TAG_VREG || stag == IROP_TAG_STACKOFF ||
+       stag == IROP_TAG_SYMREF || stag == IROP_TAG_IMM32);
+  int bytes = (d.btype == IROP_BTYPE_INT32 || (!d.is_complex && d.btype == IROP_BTYPE_FLOAT32))
+                  ? 4
+                  : (d.btype == IROP_BTYPE_INT64 || (!d.is_complex && d.btype == IROP_BTYPE_FLOAT64))
+                        ? 8
+                        : 0;
   if ((d.btype == IROP_BTYPE_INT8 || d.btype == IROP_BTYPE_INT16) &&
-      irop_get_tag(s) == IROP_TAG_IMM32 && !s.is_lval)
+      ((stag == IROP_TAG_IMM32 && !s.is_lval) ||
+       (src_is_load && s.btype == d.btype && s.is_unsigned == d.is_unsigned)))
     bytes = d.btype == IROP_BTYPE_INT8 ? 1 : 2;
   if (!irop_is_local(d) || !bytes)
     return -1;
   int pos = TCCIR_DECODE_VREG_POSITION(dvr);
   if (pos >= num_vars || store_def_ok[pos] > bytes)
     return -1;
+  if (src_is_load) {
+    /* LOAD derives its width from src1 while dest.is_64bit triggers a 64-bit
+     * pair load: require matching width/scalarness for 64-bit/float, and
+     * INT8/16/32 sources for INT32 so load_mop matches STORE behavior. */
+    if (d.btype == IROP_BTYPE_FLOAT32 || d.btype == IROP_BTYPE_FLOAT64 || d.btype == IROP_BTYPE_INT64)
+      return s.btype == d.btype ? pos : -1;
+    if (d.btype == IROP_BTYPE_INT32)
+      return (s.btype == IROP_BTYPE_INT8 || s.btype == IROP_BTYPE_INT16 ||
+              s.btype == IROP_BTYPE_INT32)
+                 ? pos
+                 : -1;
+    return pos;
+  }
   /* A symbol's ADDRESS (a SYMREF without is_lval) is a constant like an
    * immediate; only an is_lval SYMREF reads the global.  Left a memory write,
    * the address store kept the SRA field VAR's previous def under the same
    * TEMP name, and the zero a compound literal's fill stored first reached the
    * code: `movs r0, #0; ldr r0, =msg` for every Zig panic message slice. */
-  int src_is_value = (irop_get_tag(s) == IROP_TAG_VREG && !s.is_lval) ||
-                     irop_get_tag(s) == IROP_TAG_IMM32 ||
-                     (irop_get_tag(s) == IROP_TAG_I64 && !s.is_lval && bytes == 8) ||
-                     (irop_get_tag(s) == IROP_TAG_SYMREF && !s.is_lval && bytes == 4);
+  int src_is_value = (stag == IROP_TAG_VREG && !s.is_lval &&
+                      (bytes == 4 || s.btype == d.btype)) ||
+                     (stag == IROP_TAG_IMM32 && bytes == 4) ||
+                     (stag == IROP_TAG_I64 && !s.is_lval && bytes == 8) ||
+                     (stag == IROP_TAG_SYMREF && !s.is_lval && bytes == 4);
   return src_is_value ? pos : -1;
 }
 
@@ -238,8 +278,8 @@ static int ssa_scan_var_defs(TCCIRState *ir, IRCFG *cfg, SSAVarInfo *info)
       SSABitset_set(info->nonconst_def, pos);
     if (q->op != TCCIR_OP_STORE && !dest.is_lval)
       SSABitset_set(info->value_def, pos);
-    if (dest.btype != IROP_BTYPE_INT32)
-      info->var_btype[pos] = dest.btype;
+    if (dest.btype != IROP_BTYPE_INT32 || irop_is_ldouble(dest) || dest.is_complex || dest.is_unsigned)
+      info->var_btype[pos] = ssa_pack_var_btype(dest);
   }
 
   /* The constant-store rule needs a def to see: a VAR with none keeps memory. */
@@ -1044,7 +1084,11 @@ static int ssa_rename_use(IROperand *op, int num_vars, const uint8_t *is_promota
   if (!deref_through_value) {
     op->is_lval = 0;
   }
-  op->u.imm32 = 0;
+  /* A struct operand keeps its C type (`f(*p)` passes sizeof(*p) bytes). */
+  if (op->btype == IROP_BTYPE_STRUCT)
+    op->u.s.aux_data = 0;
+  else
+    op->u.imm32 = 0;
   return deref_through_value ? 2 : 1;
 }
 
@@ -1105,11 +1149,16 @@ static void ssa_rename_block_instrs(TCCIRState *ir, IRSSAState *ssa, IRBasicBloc
     if (q->op == TCCIR_OP_STORE) {
       int pos = ssa_store_slot_def_pos(ir, q, ssa->var_store_def_ok, num_vars);
       if (pos >= 0 && raw_bitset_test(ssa->is_promotable, pos)) {
-        q->op = TCCIR_OP_ASSIGN; /* falls through to fresh-def dest handling */
         IROperand d = tcc_ir_op_get_dest(ir, q), s = tcc_ir_op_get_src1(ir, q);
-        if (d.btype == IROP_BTYPE_INT8 || d.btype == IROP_BTYPE_INT16) {
-          s.u.imm32 = ssa_narrow_store_imm(d, s.u.imm32);
-          tcc_ir_op_set_src1(ir, q, s);
+        if (s.is_lval || irop_is_local(s)) {
+          q->op = TCCIR_OP_LOAD; /* memory load into fresh SSA temp */
+        } else {
+          q->op = TCCIR_OP_ASSIGN; /* falls through to fresh-def dest handling */
+          if ((d.btype == IROP_BTYPE_INT8 || d.btype == IROP_BTYPE_INT16) &&
+              irop_get_tag(s) == IROP_TAG_IMM32) {
+            s.u.imm32 = ssa_narrow_store_imm(d, s.u.imm32);
+            tcc_ir_op_set_src1(ir, q, s);
+          }
         }
       }
     }
@@ -1437,4 +1486,244 @@ void tcc_ir_ssa_free(IRSSAState *ssa)
   tcc_free(ssa->is_promotable);
   tcc_free(ssa->var_store_def_ok);
   tcc_free(ssa);
+}
+
+/* Def-side operand filter for multi-block TEMP promotion: returns the TEMP
+ * index this instruction defines, or -1 when it defines no plain TEMP. */
+static int ssa_def_temp_of(TCCIRState *ir, IRQuadCompact *q, int ntmp)
+{
+  if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+    return -1;
+  if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED ||
+      q->op == TCCIR_OP_STORE_POSTINC || q->op == TCCIR_OP_FUNCPARAMVAL ||
+      q->op == TCCIR_OP_FUNCPARAMVOID)
+    return -1;
+  int32_t vr = tcc_ir_op_dest_vreg(ir, q);
+  if (vr < 0 || tcc_ir_op_dest_is_lval(ir, q) || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
+    return -1;
+  int t = TCCIR_DECODE_VREG_POSITION(vr);
+  return (t >= 0 && t < ntmp) ? t : -1;
+}
+
+static inline uint64_t ssa_blockset_mix(uint64_t k)
+{
+  k *= 0x9E3779B97F4A7C15ull;
+  return k ^ (k >> 29);
+}
+
+static void ssa_blockset_add(uint64_t *set, int cap, uint64_t key)
+{
+  const uint64_t k = key + 1;
+  int i = (int)(ssa_blockset_mix(k) & (uint64_t)(cap - 1));
+  while (set[i] && set[i] != k)
+    i = (i + 1) & (cap - 1);
+  set[i] = k;
+}
+
+static int ssa_blockset_has(const uint64_t *set, int cap, uint64_t key)
+{
+  const uint64_t k = key + 1;
+  int i = (int)(ssa_blockset_mix(k) & (uint64_t)(cap - 1));
+  while (set[i]) {
+    if (set[i] == k)
+      return 1;
+    i = (i + 1) & (cap - 1);
+  }
+  return 0;
+}
+
+/* Promote multiply-block-defined TEMPs that flow across a merge to fresh VARs
+ * so SSA construction inserts phis for them. */
+static void ssa_promote_multidef_temps_to_vars(TCCIRState *ir, IRCFG *cfg)
+{
+  int n = ir->next_instruction_index;
+  int ntmp = ir->next_temporary_variable;
+  if (n <= 0 || ntmp <= 0 || !cfg || cfg->num_blocks <= 1)
+    return;
+
+  if (ir->func_has_label_addr)
+    return;
+
+  for (int i = 0; i < n; i++) {
+    TccIrOp op = ir->compact_instructions[i].op;
+    if (op == TCCIR_OP_IJUMP || op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP)
+      return;
+  }
+
+  int *def_block = tcc_malloc(sizeof(int) * ntmp);
+  for (int t = 0; t < ntmp; t++) def_block[t] = -1;
+
+  for (int i = 0; i < n; i++) {
+    int t = ssa_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
+    if (t < 0) continue;
+    int blk = cfg->instr_to_block[i];
+    if (def_block[t] == -1) def_block[t] = blk;
+    else if (def_block[t] != blk) def_block[t] = -2;
+  }
+
+  int32_t *temp_to_var = tcc_malloc(sizeof(int32_t) * ntmp);
+  for (int t = 0; t < ntmp; t++) temp_to_var[t] = -1;
+  uint8_t *needs_phi = tcc_mallocz(ntmp);
+  {
+    const uint64_t nblk = (uint64_t)cfg->num_blocks;
+    int any_multi = 0;
+    for (int t = 0; t < ntmp && !any_multi; t++)
+      any_multi = (def_block[t] == -2);
+    if (!any_multi)
+      goto promote_decided;
+
+    int ndefs = 0;
+    for (int i = 0; i < n; i++) {
+      int t = ssa_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
+      if (t >= 0 && def_block[t] == -2) ndefs++;
+    }
+    if (!ndefs)
+      goto promote_decided;
+
+    int dcap = 16;
+    while (dcap < ndefs * 2) dcap <<= 1;
+    uint64_t *defset = tcc_mallocz(sizeof(uint64_t) * dcap);
+
+    for (int i = 0; i < n; i++) {
+      int t = ssa_def_temp_of(ir, &ir->compact_instructions[i], ntmp);
+      if (t < 0 || def_block[t] != -2) continue;
+      ssa_blockset_add(defset, dcap, (uint64_t)t * nblk + (uint64_t)cfg->instr_to_block[i]);
+    }
+
+    for (int i = 0; i < n; i++) {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP) continue;
+      int32_t uses[5]; int nu = 0;
+      if (irop_config[q->op].has_src1) uses[nu++] = tcc_ir_op_src1_vreg(ir, q);
+      if (irop_config[q->op].has_src2) uses[nu++] = tcc_ir_op_src2_vreg(ir, q);
+      if (tcc_ir_op_is_mac(q->op)) uses[nu++] = tcc_ir_op_accum_vreg(ir, q);
+      if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+        uses[nu++] = tcc_ir_op_dest_vreg(ir, q);
+      if (!nu) continue;
+      const uint64_t blk = (uint64_t)cfg->instr_to_block[i];
+      for (int u = 0; u < nu; u++) {
+        if (uses[u] < 0 || TCCIR_DECODE_VREG_TYPE(uses[u]) != TCCIR_VREG_TYPE_TEMP) continue;
+        int t = TCCIR_DECODE_VREG_POSITION(uses[u]);
+        if (t < 0 || t >= ntmp || def_block[t] != -2 || needs_phi[t]) continue;
+        if (!ssa_blockset_has(defset, dcap, (uint64_t)t * nblk + blk))
+          needs_phi[t] = 1;
+      }
+    }
+    tcc_free(defset);
+  promote_decided:;
+  }
+  int any = 0;
+  for (int t = 0; t < ntmp; t++) {
+    if (needs_phi[t]) { temp_to_var[t] = tcc_ir_vreg_alloc_var(ir); any = 1; }
+  }
+  tcc_free(needs_phi);
+  if (!any) { tcc_free(def_block); tcc_free(temp_to_var); return; }
+
+  #define REMAP(getter, setter)                                                                                         \
+    do {                                                                                                                \
+      IROperand o = getter(ir, q);                                                                                      \
+      int32_t ovr = irop_get_vreg(o);                                                                                   \
+      if (ovr >= 0 && TCCIR_DECODE_VREG_TYPE(ovr) == TCCIR_VREG_TYPE_TEMP) {                                            \
+        int op_t = TCCIR_DECODE_VREG_POSITION(ovr);                                                                     \
+        if (op_t >= 0 && op_t < ntmp && temp_to_var[op_t] >= 0) {                                                       \
+          irop_set_vreg(&o, temp_to_var[op_t]);                                                                         \
+          setter(ir, q, o);                                                                                             \
+        }                                                                                                               \
+      }                                                                                                                 \
+    } while (0)
+
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP) continue;
+    if (irop_config[q->op].has_dest) REMAP(tcc_ir_op_get_dest, tcc_ir_op_set_dest);
+    if (irop_config[q->op].has_src1) REMAP(tcc_ir_op_get_src1, tcc_ir_op_set_src1);
+    if (irop_config[q->op].has_src2) REMAP(tcc_ir_op_get_src2, tcc_ir_op_set_src2);
+    if (tcc_ir_op_is_mac(q->op)) REMAP(tcc_ir_op_get_accum, tcc_ir_op_set_accum);
+  }
+  #undef REMAP
+
+  tcc_free(def_block);
+  tcc_free(temp_to_var);
+}
+
+void tcc_ir_ssa_promote_multidef(TCCIRState *ir)
+{
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  if (!cfg)
+    return;
+  ssa_promote_multidef_temps_to_vars(ir, cfg);
+  tcc_ir_cfg_free(cfg);
+}
+
+/* Functions calling setjmp/longjmp keep every local VAR in its stack slot
+ * so register values are preserved across non-local returns. */
+static void ssa_mark_setjmp_addrtaken(TCCIRState *ir)
+{
+  int has_setjmp = 0;
+  for (int i = 0; i < ir->next_instruction_index; i++) {
+    int op = ir->compact_instructions[i].op;
+    if (op == TCCIR_OP_SETJMP || op == TCCIR_OP_NL_SETJMP) {
+      has_setjmp = 1;
+      break;
+    }
+  }
+  if (!has_setjmp)
+    return;
+  for (int i = 0; i < ir->next_instruction_index; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int k = 0; k < 3; k++) {
+      IROperand op = (k == 0)   ? tcc_ir_op_get_dest(ir, q)
+                     : (k == 1) ? tcc_ir_op_get_src1(ir, q)
+                                : tcc_ir_op_get_src2(ir, q);
+      int32_t vr = irop_get_vreg(op);
+      if (vr >= 0 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_VAR)
+        tcc_ir_set_addrtaken(ir, vr);
+    }
+  }
+}
+
+/* Build CFG + dominators + pruned SSA form (or an empty IRSSAState at -O0).
+ * Returns 1 when a non-empty CFG was built (populating out_cfg/out_ssa),
+ * or 0 on a trivial function with no blocks. */
+int tcc_ir_ssa_prepare(TCCIRState *ir, IRCFG **out_cfg, IRSSAState **out_ssa)
+{
+  TCCPassTimer ra2_pt;
+  ssa_mark_setjmp_addrtaken(ir);
+  tcc_pass_timing_begin(&ra2_pt, "ra2:cfg_ssa");
+  IRCFG *cfg = tcc_ir_cfg_build(ir);
+  if (!cfg) {
+    tcc_pass_timing_end(&ra2_pt, -1);
+    if (out_cfg) *out_cfg = NULL;
+    if (out_ssa) *out_ssa = NULL;
+    return 0;
+  }
+  const int o0_direct = TCC_OPT(tcc_state, optimize) == 0 && !ir->inline_asm_count;
+  if (!o0_direct) {
+    tcc_ir_cfg_compute_dominators(cfg);
+    tcc_ir_cfg_compute_dom_frontiers(cfg);
+    ssa_promote_multidef_temps_to_vars(ir, cfg);
+  }
+  tcc_ir_dump_after_pass(ir, "ssa_promote");
+
+  IRSSAState *ssa = o0_direct ? NULL : tcc_ir_ssa_construct(ir, cfg);
+  if (!ssa) {
+    ssa = tcc_mallocz(sizeof(IRSSAState));
+    ssa->cfg = cfg;
+    ssa->block_phis = tcc_mallocz(cfg->num_blocks * sizeof(IRPhiNode *));
+    ssa->num_vars = ir->next_local_variable;
+  } else {
+    tcc_ir_ssa_rename(ir, ssa);
+  }
+  tcc_ir_check_ssa(ssa);
+  tcc_ir_dump_after_pass(ir, "ssa_rename");
+  tcc_ir_dump_ssa_after_pass(ir, ssa, "ssa_phi");
+  dbg_scan_imm_dest(ir, "ssa_rename");
+  dbg_scan_overlap(ir, "ssa_rename");
+  tcc_pass_timing_end(&ra2_pt, -1);
+
+  if (out_cfg) *out_cfg = cfg;
+  if (out_ssa) *out_ssa = ssa;
+  return 1;
 }

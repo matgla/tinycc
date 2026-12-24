@@ -168,6 +168,9 @@ void skip(int c)
  * pstrcpy/pstrcat are NOT defined here: the main UT binary already links
  * test_ld_script.c (pstrcpy) and test_tccdbg.c (pstrcat), so a local copy
  * would be a multiple-definition clash. */
+/* cstr_new_s notes its buffer here for the error path (libtcc.c owns them) */
+void **stk_data;
+int nb_stk_data;
 void update_storage(Sym *sym) { (void)sym; }
 void tccpp_putfile(const char *filename) { (void)filename; }
 void arm_init(TCCState *s1) { (void)s1; }
@@ -249,6 +252,14 @@ void tok_str_add_tok(TokenString *s)
     memcpy(&tok_str_buf(s)[s->len], tokc.str.data, (size_t)size);
     s->len += nb - 1;
   }
+}
+
+/* The real one decodes the literal only to report its errors, which no asm
+ * unit test provokes. */
+void tok_check_string_escapes(const char *str, int len)
+{
+  (void)str;
+  (void)len;
 }
 
 /* Stand-ins for tccpp.c's token-string codec (asm macro expansion uses them).
@@ -525,7 +536,9 @@ UT_TEST(test_push_section_and_pop_section_roundtrip)
   pushed = cur_text_section;
 
   UT_ASSERT_EQ(sec_old.data_offset, 7);
-  UT_ASSERT(pushed->prev == &sec_old);
+  UT_ASSERT(last_text_section == &sec_old);
+  UT_ASSERT(pushed_sections != NULL);
+  UT_ASSERT(pushed_sections->sec == &sec_old);
   UT_ASSERT(pushed != &sec_old);
   UT_ASSERT_EQ(ind, 0);
 
@@ -533,7 +546,9 @@ UT_TEST(test_push_section_and_pop_section_roundtrip)
 
   UT_ASSERT(cur_text_section == &sec_old);
   UT_ASSERT_EQ(ind, 7);
-  UT_ASSERT(pushed->prev == NULL);
+  UT_ASSERT(pushed_sections == NULL);
+  UT_ASSERT(last_text_section == &sec_old);
+  last_text_section = NULL;
   return 0;
 }
 
@@ -1611,7 +1626,7 @@ UT_TEST(test_asm_parse_directive_push_and_popsection)
 {
   Section sec_old;
   unsigned char buf[64];
-  Section *pushed;
+  Section *pushed, *other;
 
   ut_setup_section(&sec_old, buf, sizeof(buf));
   cur_text_section = &sec_old;
@@ -1626,7 +1641,17 @@ UT_TEST(test_asm_parse_directive_push_and_popsection)
   pushed = cur_text_section;
   UT_ASSERT(pushed != &sec_old);
   UT_ASSERT_EQ(sec_old.data_offset, 7);
-  UT_ASSERT(pushed->prev == &sec_old);
+
+  /* `.popsection` returns to the section the latest `.pushsection` saved, not
+   * to whatever the current section has: a `.section` in between changes the
+   * current section only. */
+  tok = TOK_ASMDIR_section;
+  utb_clear_token_q();
+  utb_queue_token(token_for_name("othersec"));
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  other = cur_text_section;
+  UT_ASSERT(other != pushed && other != &sec_old);
 
   tok = TOK_ASMDIR_popsection;
   utb_clear_token_q();
@@ -1635,9 +1660,38 @@ UT_TEST(test_asm_parse_directive_push_and_popsection)
 
   UT_ASSERT(cur_text_section == &sec_old);
   UT_ASSERT_EQ(ind, 7);
-  UT_ASSERT(pushed->prev == NULL);
+
+  /* the same section pushed twice is valid: the two pops return to it and then
+   * to the section the first push saved. */
+  tok = TOK_ASMDIR_pushsection;
+  utb_clear_token_q();
+  utb_queue_token(token_for_name("pushed"));
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == pushed);
+
+  tok = TOK_ASMDIR_pushsection;
+  utb_clear_token_q();
+  utb_queue_token(token_for_name("pushed"));
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == pushed);
+
+  tok = TOK_ASMDIR_popsection;
+  utb_clear_token_q();
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == pushed);
+
+  tok = TOK_ASMDIR_popsection;
+  utb_clear_token_q();
+  utb_queue_token(TOK_LINEFEED);
+  asm_parse_directive(tcc_state, 1);
+  UT_ASSERT(cur_text_section == &sec_old);
+  UT_ASSERT_EQ(ind, 7);
 
   tcc_free(pushed);
+  tcc_free(other);
   return 0;
 }
 

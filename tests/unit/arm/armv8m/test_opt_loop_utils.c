@@ -451,9 +451,11 @@ UT_TEST(test_unroll_register_body_three_iters)
   int ret = try_unroll_loop_ex(ir, &L, NULL, 0);
   UT_ASSERT_EQ(ret, 1);
 
-  /* IV init, the IV increment, and the back-edge are NOP'd (not replicated). */
+  /* The init goes with the unrolled copies, the increment gives way to the
+   * IV's final value, the back-edge goes. */
   UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_NOP); /* init  */
-  UT_ASSERT_EQ(utb_op(ir, 4), TCCIR_OP_NOP); /* iv inc */
+  UT_ASSERT_EQ(utb_op(ir, 4), TCCIR_OP_ASSIGN); /* i = 3 */
+  UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, 4)), 3);
   UT_ASSERT_EQ(utb_op(ir, 5), TCCIR_OP_NOP); /* back-edge */
 
   /* Three body copies "V1 = V1 + #k" with IV substituted to 0, 1, 2. */
@@ -1008,18 +1010,18 @@ UT_TEST(test_eliminate_loop_pure_counter_and_accumulator)
   UT_ASSERT(found_i);
   UT_ASSERT(found_count);
 
-  /* Preheader inits are NOP'd too. */
-  UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_NOP);
-  UT_ASSERT_EQ(utb_op(ir, 1), TCCIR_OP_NOP);
+  /* The inits ahead of the loop stay: they are dead stores for DCE, unless
+   * something between them and the loop reads them. */
+  UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_ASSIGN);
 
   utb_free(ir);
   return 0;
 }
 
-UT_TEST(test_eliminate_loop_unused_iv_gets_no_final_assign)
+UT_TEST(test_eliminate_loop_unused_iv_still_gets_final_assign)
 {
-  /* for (i=0; i<5; i++) ;  i never read after the loop -> no ASSIGN written,
-   * the whole region collapses to NOPs only. */
+  /* for (i=0; i<5; i++) ;  the pass does not look for later reads of i: it
+   * writes the final value and leaves a dead one to DCE. */
   TCCIRState *ir = utb_new();
   utb_pools_init(ir);
   utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(0, I32), UTB_NONE);     /* 0 */
@@ -1032,8 +1034,16 @@ UT_TEST(test_eliminate_loop_unused_iv_gets_no_final_assign)
   IRLoop L = utb_loop(1, 1, 4, 0);
   UT_ASSERT_EQ(try_eliminate_loop(ir, &L), 1);
 
+  int assigns = 0;
   for (int i = L.start_idx; i <= L.end_idx; i++)
-    UT_ASSERT_EQ(utb_op(ir, i), TCCIR_OP_NOP);
+  {
+    if (utb_op(ir, i) == TCCIR_OP_NOP)
+      continue;
+    UT_ASSERT_EQ(utb_op(ir, i), TCCIR_OP_ASSIGN);
+    UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, utb_src1(ir, i)), 5);
+    assigns++;
+  }
+  UT_ASSERT_EQ(assigns, 1);
   utb_free(ir);
   return 0;
 }
@@ -2134,6 +2144,40 @@ UT_TEST(test_rotate_loop_uninvertible_cond_declines)
   IRLoop L = utb_loop(1, 1, 7, 0);
 
   UT_ASSERT_EQ(try_rotate_loop(ir, &L), 0);
+  utb_free(ir);
+  return 0;
+}
+
+/* Unrolling a loop whose body executes a byte STORE_INDEXED with the IV as
+ * its stored value must preserve INT8 width on the folded immediate src1. */
+UT_TEST(test_unroll_store_indexed_preserves_int8_width)
+{
+  TCCIRState *ir = utb_new();
+  utb_pools_init(ir);
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_var(0, I32), utb_imm(0, I32), UTB_NONE);     /* 0 i=0 (preheader) */
+  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_var(0, I32), utb_imm(2, I32));        /* 1 header */
+  utb_emit(ir, TCCIR_OP_JUMPIF, utb_imm(6, I32), utb_imm(UT_GE, I32), UTB_NONE); /* 2 exit=6 */
+  utb_emit4(ir, TCCIR_OP_STORE_INDEXED, utb_var(1, I32), utb_var(0, IROP_BTYPE_INT8), /* 3 *(i8*)V1 = V0 */
+            utb_imm(0, I32), utb_imm(0, I32));
+  utb_emit(ir, TCCIR_OP_ADD, utb_var(0, I32), utb_var(0, I32), utb_imm(1, I32)); /* 4 i++ */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_imm(1, I32), UTB_NONE, UTB_NONE);              /* 5 back-edge */
+  utb_emit(ir, TCCIR_OP_RETURNVOID, UTB_NONE, UTB_NONE, UTB_NONE);               /* 6 exit */
+  IRLoop L = utb_loop(1, 1, 5, 0);
+
+  UT_ASSERT_EQ(try_unroll_loop_ex(ir, &L, NULL, 0), 1);
+
+  int count = 0;
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    if (utb_op(ir, i) != TCCIR_OP_STORE_INDEXED)
+      continue;
+    IROperand s1 = utb_src1(ir, i);
+    UT_ASSERT(irop_is_immediate(s1));
+    UT_ASSERT_EQ(irop_get_btype(s1), IROP_BTYPE_INT8);
+    UT_ASSERT_EQ((int)irop_get_imm64_ex(ir, s1), count);
+    count++;
+  }
+  UT_ASSERT_EQ(count, 2);
   utb_free(ir);
   return 0;
 }

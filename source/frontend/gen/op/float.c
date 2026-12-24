@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -23,9 +24,9 @@
 
 #include "gen_priv.h"
 
-#if defined TCC_TARGET_X86_64 || defined TCC_TARGET_I386
+#if defined TCC_TARGET_I386
 #define gen_negf gen_opf
-#elif defined TCC_TARGET_ARM
+#elif defined TCC_TARGET_ARM || defined TCC_TARGET_X86_64
 void gen_negf(int op)
 {
   /* IEEE 754: negate(x) must flip the sign bit, not compute 0-x.
@@ -58,6 +59,93 @@ void gen_negf(int op)
 }
 #endif
 
+/* A comparison against a constant NaN or infinity folds to `result`; the other
+   operand is still read when that read is a volatile access. */
+static void opif_fold_cmp(int result, SValue *other)
+{
+  if ((other->type.t & VT_VOLATILE) || other->volatile_access)
+  {
+    if (other != vtop)
+      vswap();
+    gv(RC_TYPE(vtop->type.t & VT_BTYPE));
+    vpop();
+    vpop();
+  }
+  else
+    vtop -= 2;
+  vpushi(result);
+}
+
+static double cplx_abs1(double x) { return x < 0 ? -x : x; }
+static double cplx_sign1(double x, double s)
+{
+  union { double d; uint64_t u; } v = {x}, w = {s};
+  v.u = (v.u & ~(1ULL << 63)) | (w.u & (1ULL << 63));
+  return v.d;
+}
+
+/* (a+bi)/(c+di) of constants, as __divdc3 computes it: Smith's algorithm with
+ * libgcc's scaling, then C Annex G's recovery of infinities and zeros. */
+static __attribute__((noinline)) void cplx_const_divide(double a, double b, double c, double d, long double *re,
+                                                        long double *im)
+{
+  /* DBL_MAX / 2, DBL_MIN, DBL_EPSILON, in hex: the device libc's strtod reads
+     the decimal DBL_MAX 3 ulp low, and a self-built tcc would differ */
+  const double big = 0x1.fffffffffffffp+1022, min = 0x1p-1022, min2 = 0x1p-52;
+  const double up = 1 / min2, max2 = big * min2;
+  double denom, ratio, x, y;
+  /* c is the larger part of the divisor below; swapping the parts of both
+   * sides negates the imaginary part of the quotient */
+  const int swapped = cplx_abs1(c) < cplx_abs1(d);
+  double p = a, q = b, r = c, s = d;
+  if (swapped)
+    p = b, q = a, r = d, s = c;
+  if (cplx_abs1(r) >= big)
+    p /= 2, q /= 2, r /= 2, s /= 2;
+  if (cplx_abs1(r) < min2 || (cplx_abs1(p) < min && cplx_abs1(q) < max2 && cplx_abs1(r) < max2) ||
+      (cplx_abs1(q) < min && cplx_abs1(p) < max2 && cplx_abs1(r) < max2))
+    p *= up, q *= up, r *= up, s *= up;
+  ratio = s / r;
+  denom = s * ratio + r;
+  if (cplx_abs1(ratio) > min)
+  {
+    x = (q * ratio + p) / denom;
+    y = (q - p * ratio) / denom;
+  }
+  else
+  {
+    x = (p + s * (q / r)) / denom;
+    y = (q - s * (p / r)) / denom;
+  }
+  if (swapped)
+    y = -y;
+  if (x != x && y != y)
+  {
+    const double inf = 1.0 / 0.0;
+    if (c == 0.0 && d == 0.0 && (a == a || b == b))
+    {
+      x = cplx_sign1(inf, c) * a;
+      y = cplx_sign1(inf, c) * b;
+    }
+    else if ((cplx_abs1(a) == inf || cplx_abs1(b) == inf) && ieee_finite(c) && ieee_finite(d))
+    {
+      a = cplx_sign1(cplx_abs1(a) == inf, a);
+      b = cplx_sign1(cplx_abs1(b) == inf, b);
+      x = inf * (a * c + b * d);
+      y = inf * (b * c - a * d);
+    }
+    else if ((cplx_abs1(c) == inf || cplx_abs1(d) == inf) && ieee_finite(a) && ieee_finite(b))
+    {
+      c = cplx_sign1(cplx_abs1(c) == inf, c);
+      d = cplx_sign1(cplx_abs1(d) == inf, d);
+      x = 0.0 * (a * c + b * d);
+      y = 0.0 * (b * c - a * d);
+    }
+  }
+  *re = x;
+  *im = y;
+}
+
 /* generate a floating point operation with constant propagation */
 void gen_opif(int op)
 {
@@ -83,66 +171,103 @@ void gen_opif(int op)
   /* Complex float/double constant folding: operate component-wise */
   if (c1 && c2 && ((v1->type.t | v2->type.t) & VT_COMPLEX))
   {
-    double r1 = 0, i1 = 0, r2 = 0, i2 = 0, rr, ri;
+    long double r1 = 0, i1 = 0, r2 = 0, i2 = 0, rr, ri;
 
-    /* Extract components from v1 */
-    if (bt == VT_FLOAT)
-    {
-      union
-      {
-        float f;
-        uint32_t u;
-      } a, b;
-      a.u = (uint32_t)(v1->c.i & 0xFFFFFFFF);
-      b.u = (uint32_t)(v1->c.i >> 32);
-      r1 = a.f;
-      i1 = b.f;
-    }
+    /* Extract components (a real operand of a complex fold is its own real
+     * part: cplx_const_get reads it as such only if it is complex) */
+    if (v1->type.t & VT_COMPLEX)
+      cplx_const_get(&v1->c, bt, &r1, &i1);
     else
-    {
-      memcpy(&r1, &v1->c, 8);
-      memcpy(&i1, (char *)&v1->c + 8, 8);
-    }
-
-    /* Extract components from v2 */
+      r1 = (bt == VT_FLOAT) ? v1->c.f : TYPE_IS_X87_LDOUBLE(bt) ? v1->c.ld : v1->c.d;
     int bt2v = v2->type.t & VT_BTYPE;
-    if (bt2v == VT_FLOAT)
-    {
-      union
-      {
-        float f;
-        uint32_t u;
-      } a, b;
-      a.u = (uint32_t)(v2->c.i & 0xFFFFFFFF);
-      b.u = (uint32_t)(v2->c.i >> 32);
-      r2 = a.f;
-      i2 = b.f;
-    }
+    if (v2->type.t & VT_COMPLEX)
+      cplx_const_get(&v2->c, bt2v, &r2, &i2);
     else
-    {
-      memcpy(&r2, &v2->c, 8);
-      memcpy(&i2, (char *)&v2->c + 8, 8);
-    }
+      r2 = (bt2v == VT_FLOAT) ? v2->c.f : TYPE_IS_X87_LDOUBLE(bt2v) ? v2->c.ld : v2->c.d;
 
     switch (op)
     {
     case '+':
-      rr = r1 + r2;
-      ri = i1 + i2;
+      if (bt == VT_DOUBLE)      { rr = (double)r1 + (double)r2; ri = (double)i1 + (double)i2; }
+      else if (bt == VT_FLOAT)  { rr = (float)r1 + (float)r2;   ri = (float)i1 + (float)i2; }
+      else                      { rr = r1 + r2; ri = i1 + i2; }
       break;
     case '-':
-      rr = r1 - r2;
-      ri = i1 - i2;
+      if (bt == VT_DOUBLE)      { rr = (double)r1 - (double)r2; ri = (double)i1 - (double)i2; }
+      else if (bt == VT_FLOAT)  { rr = (float)r1 - (float)r2;   ri = (float)i1 - (float)i2; }
+      else                      { rr = r1 - r2; ri = i1 - i2; }
       break;
     case '*':
-      rr = r1 * r2 - i1 * i2;
-      ri = r1 * i2 + i1 * r2;
+      if (bt == VT_DOUBLE)
+      {
+        double dr1 = (double)r1, di1 = (double)i1, dr2 = (double)r2, di2 = (double)i2;
+        rr = (double)(dr1 * dr2) - (double)(di1 * di2);
+        ri = (double)(dr1 * di2) + (double)(di1 * dr2);
+      }
+      else if (bt == VT_FLOAT)
+      {
+        float fr1 = (float)r1, fi1 = (float)i1, fr2 = (float)r2, fi2 = (float)i2;
+        rr = (float)(fr1 * fr2) - (float)(fi1 * fi2);
+        ri = (float)(fr1 * fi2) + (float)(fi1 * fr2);
+      }
+      else
+      {
+        rr = r1 * r2 - i1 * i2;
+        ri = r1 * i2 + i1 * r2;
+      }
       break;
     case '/':
     {
-      double denom = r2 * r2 + i2 * i2;
-      rr = (r1 * r2 + i1 * i2) / denom;
-      ri = (i1 * r2 - r1 * i2) / denom;
+      long double denom;
+      if (CONST_WANTED && !TYPE_IS_X87_LDOUBLE(bt))
+      {
+        cplx_const_divide((double)r1, (double)i1, (double)r2, (double)i2, &rr, &ri);
+        if (bt == VT_FLOAT)
+          rr = (float)rr, ri = (float)ri;
+        break;
+      }
+      if (bt == VT_DOUBLE)
+      {
+        double dr1 = (double)r1, di1 = (double)i1, dr2 = (double)r2, di2 = (double)i2;
+        double ddenom = dr2 * dr2 + di2 * di2;
+        rr = (double)(dr1 * dr2 + di1 * di2) / ddenom;
+        ri = (double)(di1 * dr2 - dr1 * di2) / ddenom;
+        denom = ddenom;
+      }
+      else if (bt == VT_FLOAT)
+      {
+        float fr1 = (float)r1, fi1 = (float)i1, fr2 = (float)r2, fi2 = (float)i2;
+        float fdenom = fr2 * fr2 + fi2 * fi2;
+        rr = (float)(fr1 * fr2 + fi1 * fi2) / fdenom;
+        ri = (float)(fi1 * fr2 - fr1 * fi2) / fdenom;
+        denom = fdenom;
+      }
+      else
+      {
+        denom = r2 * r2 + i2 * i2;
+        rr = (r1 * r2 + i1 * i2) / denom;
+        ri = (i1 * r2 - r1 * i2) / denom;
+      }
+      if (denom == 0.0L || !ieee_finite(denom) || !ieee_finite(r1) || !ieee_finite(i1) ||
+          !ieee_finite(r2) || !ieee_finite(i2) || !ieee_finite(rr) || !ieee_finite(ri))
+      {
+        if (!CONST_WANTED)
+          goto general_case;
+        /* Static initializer Annex G recovery: 0 divisor -> scaled inf, finite / inf -> signed 0 */
+        if (r2 == 0.0L && i2 == 0.0L && r1 == r1 && i1 == i1 && (r1 != 0.0L || i1 != 0.0L))
+        {
+          long double inf = 1.0L / r2;
+          rr = inf * r1;
+          ri = inf * i1;
+        }
+        else if (ieee_finite(r1) && ieee_finite(i1) && (!ieee_finite(r2) || !ieee_finite(i2)))
+        {
+          long double x2 = !ieee_finite(r2) ? (r2 > 0.0L ? 1.0L : -1.0L) : 0.0L;
+          long double y2 = !ieee_finite(i2) ? (i2 > 0.0L ? 1.0L : -1.0L) : 0.0L;
+          rr = 0.0L * (r1 * x2 + i1 * y2);
+          ri = 0.0L * (i1 * x2 - r1 * y2);
+        }
+      }
       break;
     }
     case TOK_EQ:
@@ -161,24 +286,7 @@ void gen_opif(int op)
 
     vtop--;
     /* Pack result */
-    memset(&v1->c, 0, sizeof(CValue));
-    if (bt == VT_FLOAT)
-    {
-      union
-      {
-        float f;
-        uint32_t u;
-      } a, b;
-      a.f = (float)rr;
-      b.f = (float)ri;
-      v1->c.i = (uint64_t)a.u | ((uint64_t)b.u << 32);
-    }
-    else
-    {
-      double dr = rr, di = ri;
-      memcpy(&v1->c, &dr, 8);
-      memcpy((char *)&v1->c + 8, &di, 8);
-    }
+    cplx_const_set(&v1->c, bt, rr, ri);
     return;
   }
 
@@ -201,9 +309,7 @@ void gen_opif(int op)
       /* NaN is the only value where fv != fv */
       if (fv != fv)
       {
-        i = (op == TOK_NE) ? 1 : 0;
-        vtop -= 2;
-        vpushi(i);
+        opif_fold_cmp(op == TOK_NE, c1 ? v2 : v1);
         return;
       }
       /* Strict comparison beyond infinity is always false:
@@ -223,8 +329,7 @@ void gen_opif(int op)
         }
         if (fold)
         {
-          vtop -= 2;
-          vpushi(0);
+          opif_fold_cmp(0, c1 ? v2 : v1);
           return;
         }
       }
@@ -297,7 +402,7 @@ void gen_opif(int op)
         /* the run-time result of 0.0/0.0 on x87, also of other compilers
            when used to compile the f1 /= f2 below, would be -nan */
         x1.f = f1, x2.f = f2;
-        if (f1 == 0.0)
+        if (f1 == 0.0 || f1 != f1) /* 0 / 0 and NaN / 0 */
           y.u = 0x7fc00000; /* nan */
         else
           y.u = 0x7f800000;                /* infinity */

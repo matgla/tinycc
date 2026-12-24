@@ -13,7 +13,7 @@ live ranges, and generated moves without weakening edge semantics.
 The phi pipeline already provides the correctness machinery expected of an SSA
 compiler:
 
-1. `ir/ssa.c` places phis through dominance frontiers and fills operands during
+1. `source/ir/ssa.c` places phis through dominance frontiers and fills operands during
    SSA renaming.
 2. `source/opt/ssa/cfg/branch.c` drops operands for folded or unreachable CFG
    edges while maintaining phi use slots.
@@ -21,8 +21,8 @@ compiler:
 4. `source/opt/ssa/cfg/phi.c` removes locally trivial phis through
    `opt_dsl_phi.h`.
 5. SSA DCE removes some dead phi/copy cycles.
-6. `ir/regalloc.c` lowers remaining phis to scheduled parallel copies, breaks
-   copy cycles, builds coalescing hints, and removes redundant copies after
+6. `source/ir/regalloc_phi.c` and `source/ir/regalloc_post.c` lower remaining phis to scheduled parallel copies, break
+   copy cycles, build coalescing hints, and remove redundant copies after
    allocation.
 
 The current phi DSL has one pattern:

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -92,7 +102,7 @@ static int tu_is_static_global_candidate(const Sym *sym)
     return 0;
   if ((sym->type.t & VT_BTYPE) == VT_FUNC)
     return 0;
-  if (sym->a.weak || sym->a.dllimport)
+  if (sym->a.weak || sym->a.dllimport || sym_is_aliased(sym))
     return 0;
   /* __attribute__((used)): inline asm or unseen code may read it. */
   if (sym->a.used)
@@ -142,7 +152,15 @@ static void tu_vreg_map_def(TuVregSymEntry *map, int *count, int32_t vr, Sym *sy
     if (map[i].vreg == vr)
     {
       if (map[i].sym != sym)
+      {
+        /* Poisoned vreg may hold either static: mark both read so dead_static_store
+           never removes their stores. */
+        if (map[i].sym && tu_is_static_global_candidate(map[i].sym))
+          tu_symset_add(&tu_source_reads, map[i].sym);
+        if (sym && tu_is_static_global_candidate(sym))
+          tu_symset_add(&tu_source_reads, sym);
         map[i].sym = NULL; /* poisoned: NULL never matches a later sym */
+      }
       return;
     }
   }
@@ -207,7 +225,7 @@ static uint8_t *tu_block_copy_call_ids(TCCIRState *ir, int *count)
     /* A helper whose result is used returns its destination pointer, so reads
      * through that result are reads of the static: not a pure write. */
     if (callee && cid >= 0 && q->op == TCCIR_OP_FUNCCALLVOID &&
-        tu_is_block_copy_helper(get_tok_str(callee->v, NULL)))
+        tu_is_block_copy_helper(ir_opt_helper_table_name(callee)))
       ids[cid] = 1;
   }
   return ids;
@@ -229,6 +247,55 @@ void tcc_ir_collect_tu_static_reads_preopt(TCCIRState *ir)
   TuVregSymEntry map[TU_VREG_MAP_MAX];
   int mc = 0;
   const int n = ir->next_instruction_index;
+  /* Pass 1: build flow-insensitive vreg -> sym map to a fixed point so backward
+     branches/gotos where a use precedes the single def still see the static. */
+  for (int iter = 0; iter < 8; iter++)
+  {
+    int prev_mc = mc;
+    int changed = 0;
+    for (int i = 0; i < n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      int is_addr_derive = (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_ADD ||
+                            q->op == TCCIR_OP_SUB || q->op == TCCIR_OP_LEA);
+      tu_note_postinc_def(ir, q, map, &mc);
+      int32_t dvr = tu_dest_def(ir, q);
+      if (dvr >= 0)
+      {
+        Sym *derived = NULL;
+        if (is_addr_derive && irop_config[q->op].has_src1)
+        {
+          IROperand s1 = tcc_ir_op_get_src1(ir, q);
+          if (irop_is_sym(s1) && !s1.is_lval)
+            derived = tu_extract_sym(ir, s1);
+          else if (!irop_is_sym(s1) && !s1.is_lval && irop_get_vreg(s1) >= 0)
+            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(s1));
+        }
+        if (!derived && q->op == TCCIR_OP_MLA)
+        {
+          IROperand acc = tcc_ir_op_get_accum(ir, q);
+          if (irop_is_sym(acc) && !acc.is_lval)
+            derived = tu_extract_sym(ir, acc);
+          else if (!irop_is_sym(acc) && !acc.is_lval && irop_get_vreg(acc) >= 0)
+            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(acc));
+        }
+        if (derived && tu_is_static_global_candidate(derived))
+        {
+          Sym *cur = tu_vreg_map_lookup(map, mc, dvr);
+          if (cur != derived)
+          {
+            tu_vreg_map_def(map, &mc, dvr, derived);
+            changed = 1;
+          }
+        }
+      }
+    }
+    if (!changed && mc == prev_mc)
+      break;
+  }
+  /* Pass 2: classify reads and escapes against the completed map. */
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -268,32 +335,6 @@ void tcc_ir_collect_tu_static_reads_preopt(TCCIRState *ir)
       /* Non-lval address: src1 of an address-derivation op continues the map; anything else escapes. */
       if (!(is_addr_derive && oi == 0) && !(q->op == TCCIR_OP_MLA && oi == 2))
         tu_symset_add(&tu_source_reads, sym);
-    }
-
-    tu_note_postinc_def(ir, q, map, &mc);
-    {
-      int32_t dvr = tu_dest_def(ir, q);
-      if (dvr >= 0)
-      {
-        Sym *derived = NULL;
-        if (is_addr_derive && irop_config[q->op].has_src1)
-        {
-          IROperand s1 = tcc_ir_op_get_src1(ir, q);
-          if (irop_is_sym(s1) && !s1.is_lval)
-            derived = tu_extract_sym(ir, s1);
-          else if (!irop_is_sym(s1) && !s1.is_lval && irop_get_vreg(s1) >= 0)
-            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(s1));
-        }
-        if (!derived && q->op == TCCIR_OP_MLA)
-        {
-          IROperand acc = tcc_ir_op_get_accum(ir, q);
-          if (irop_is_sym(acc) && !acc.is_lval)
-            derived = tu_extract_sym(ir, acc);
-          else if (!irop_is_sym(acc) && !acc.is_lval && irop_get_vreg(acc) >= 0)
-            derived = tu_vreg_map_lookup(map, mc, irop_get_vreg(acc));
-        }
-        tu_vreg_map_def(map, &mc, dvr, derived && tu_is_static_global_candidate(derived) ? derived : NULL);
-      }
     }
   }
   /* An overflowed map lost what it knew about every address taken or derived, before
@@ -387,7 +428,7 @@ static int tu_modref_walk(Sym *callee, MemLoc L)
        * is not an unknown here; anything else (external, or not yet compiled) is.
        * A DIRECT block-copy call never gets here: tcc_ir_call_may_write resolves
        * its destination at the call site. */
-      if (tu_is_block_copy_helper(get_tok_str(f->v, NULL)))
+      if (tu_is_block_copy_helper(ir_opt_helper_table_name(f)))
         continue;
       return 1;
     }
@@ -427,8 +468,8 @@ int tcc_ir_call_may_write(TCCIRState *ir, int call_idx, MemLoc L)
    * being optimized, whose summary is never consulted.  Skipping it here said
    * `g = make()` (a memmove into g) does not write g, and copy-source forwarding
    * then answered a read of an earlier copy of g with g's new value. */
-  const char *cname = get_tok_str(callee->v, NULL);
-  if (tu_is_block_copy_helper(cname))
+  const char *cname = ir_opt_helper_table_name(callee);
+  if (cname && tu_is_block_copy_helper(cname))
   {
     IROperand dst, len;
     if (!ir_opt_get_call_param_operand(ir, call_idx, 0, &dst))
@@ -658,7 +699,7 @@ void tcc_ir_collect_tu_func_summary(TCCIRState *ir, Sym *func_sym)
       if (callee)
       {
         tu_symset_add(&s->calls, callee);
-        if (callee->type.ref && callee->type.ref->f.func_noreturn)
+        if (sym_func_noreturn(callee))
           tu_symset_add(&s->noreturn_known, callee);
       }
       else
@@ -671,7 +712,7 @@ void tcc_ir_collect_tu_func_summary(TCCIRState *ir, Sym *func_sym)
        * fn1* helpers — makes the caller look like it may write any global.
        * The callee still goes into `calls` above so tu_noreturn/tu_dead_statics
        * keep their existing view; tu_modref_walk skips it by name. */
-      if (callee && tu_is_block_copy_helper(get_tok_str(callee->v, NULL)))
+      if (callee && tu_is_block_copy_helper(ir_opt_helper_table_name(callee)))
       {
         IROperand p0;
         if (ir_opt_get_call_param_operand(ir, i, 0, &p0))

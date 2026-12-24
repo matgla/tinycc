@@ -1,16 +1,27 @@
 /*
- *  TCC IR - SSA DCE: local VAR slot liveness
+ *  TCC IR - SSA DCE: dead VAR-slot stores and cross-block VAR slot liveness
  *
  *  Copyright (c) 2025 Mateusz Stadnik
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "ssa_opt.h"
+#include "dce_common.h"
 #include "dce_passes.h"
 
 
@@ -26,6 +37,176 @@ static int vl_var_pos(IROperand op, int num_vars)
   int pos = TCCIR_DECODE_VREG_POSITION(vr);
   return pos < num_vars ? pos : -1;
 }
+
+/* ============================================================================
+ * Dead VAR-Slot Stores (whole-function scan)
+ * ============================================================================ */
+
+static int var_addr_is_write_only(IRSSAOptCtx *ctx, int32_t vreg)
+{
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, vreg);
+  if (!vi)
+    return 0;
+  TCCIRState *ir = ctx->ir;
+  for (int u = 0; u < vi->use_count; u++) {
+    if (vi->uses[u].kind == SSA_USE_PHI)
+      return 0;
+    int idx = vi->uses[u].idx;
+    IRQuadCompact *q = &ir->compact_instructions[idx];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED) {
+      if (tcc_ir_op_dest_vreg(ir, q) == vreg)
+        continue;
+    }
+    return 0;
+  }
+  return 1;
+}
+
+static int var_temp_dest_is_safe(IRSSAOptCtx *ctx, int32_t dvr)
+{
+  return dvr >= 0 &&
+         TCCIR_DECODE_VREG_TYPE(dvr) == TCCIR_VREG_TYPE_TEMP &&
+         (!sl_temp_has_live_uses(ctx, dvr) || var_addr_is_write_only(ctx, dvr));
+}
+
+int dce_dead_var_stores(IRSSAOptCtx *ctx)
+{
+  TCCIRState *ir = ctx->ir;
+  int n = ir->next_instruction_index;
+  int num_vars = ir->next_local_variable;
+  int changes = 0;
+
+  if (num_vars <= 0)
+    return 0;
+
+  /* Nested functions read parent VARs via the frame pointer, invisibly to this scan. */
+  if (dce_has_chain_op(ir))
+    return 0;
+
+  uint8_t *var_used = tcc_mallocz((num_vars + 7) / 8);
+  uint8_t *var_addrtaken = tcc_mallocz((num_vars + 7) / 8);
+
+  /* A volatile store is a mandated side effect even if the slot is never read. */
+  for (int p = 0; p < num_vars && p < ir->variables_live_intervals_size; p++)
+    if (ir->variables_live_intervals[p].is_volatile)
+      var_used[p / 8] |= (1 << (p % 8));
+
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+
+    IROperand src_ops[3];
+    int nops = dce_collect_src_ops(ir, q, src_ops);
+    for (int oi = 0; oi < nops; oi++) {
+      IROperand s = src_ops[oi];
+      int pos = vl_var_pos(s, num_vars);
+      if (pos < 0)
+        continue;
+      if (irop_is_local(s) && !s.is_lval) {
+        int safe = irop_config[q->op].has_dest &&
+                   var_temp_dest_is_safe(ctx, tcc_ir_op_dest_vreg(ir, q));
+        if (!safe)
+          var_addrtaken[pos / 8] |= (1 << (pos % 8));
+      } else {
+        var_used[pos / 8] |= (1 << (pos % 8));
+      }
+    }
+
+    /* is_lval && !is_local means the dest VAR's value is read as a pointer, not written. */
+    if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED) {
+      IROperand dest = tcc_ir_op_get_dest(ir, q);
+      int pos = vl_var_pos(dest, num_vars);
+      if (pos >= 0 &&
+          (q->op == TCCIR_OP_STORE_INDEXED || (dest.is_lval && !irop_is_local(dest))))
+        var_used[pos / 8] |= (1 << (pos % 8));
+    }
+
+    if (q->op == TCCIR_OP_LEA) {
+      int pos = vl_var_pos(tcc_ir_op_get_src1(ir, q), num_vars);
+      if (pos >= 0 && !var_temp_dest_is_safe(ctx, tcc_ir_op_dest_vreg(ir, q)))
+        var_addrtaken[pos / 8] |= (1 << (pos % 8));
+    }
+
+    if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN ||
+        q->op == TCCIR_OP_FUNCPARAMVAL) {
+      int pos = vl_var_pos(tcc_ir_op_get_src1(ir, q), num_vars);
+      if (pos >= 0)
+        var_used[pos / 8] |= (1 << (pos % 8));
+    }
+  }
+
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    int pos = vl_var_pos(tcc_ir_op_get_dest(ir, q), num_vars);
+    if (pos < 0)
+      continue;
+    /* STORE to a dead VAR is safe to eliminate; other side-effect ops are not */
+    if (q->op != TCCIR_OP_STORE && ssa_opt_has_side_effects(q->op))
+      continue;
+    if ((var_addrtaken[pos / 8] & (1 << (pos % 8))) ||
+        (var_used[pos / 8] & (1 << (pos % 8))))
+      continue;
+    if (dce_instr_reads_volatile(ir, q))
+      continue;
+
+    ssa_opt_nop_instr(ctx, i);
+    changes++;
+  }
+
+  for (int i = 0; i < n; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op != TCCIR_OP_LEA && q->op != TCCIR_OP_ASSIGN)
+      continue;
+    IROperand src1 = tcc_ir_op_get_src1(ir, q);
+    if (!(irop_is_local(src1) && !src1.is_lval))
+      continue;
+    int pos = vl_var_pos(src1, num_vars);
+    if (pos < 0)
+      continue;
+    if ((var_addrtaken[pos / 8] & (1 << (pos % 8))) ||
+        (var_used[pos / 8] & (1 << (pos % 8))))
+      continue;
+    int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
+    if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP)
+      continue;
+    if (!var_addr_is_write_only(ctx, dvr))
+      continue;
+    IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, dvr);
+    if (!vi)
+      continue;
+    int keeps_volatile = 0;
+    for (int u = 0; u < vi->use_count; u++)
+      if (vi->uses[u].kind == SSA_USE_INSTR &&
+          dce_instr_reads_volatile(ir, &ir->compact_instructions[vi->uses[u].idx]))
+        keeps_volatile = 1;
+    if (keeps_volatile)
+      continue;
+    for (int u = vi->use_count - 1; u >= 0; u--) {
+      if (vi->uses[u].kind != SSA_USE_INSTR)
+        continue;
+      int si = vi->uses[u].idx;
+      if (ir->compact_instructions[si].op == TCCIR_OP_NOP)
+        continue;
+      ssa_opt_nop_instr(ctx, si);
+      changes++;
+    }
+    ssa_opt_nop_instr(ctx, i);
+    changes++;
+  }
+
+  tcc_free(var_used);
+  tcc_free(var_addrtaken);
+  return changes;
+}
+
+/* ============================================================================
+ * Cross-Block Local VAR Slot Liveness
+ * ============================================================================ */
 
 /* True only for a write to the VAR's own slot, not through a pointer held in it. */
 static int vl_store_is_slot_def(IROperand d)
@@ -69,22 +250,17 @@ static int vl_def_pos(TCCIRState *ir, IRQuadCompact *q, int num_vars)
 static void vl_mark_uses(TCCIRState *ir, IRQuadCompact *q, int num_vars, const int *map,
                          uint32_t *live, const uint32_t *kill)
 {
+  IROperand src_ops[3];
+  int nops = dce_collect_src_ops(ir, q, src_ops);
   int p[4], k = 0;
-  if (irop_config[q->op].has_src1 &&
-      (p[k] = vl_var_pos(tcc_ir_op_get_src1(ir, q), num_vars)) >= 0)
-    k++;
-  if (irop_config[q->op].has_src2 &&
-      (p[k] = vl_var_pos(tcc_ir_op_get_src2(ir, q), num_vars)) >= 0)
-    k++;
-  if (q->op == TCCIR_OP_MLA &&
-      (p[k] = vl_var_pos(tcc_ir_op_get_accum(ir, q), num_vars)) >= 0)
-    k++;
+  for (int oi = 0; oi < nops; oi++)
+    if ((p[k] = vl_var_pos(src_ops[oi], num_vars)) >= 0)
+      k++;
   if (irop_config[q->op].has_dest &&
       vl_def_pos(ir, q, num_vars) < 0 &&
       (p[k] = vl_var_pos(tcc_ir_op_get_dest(ir, q), num_vars)) >= 0)
     k++;
-  while (k-- > 0)
-  {
+  while (k-- > 0) {
     int m = map[p[k]];
     if (m >= 0 && (!kill || !VL_BIT(kill, m)))
       VL_SET(live, m);
@@ -93,15 +269,13 @@ static void vl_mark_uses(TCCIRState *ir, IRQuadCompact *q, int num_vars, const i
 
 static int vl_removable(TCCIRState *ir, IRQuadCompact *q)
 {
-  for (int side = 0; side < 2; side++) {
-    IROperand s;
-    if (side == 0 && irop_config[q->op].has_src1)
-      s = tcc_ir_op_get_src1(ir, q);
-    else if (side == 1 && irop_config[q->op].has_src2)
-      s = tcc_ir_op_get_src2(ir, q);
-    else
-      continue;
-    int32_t vr = irop_get_vreg(s);
+  /* `x = *r` with a volatile *r: the write to x is dead, the read is not. */
+  if (dce_instr_reads_volatile(ir, q))
+    return 0;
+  IROperand src_ops[3];
+  int nops = dce_collect_src_ops(ir, q, src_ops);
+  for (int oi = 0; oi < nops; oi++) {
+    int32_t vr = irop_get_vreg(src_ops[oi]);
     if (vr >= 0) {
       IRLiveInterval *iv = tcc_ir_get_live_interval(ir, vr);
       if (iv && iv->is_volatile)
@@ -109,6 +283,17 @@ static int vl_removable(TCCIRState *ir, IRQuadCompact *q)
     }
   }
   return 1;
+}
+
+static void vl_union_succs(const IRCFG *cfg, int b, int nw,
+                           const uint32_t *lin, uint32_t *live)
+{
+  memset(live, 0, (size_t)nw * sizeof(uint32_t));
+  for (int s = 0; s < cfg->blocks[b].num_succs; s++) {
+    const uint32_t *sin = lin + (size_t)cfg->blocks[b].succs[s] * nw;
+    for (int w = 0; w < nw; w++)
+      live[w] |= sin[w];
+  }
 }
 
 int dce_var_liveness(IRSSAOptCtx *ctx)
@@ -163,16 +348,10 @@ int dce_var_liveness(IRSSAOptCtx *ctx)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    for (int side = 0; side < 3; side++) {
-      IROperand s;
-      if (side == 0 && irop_config[q->op].has_src1)
-        s = tcc_ir_op_get_src1(ir, q);
-      else if (side == 1 && irop_config[q->op].has_src2)
-        s = tcc_ir_op_get_src2(ir, q);
-      else if (side == 2 && q->op == TCCIR_OP_MLA)
-        s = tcc_ir_op_get_accum(ir, q);
-      else
-        continue;
+    IROperand src_ops[3];
+    int nops = dce_collect_src_ops(ir, q, src_ops);
+    for (int oi = 0; oi < nops; oi++) {
+      IROperand s = src_ops[oi];
       int p = vl_var_pos(s, num_vars);
       if (p < 0)
         continue;
@@ -232,12 +411,7 @@ int dce_var_liveness(IRSSAOptCtx *ctx)
   while (unstable && rounds++ <= nb + 2) {
     unstable = 0;
     for (int b = nb - 1; b >= 0; b--) {
-      memset(live, 0, bmsz);
-      for (int s = 0; s < cfg->blocks[b].num_succs; s++) {
-        uint32_t *sin = lin + (size_t)cfg->blocks[b].succs[s] * nw;
-        for (int w = 0; w < nw; w++)
-          live[w] |= sin[w];
-      }
+      vl_union_succs(cfg, b, nw, lin, live);
       uint32_t *ub = use + (size_t)b * nw;
       uint32_t *db = def + (size_t)b * nw;
       uint32_t *ib = lin + (size_t)b * nw;
@@ -253,12 +427,7 @@ int dce_var_liveness(IRSSAOptCtx *ctx)
 
   if (!unstable) {
     for (int b = 0; b < nb; b++) {
-      memset(live, 0, bmsz);
-      for (int s = 0; s < cfg->blocks[b].num_succs; s++) {
-        uint32_t *sin = lin + (size_t)cfg->blocks[b].succs[s] * nw;
-        for (int w = 0; w < nw; w++)
-          live[w] |= sin[w];
-      }
+      vl_union_succs(cfg, b, nw, lin, live);
       for (int i = cfg->blocks[b].end_idx - 1; i >= cfg->blocks[b].start_idx; i--) {
         IRQuadCompact *q = &ir->compact_instructions[i];
         if (q->op == TCCIR_OP_NOP)

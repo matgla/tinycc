@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -30,17 +31,33 @@
 /* find a free temporary local variable (return the offset on stack) match
    size and align. If none, add new temporary stack variable.
    The temp local index is encoded in vr_out using VR_TEMP_LOCAL(). */
-/* Temp slots named by FUNCPARAMVALs of calls still being built.  An argument
- * leaves the vstack once its FUNCPARAMVAL is emitted, but the slot is only read
- * when the call is lowered, so it must stay out of get_temp_local_var()'s reach
- * until then.  unary_funcall saves/restores this around each call. */
+/* Temp slots that must stay out of get_temp_local_var()'s reach: slots named
+ * by FUNCPARAMVALs of calls still being built (an argument leaves the vstack
+ * once its FUNCPARAMVAL is emitted, but the slot is only read when the call
+ * is lowered), and struct `?:` temp slots pin_cond_temp_slot() has pinned
+ * for a member access (the vstack entry becomes a LEA vreg, so
+ * get_temp_local_var()'s vstack scan no longer sees the slot while a
+ * pointer derived from it may still be live).
+ * unary_funcall saves/restores this around each call, releasing pins taken
+ * while building that call once it is lowered. */
 unsigned pending_call_temp_slots;
 
 void pin_call_arg_temp_slot(const SValue *sv)
 {
   int r = sv->r & VT_VALMASK;
   if ((r == VT_LOCAL || r == VT_LLOCAL) && VR_IS_TEMP_LOCAL(sv->vr))
+  {
     pending_call_temp_slots |= 1u << VR_TEMP_LOCAL_IDX(sv->vr);
+    return;
+  }
+  /* A temp slot named only by its offset (a complex conversion's result,
+   * whose element stores address the slot directly): pinned all the same,
+   * or the next argument's conversion reused it (`f(5 + 6i, 6 + 7i)` with
+   * _Complex long long parameters passed 6 + 7i twice). */
+  if (r == VT_LOCAL && (sv->r & VT_LVAL) && !(sv->r & VT_SYM))
+    for (int i = 0; i < nb_temp_local_vars; i++)
+      if (arr_temp_local_vars[i].location == (int)sv->c.i)
+        pending_call_temp_slots |= 1u << i;
 }
 
 int get_temp_local_var(int size, int align, int *vr_out)
@@ -80,11 +97,55 @@ int get_temp_local_var(int size, int align, int *vr_out)
     temp_var->location = loc;
     temp_var->size = size;
     temp_var->align = align;
+    temp_var->cond = 0;
     nb_temp_local_vars++;
     goto ret_tmp;
   }
   *vr_out = -1; /* No temp local slot available */
   return loc;
+}
+
+/* Like get_temp_local_var(), for the struct `?:` copy in cond.c: mark the
+ * slot as a cond slot so unary_member() pins it when a member access
+ * takes its address.  A vr_out of -1 is a fresh, unregistered frame slot,
+ * which is never reused and needs no mark. */
+int get_cond_temp_local_var(int size, int align, int *vr_out)
+{
+  int ret = get_temp_local_var(size, align, vr_out);
+  if (VR_IS_TEMP_LOCAL(*vr_out))
+    arr_temp_local_vars[VR_TEMP_LOCAL_IDX(*vr_out)].cond = 1;
+  return ret;
+}
+
+/* Pin a struct `?:` temp slot (sv) when a member access is about to turn
+ * it into an address: unary_member() calls gaddrof(), after which no
+ * vstack entry names the slot as VT_LOCAL/VT_LVAL, so
+ * get_temp_local_var()'s vstack scan would hand the slot to the next temp
+ * allocation in the same full expression and overwrite the object a live
+ * derived pointer still reads -- e.g. the second struct `?:` in
+ * `two((c ? a : b).arr, (c ? b : a).arr)`.  The pin is released by
+ * unary_funcall's save/restore once a call is lowered; with no enclosing
+ * call it lasts for the rest of the function, which is over-conservative
+ * but safe: once all 8 pool slots are pinned, get_temp_local_var() falls
+ * back to a fresh, unregistered frame slot.  Only cond-marked slots are
+ * pinned: pinning in gaddrof() itself would also pin temps whose address
+ * is taken only to be consumed at once (a store, a load), and would pin
+ * SIMD/vector temps constantly. */
+void pin_cond_temp_slot(const SValue *sv)
+{
+  int r = sv->r & VT_VALMASK;
+  if ((r == VT_LOCAL || r == VT_LLOCAL) && VR_IS_TEMP_LOCAL(sv->vr))
+  {
+    if (arr_temp_local_vars[VR_TEMP_LOCAL_IDX(sv->vr)].cond)
+      pending_call_temp_slots |= 1u << VR_TEMP_LOCAL_IDX(sv->vr);
+  }
+  else if ((sv->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) && !(sv->r & VT_SYM))
+  {
+    /* Named only by its offset (vr lost or -1): pin by location, cond slots only. */
+    for (int i = 0; i < nb_temp_local_vars; i++)
+      if (arr_temp_local_vars[i].cond && arr_temp_local_vars[i].location == (int)sv->c.i)
+        pending_call_temp_slots |= 1u << i;
+  }
 }
 
 /* move register 's' (of type 't') to 'r', and flush previous value of r to
@@ -99,7 +160,7 @@ void move_reg(int r, int s, int t)
 }
 
 /* get address of vtop (vtop MUST BE an lvalue) */
-ST_FUNC void gaddrof(void)
+static void gaddrof_impl(int user_addr)
 {
   /* If the address of a tracked const-init local is being taken, the
    * subsequent operations could write through the derived pointer and
@@ -114,16 +175,17 @@ ST_FUNC void gaddrof(void)
       SymLocalFacts *f = sym_facts_peek(s);
       if (!f || !f->const_init_data || !f->const_init_valid)
         continue;
-      if (f->const_init_in_progress)
+      if (f->const_init_in_progress && !user_addr)
         continue;
-      if ((int)s->c == off)
-      {
+      int base = (int)s->c;
+      if (off >= base && off < base + f->const_init_size)
         f->const_init_valid = 0;
-        break;
-      }
     }
   }
   vtop->r &= ~VT_LVAL;
+  /* the address is a pointer, not the member the lvalue named: __alignof__
+   * of it is the pointer's alignment, never the member's declared one */
+  vtop->member_align = 0;
   /* tricky: if saved lvalue, then we can go back to lvalue */
   if ((vtop->r & VT_VALMASK) == VT_LLOCAL)
   {
@@ -221,6 +283,16 @@ ST_FUNC void gaddrof(void)
     vtop->r = 0; /* Now it's a computed value in a vreg */
     vtop->c.i = 0;
   }
+}
+
+ST_FUNC void gaddrof(void)
+{
+  gaddrof_impl(0);
+}
+
+ST_FUNC void gaddrof_user(void)
+{
+  gaddrof_impl(!nocode_wanted && !unevaluated_operand);
 }
 
 /* Wrapper around sym_pop, that potentially also registers local bounds.  */
@@ -369,14 +441,15 @@ static CType sso_uint_type(int size)
   return t;
 }
 
-/* Reinterpret the bits of rvalue vtop as `to` (same size) through a temp
-   slot: the float <-> integer step of a byte-reversed float. */
-static void sso_reinterpret(CType *to)
+/* Reinterpret the (low) bits of rvalue vtop as `to` through a temp
+   slot: the float <-> integer step of a byte-reversed float, and of a half
+   on its way into or out of an xmm. */
+void gen_reinterpret(CType *to)
 {
   int align, vr;
-  const int size = type_size(to, &align);
-  const int tmp = get_temp_local_var(size, align, &vr);
   CType from = vtop->type;
+  const int size = type_size(&from, &align); /* the wider of the two */
+  const int tmp = get_temp_local_var(size, align, &vr);
   vset(&from, VT_LOCAL | VT_LVAL, tmp);
   vtop->vr = vr;
   vswap();
@@ -385,6 +458,40 @@ static void sso_reinterpret(CType *to)
   vset(to, VT_LOCAL | VT_LVAL, tmp);
   vtop->vr = vr;
 }
+
+#ifdef TCC_TARGET_X86_64
+int type_is_half(const CType *t)
+{
+  return (t->t & VT_BTYPE) == VT_HALF || (t->t & VT_BTYPE) == VT_BF16;
+}
+
+/* vtop, a half or a _Complex of halves, is about to be passed or returned in
+   an xmm: the float with those low bits. */
+void x86_half_to_xmm(void)
+{
+  CType type = {VT_FLOAT, NULL}, word = {VT_INT | VT_UNSIGNED, NULL};
+  if (NOEVAL_WANTED)
+  {
+    vpop();
+    vpush(&type);
+    return;
+  }
+  if (vtop->type.t & VT_COMPLEX)
+  {
+    if (vtop->r & VT_LVAL)
+      vtop->type = word;
+  }
+  else
+  {
+    vtop->type.t = VT_SHORT | VT_UNSIGNED | (vtop->type.t & VT_VOLATILE);
+    gen_cast(&word);
+  }
+  if (vtop->type.t == word.t)
+    gv(RC_INT);
+  gen_reinterpret(&type);
+  gv(RC_FLOAT); /* the slot is free again for the next argument */
+}
+#endif
 
 /* vtop is a byte-reversed lvalue: load it as the unsigned integer of its size,
    swap the bytes, and convert the result back to the lvalue's own type. */
@@ -402,7 +509,7 @@ static void sso_load_reversed(void)
   gen_bswap(size);
   type.t &= ~(VT_CONSTANT | VT_VOLATILE);
   if (is_float(type.t))
-    sso_reinterpret(&type);
+    gen_reinterpret(&type);
   else
     gen_cast(&type);
 }
@@ -432,10 +539,13 @@ void sso_store_reversed(void)
   type.t &= ~(VT_CONSTANT | VT_VOLATILE);
   gen_cast(&type);
   gv(RC_TYPE(type.t)); /* evaluated once: both stored and the result */
-  vdup();
+  if (is_float(type.t))
+    gv_dup();
+  else
+    vdup();
   vrott(3); /* value dst value */
   if (is_float(type.t))
-    sso_reinterpret(&utype);
+    gen_reinterpret(&utype);
   gen_bswap(size);
   vtop[-1].type.t = utype.t | (vtop[-1].type.t & VT_VOLATILE);
   vtop[-1].type.ref = NULL;
@@ -702,6 +812,39 @@ ST_FUNC void gv2(int rc1, int rc2)
     }
   }
 }
+/* Duplicate a multi-word value (a GCC vector or a _Complex) that does not
+   fit in a single register: copy the whole value from vtop to a temp stack
+   slot (struct copy), then replace vtop with that slot as an lvalue and
+   duplicate it.  The scalar gv_dup path below would copy only the first
+   word with one ASSIGN, leaving the consumer to read the remaining halves
+   through the copied value used as an address (gen_op_vector for vectors,
+   the complex + reading the imaginary half at operand+elem_size). */
+ST_FUNC void gv_dup_multiword(void)
+{
+  int size, align, res_vr, res_loc;
+  CType multi_type = vtop->type;
+  size = type_size(&multi_type, &align);
+  res_loc = get_temp_local_var(size, align > 8 ? 8 : align, &res_vr);
+
+  /* Build destination: temp stack slot lvalue */
+  SValue dst;
+  memset(&dst, 0, sizeof(dst));
+  dst.type = multi_type;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = res_vr;
+  dst.c.i = res_loc;
+
+  /* Copy the value from source (vtop) to the temp slot (struct store) */
+  vpushv(&dst); /* push destination lvalue */
+  vswap();      /* stack: dst, src */
+  vstore();     /* struct copy: src → dst */
+  vpop();       /* pop assigned value */
+
+  /* Replace vtop with temp slot lvalue and duplicate */
+  vpushv(&dst);
+  vdup();
+}
+
 /* convert stack entry to register and duplicate its value in another
    register */
 void gv_dup(void)
@@ -711,36 +854,17 @@ void gv_dup(void)
 
   t = vtop->type.t;
 
+  if (IS_BITINT_WIDE(t))
+  {
+    gv_dup_multiword();
+    return;
+  }
+
   /* GCC vector types: vectors are multi-word values that don't fit in a
-   * single register.  Duplicate by copying the entire vector to a temp
-   * stack slot via memcpy (struct copy), then push the temp as an lvalue.
-   * Without this, the scalar ASSIGN below would only copy the first 4
-   * bytes and gen_op_vector would misinterpret the loaded data as a
-   * pointer when accessing individual elements. */
+   * single register; see gv_dup_multiword(). */
   if (t & VT_VECTOR)
   {
-    int size, align, res_vr, res_loc;
-    CType vec_type = vtop->type;
-    size = type_size(&vec_type, &align);
-    res_loc = get_temp_local_var(size, align > 8 ? 8 : align, &res_vr);
-
-    /* Build destination: temp stack slot lvalue */
-    SValue dst;
-    memset(&dst, 0, sizeof(dst));
-    dst.type = vec_type;
-    dst.r = VT_LOCAL | VT_LVAL;
-    dst.vr = res_vr;
-    dst.c.i = res_loc;
-
-    /* Copy vector from source (vtop) to temp slot via struct store (memcpy) */
-    vpushv(&dst); /* push destination lvalue */
-    vswap();      /* stack: dst, src */
-    vstore();     /* struct copy: src → dst */
-    vpop();       /* pop assigned value */
-
-    /* Replace vtop with temp slot lvalue and duplicate */
-    vpushv(&dst);
-    vdup();
+    gv_dup_multiword();
     return;
   }
 
@@ -774,6 +898,12 @@ void gv_dup(void)
     t = vtop->type.t;
   }
   sv.type.t = VT_INT;
+#if PTR_SIZE == 8
+  /* a 64-bit value's copy is a 64-bit one: the optimizer reads the width of
+     the temporary, and an `int` cut a folded `long long` or pointer */
+  if ((t & VT_BTYPE) == VT_LLONG || (t & VT_BTYPE) == VT_PTR)
+    sv.type.t = VT_LLONG | (t & VT_UNSIGNED);
+#endif
   sv.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
   sv.r = 0;
   sv.c.i = 0;

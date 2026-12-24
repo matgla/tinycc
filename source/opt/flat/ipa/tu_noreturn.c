@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -37,7 +47,7 @@ void tcc_ir_tu_propagate_noreturn_to_callers(void)
       int inferred_purity = tcc_ir_lookup_func_purity(tcc_state, func_cache_token(callee));
       /* The first compile used what it knew: a body calling a function declared
        * noreturn, tcc_error() above all, compiled the same twice for nothing. */
-      if (callee->type.ref->f.func_noreturn && !tu_symset_contains(&e->noreturn_known, callee))
+      if (sym_func_noreturn(callee) && !tu_symset_contains(&e->noreturn_known, callee))
       {
         fs->type.ref->f.func_late_reopt = 1;
         break;

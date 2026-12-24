@@ -6,7 +6,12 @@
 #include <string.h>
 
 typedef unsigned char BYTE;
+/* SHA-1 works on 32-bit words: unsigned long is one on ILP32 only */
+#if __SIZEOF_LONG__ == 8
+typedef unsigned int LONG;
+#else
 typedef unsigned long LONG;
+#endif
 
 #define SHA_BLOCKSIZE 64
 

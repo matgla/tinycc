@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -98,6 +108,9 @@ int tcc_ir_opt_and64_narrow(TCCIRState *ir)
       continue;
     /* src1 must be a real pair we can read the low word of. */
     if (!irop_needs_pair(src1))
+      continue;
+    /* Narrowing a memory operand narrows the access itself. */
+    if (tcc_ir_instr_access_is_volatile(ir, q) || tcc_ir_operand_names_volatile_var(ir, src1))
       continue;
 
     if (!tcc_ir_vreg_has_single_use(ir, dv, i))

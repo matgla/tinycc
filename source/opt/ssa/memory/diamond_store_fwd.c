@@ -5,13 +5,24 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "opt.h"
 #include "opt_utils.h"
+#include "opt_alias.h"
 #include "ssa_opt.h"
 #include "diamond_store_fwd.h"
 
@@ -49,6 +60,27 @@ static int dsf_find_def(TCCIRState *ir, int32_t vr, int before)
   while (d >= 0 && dsf_is_candidate_store(ir->compact_instructions[d].op))
     d = tcc_ir_find_defining_instruction(ir, vr, d);
   return d;
+}
+
+/* Whether vr is defined anywhere in [from, to).  A definition is a dest
+ * that writes the value, not a use: STORE_INDEXED / STORE_POSTINC dests
+ * are base pointers and a lval STORE dest is a memory address, while a
+ * non-lval STORE dest (e.g. k++ on a parameter) is a definition. */
+static int dsf_vreg_defined_in_range(TCCIRState *ir, int32_t vr, int from, int to)
+{
+  for (int i = from; i < to; i++) {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    if (q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC ||
+        q->op == TCCIR_OP_FUNCPARAMVAL || q->op == TCCIR_OP_FUNCPARAMVOID)
+      continue;
+    if (q->op == TCCIR_OP_STORE && tcc_ir_op_get_dest(ir, q).is_lval)
+      continue;
+    if (tcc_ir_op_dest_vreg(ir, q) == vr)
+      return 1;
+  }
+  return 0;
 }
 
 static int dsf_vreg_single_real_def(TCCIRState *ir, int32_t vr)
@@ -99,6 +131,10 @@ static int dsf_expr_equal(TCCIRState *ir, IROperand a, int a_use,
   IRQuadCompact *qb = &ir->compact_instructions[b_def];
   if (qa->op != qb->op)
     return 0;
+  /* A barrel shift applies to src2 only, so different shifts are different
+   * expressions and a shifted instruction is not commutative. */
+  if (tcc_ir_barrel_shift_at(ir, qa) != tcc_ir_barrel_shift_at(ir, qb))
+    return 0;
 
   int commutative;
   switch (qa->op) {
@@ -121,6 +157,8 @@ static int dsf_expr_equal(TCCIRState *ir, IROperand a, int a_use,
   default:
     return 0;
   }
+  if (tcc_ir_barrel_shift_at(ir, qa) != 0)
+    commutative = 0;
 
   IROperand a1 = tcc_ir_op_get_src1(ir, qa), a2 = tcc_ir_op_get_src2(ir, qa);
   IROperand b1 = tcc_ir_op_get_src1(ir, qb), b2 = tcc_ir_op_get_src2(ir, qb);
@@ -130,24 +168,6 @@ static int dsf_expr_equal(TCCIRState *ir, IROperand a, int a_use,
   return commutative &&
          dsf_expr_equal(ir, a1, a_def, b2, b_def, depth + 1) &&
          dsf_expr_equal(ir, a2, a_def, b1, b_def, depth + 1);
-}
-
-static int dsf_btype_size(int btype)
-{
-  switch (btype) {
-  case IROP_BTYPE_INT8:
-    return 1;
-  case IROP_BTYPE_INT16:
-    return 2;
-  case IROP_BTYPE_INT32:
-  case IROP_BTYPE_FLOAT32:
-    return 4;
-  case IROP_BTYPE_INT64:
-  case IROP_BTYPE_FLOAT64:
-    return 8;
-  default:
-    return 0;
-  }
 }
 
 static int dsf_match_scaled_index(TCCIRState *ir, IROperand side, int addr_def,
@@ -207,6 +227,8 @@ static int dsf_decompose_store_addr(TCCIRState *ir, int store_idx, DsfAddr *out)
     }
     out->base = dest;
     out->shift = shift;
+    /* dest is the base pointer here; the stored value carries the width */
+    out->btype = irop_get_btype(tcc_ir_op_get_src1(ir, sq));
     return 1;
   }
 
@@ -306,9 +328,9 @@ static int dsf_load_matches_addr(TCCIRState *ir, IRQuadCompact *q, int use_idx,
   if (!irop_is_immediate(scale) ||
       (int)irop_get_imm64_ex(ir, scale) != addr->shift)
     return 0;
-  int store_size = dsf_btype_size(addr->btype);
+  int store_size = ir_opt_store_btype_size_bytes(addr->btype);
   if (store_size == 0 ||
-      store_size != dsf_btype_size(tcc_ir_op_dest_btype(ir, q)))
+      store_size != ir_opt_store_btype_size_bytes(tcc_ir_op_dest_btype(ir, q)))
     return 0;
   IROperand load_base = tcc_ir_op_get_src1(ir, q);
   if (load_base.is_lval)
@@ -351,6 +373,12 @@ static int dsf_foreign_edge_into(TCCIRState *ir, int then_start, int else_target
         if (t > then_start && t <= load_idx && t != else_target)
           return 1;
       }
+      continue;
+    }
+    if (q->op == TCCIR_OP_INLINE_ASM) {
+      for (int k = 0, t; (t = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (t > then_start && t <= load_idx && t != else_target)
+          return 1;
       continue;
     }
     if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
@@ -455,6 +483,14 @@ int ssa_opt_diamond_store_fwd_core(TCCIRState *ir)
 
     int load_idx = dsf_find_merge_load(ir, then_merge, &then_addr);
     if (load_idx < 0)
+      continue;
+
+    /* The index is matched by vreg number only, so a definition of it
+     * anywhere between the diamond's start and the load (k++ after a
+     * store, or before only one arm's store) makes the load read a
+     * different index than the stores wrote. */
+    if (!then_addr.has_imm_index &&
+        dsf_vreg_defined_in_range(ir, then_addr.index_vr, then_start, load_idx))
       continue;
 
     if (tcc_ir_instr_access_is_volatile(ir, &ir->compact_instructions[load_idx]))

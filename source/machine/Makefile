@@ -8,6 +8,7 @@
 MACHINE_INC = -I$(TOP)/source/machine
 
 MACHINE_SRC = \
+	source/machine/tccabi.c \
 	source/machine/tccls.c \
 	source/machine/tccmachine.c
 

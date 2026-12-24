@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -31,7 +41,8 @@ int ir_opt_nonvreg_expr_equal(TCCIRState *ir, IROperand a, IROperand b)
     int32_t b_vr = irop_get_vreg(b);
     /* Same slot = same vreg identity (including both anonymous at -1) plus same offset/attrs. */
     if (a_vr == b_vr && a.u.imm32 == b.u.imm32 && a.is_lval == b.is_lval && irop_is_local(a) == irop_is_local(b) &&
-        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b))
+        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b) &&
+        a.is_unsigned == b.is_unsigned)
       return 1;
     return 0;
   }
@@ -73,7 +84,8 @@ static int ir_opt_setif_cmp_operand_equal(TCCIRState *ir, IROperand a, IROperand
     int32_t a_vr = irop_get_vreg(a);
     int32_t b_vr = irop_get_vreg(b);
     if (a_vr == b_vr && a.u.imm32 == b.u.imm32 && a.is_lval == b.is_lval && irop_is_local(a) == irop_is_local(b) &&
-        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b))
+        irop_is_llocal(a) == irop_is_llocal(b) && a.is_param == b.is_param && irop_get_btype(a) == irop_get_btype(b) &&
+        a.is_unsigned == b.is_unsigned)
       return 1;
   }
 
@@ -139,8 +151,10 @@ static int ir_opt_pure_def_memory_stable(TCCIRState *ir, int a_def_idx, int b_de
     {
       /* Pure helpers (isnan, __aeabi_f2d, ...) touch no memory; compare-fp-3's isunordered fold depends on skipping them. */
       Sym *callee = tcc_ir_op_src1_sym(ir, kq);
-      const char *name = callee ? get_tok_str(callee->v, NULL) : NULL;
-      if (!ir_opt_is_pure_helper_name(name))
+      const char *name = ir_opt_helper_table_name(callee);
+      /* The flag-setting compare helpers (__aeabi_c[df]cmple) touch no memory
+       * either, though they return nothing to CSE. */
+      if (!ir_opt_is_pure_helper_name(name) && !ir_opt_is_flag_cmp_helper_name(name))
         return 0;
     }
     if (irop_config[kop].has_dest)
@@ -264,8 +278,8 @@ int ir_opt_pure_def_equal(TCCIRState *ir, int a_def_idx, int b_def_idx, int dept
     if (!a_callee || !b_callee)
       return 0;
 
-    a_name = get_tok_str(a_callee->v, NULL);
-    b_name = get_tok_str(b_callee->v, NULL);
+    a_name = ir_opt_helper_table_name(a_callee);
+    b_name = ir_opt_helper_table_name(b_callee);
     if (!ir_opt_is_pure_helper_name(a_name) || !b_name || strcmp(a_name, b_name) != 0)
       return 0;
 
@@ -326,6 +340,57 @@ int ir_opt_pure_def_equal(TCCIRState *ir, int a_def_idx, int b_def_idx, int dept
   default:
     return 0;
   }
+}
+
+/* Whether two reads are separated by a loop entry or a back-edge.  Reads in
+ * one iteration remain comparable even when the function has a loop later in
+ * the text; a later definition can only invalidate the comparison when the
+ * reads can belong to different iterations. */
+static int ir_opt_pure_uses_cross_backedge(TCCIRState *ir, int a_use_idx, int b_use_idx)
+{
+  int lo = a_use_idx < b_use_idx ? a_use_idx : b_use_idx;
+  int hi = a_use_idx < b_use_idx ? b_use_idx : a_use_idx;
+
+  if (lo == hi)
+    return 0;
+  if (lo < 0 || hi < 0)
+    return tcc_ir_cfg_flat_has_backedge(ir);
+  if (!tcc_ir_cfg_flat_has_backedge(ir))
+    return 0;
+
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    int target = -1;
+
+    if (q->op == TCCIR_OP_INLINE_ASM)
+    {
+      for (int k = 0; (target = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (target <= i &&
+            ((target > lo && target <= hi) ||
+             (i >= lo && i < hi && target <= lo)))
+          return 1;
+      continue;
+    }
+    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE || q->op == TCCIR_OP_SWITCH_LOAD)
+    {
+      /* The target is not available here.  A jump between the reads can
+       * always be a back-edge; leave jumps outside that interval to the
+       * direct-edge cases above. */
+      if (i >= lo && i < hi)
+        return 1;
+      continue;
+    }
+    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+      continue;
+
+    target = (int)tcc_ir_op_dest_imm(ir, q);
+    if (target >= 0 && target <= i &&
+        ((target > lo && target <= hi) ||
+         (i >= lo && i < hi && target <= lo)))
+      return 1;
+  }
+  return 0;
 }
 
 /* Recognize `T` where T's only def is `T <- [A] LOAD`, yielding the address
@@ -421,6 +486,8 @@ static int ir_opt_pure_expr_equal_impl(TCCIRState *ir, IROperand a, int a_use_id
   /* `*(V)` loads, `V` is the address: without this guard `c->size + K` folds against `&c->field0 + K` when K is the field gap. */
   if (a.is_lval != b.is_lval)
     return 0;
+  if (a.is_lval && (irop_get_btype(a) != irop_get_btype(b) || a.is_unsigned != b.is_unsigned))
+    return 0;
 
   a_vr = irop_get_vreg(a);
   b_vr = irop_get_vreg(b);
@@ -436,12 +503,45 @@ static int ir_opt_pure_expr_equal_impl(TCCIRState *ir, IROperand a, int a_use_id
   b_def_idx = tcc_ir_find_defining_instruction(ir, b_vr, b_use_idx);
 
   if (a_def_idx < 0 || b_def_idx < 0)
-    return a_vr == b_vr && a_def_idx == b_def_idx;
+  {
+    if (a_vr != b_vr || a_def_idx != b_def_idx)
+      return 0;
+    /* A definition after both uses can be reached by a back-edge.  In
+     * particular, a parameter's entry value and an explicit definition are
+     * different values.  When the reads cross a back-edge, do not treat a
+     * def-less read as the entry value if any explicit definition exists. */
+    if (tcc_ir_find_defining_instruction(ir, a_vr, ir->next_instruction_index) >= 0 &&
+        ir_opt_pure_uses_cross_backedge(ir, a_use_idx, b_use_idx))
+      return 0;
+    /* The same def-less VAR/PARAM read at two positions.  Only a write through
+     * its address can change it, so with the address not taken the two reads are
+     * one value; with the address taken (`&p`), a store or call between the uses
+     * may have rewritten it (`*pp = k + 1` through `pp = &p` between `(p ^ k)`
+     * and `(p ^ k)`), and the memory scan must prove nothing intervened. */
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, a_vr) &&
+        a_use_idx >= 0 && b_use_idx >= 0 && a_use_idx != b_use_idx &&
+        !ir_opt_pure_def_memory_stable(ir, a_use_idx, b_use_idx))
+      return 0;
+    return 1;
+  }
 
   if (a_def_idx == b_def_idx)
+  {
+    /* Across a back-edge, a parameter also has its entry definition.  For
+     * other vregs, the same textual definition is sufficient only when it is
+     * the sole definition. */
+    if ((TCCIR_DECODE_VREG_TYPE(a_vr) == TCCIR_VREG_TYPE_PARAM ||
+         !tcc_ir_vreg_has_single_def(ir, a_vr)) &&
+        ir_opt_pure_uses_cross_backedge(ir, a_use_idx, b_use_idx))
+      return 0;
     return 1;
+  }
 
   if (!tcc_ir_vreg_has_single_def(ir, a_vr) || !tcc_ir_vreg_has_single_def(ir, b_vr))
+    return 0;
+  if ((TCCIR_DECODE_VREG_TYPE(a_vr) == TCCIR_VREG_TYPE_PARAM ||
+       TCCIR_DECODE_VREG_TYPE(b_vr) == TCCIR_VREG_TYPE_PARAM) &&
+      ir_opt_pure_uses_cross_backedge(ir, a_use_idx, b_use_idx))
     return 0;
 
   return ir_opt_pure_def_equal(ir, a_def_idx, b_def_idx, depth + 1);

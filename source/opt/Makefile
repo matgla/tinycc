@@ -18,6 +18,8 @@ $(OPT_PIPELINE_OBJ): \
 	source/opt/include/opt_pipeline.h source/opt/include/opt_gens_fusion.h source/opt/flat/include/opt/flat/bool.h \
 	source/opt/flat/include/opt/flat/call_result.h \
 	source/opt/flat/include/opt/flat/symaddr_cse.h source/ir/core.h \
+	source/opt/include/licm.h source/opt/include/opt_loop_utils.h \
+	source/opt/ssa/include/ssa_opt.h source/opt/ssa/memory/load_cse.h \
 	$(TCC_CORE_DEPS)
 	@mkdir -p $(dir $@)
 	$(OPT_PIPELINE_CC) -c $< -o $@
@@ -30,6 +32,7 @@ CORE_OPT_SRC = \
 	source/opt/util/const_eval.c \
 	source/opt/util/const_string_eval.c \
 	source/opt/util/cond_util.c \
+	source/opt/util/helper_eval.c \
 	source/opt/util/block_scan.c \
 	source/opt/util/purity.c \
 	source/opt/util/expr_equal.c \
@@ -64,10 +67,12 @@ RA_OPT_SRC = \
 	source/opt/ra/branch_thread.c \
 	source/opt/ra/const_branch_fold.c \
 	source/opt/ra/exit_sink.c \
+	source/opt/ra/fma_fusion.c \
 	source/opt/ra/incomplete_calls.c \
 	source/opt/ra/load_sink.c \
 	source/opt/ra/phi_const_chain.c \
 	source/opt/ra/return_sink.c \
+	source/opt/ra/smulxy_fusion.c \
 	source/opt/ra/umaal_fusion.c
 
 $(X)source/opt/ra/%.o: source/opt/ra/%.c $(CORE_OPT_HDRS) source/ir/regalloc.h

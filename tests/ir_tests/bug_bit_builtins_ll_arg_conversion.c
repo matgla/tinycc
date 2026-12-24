@@ -14,6 +14,15 @@
 
 volatile int vi = -1, five = 5, one = 1;
 
+/* the bits of a long: 32 where the board's long is, 64 on LP64 */
+#if __SIZEOF_LONG__ == 8
+#define LONG_BITS 64
+#define LONG_BITS_M1 63
+#else
+#define LONG_BITS 32
+#define LONG_BITS_M1 31
+#endif
+
 int main(void)
 {
   int i = vi, f5 = five, o = one;
@@ -42,8 +51,8 @@ int main(void)
   if (__builtin_parity(i) != 0) return 16;
   if (__builtin_ctz(i) != 0) return 17;
   if (__builtin_ffs(i) != 1) return 18;
-  if (__builtin_popcountl(li) != 32) return 19;
-  if (__builtin_clzl(o) != 31) return 20;
+  if (__builtin_popcountl(li) != LONG_BITS) return 19;
+  if (__builtin_clzl(o) != LONG_BITS_M1) return 20;
   if (__builtin_ffsl(li) != 1) return 21;
 
   printf("OK\n");

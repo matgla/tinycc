@@ -1,0 +1,77 @@
+smuad(0x00030002, 0x00050004) = 23
+smlabb(-3, 7, 100) = 79
+smultb(0x00050000, 0x0000fffe) = -10
+qadd(0x7fffffff, 1) = 7fffffff
+qsub(5, 7) = -2
+smlald(0x00020003, 0x00040005, 1<<40) = 1099511627799
+usad8(0x01020304, 0x04030201) = 8
+ssat(300, 8) = 127, usat(-5, 8) = 0
+__qadd    5568b83c
+__qsub    560afce8
+__smulbb  3d483325
+__smulbt  07deead9
+__smultb  5fe58c75
+__smultt  eea1f80d
+__smulwb  67500ff3
+__smulwt  cb0e3538
+__smlabb  81d8d83b
+__smlabt  b3abf563
+__smlatb  95e26083
+__smlatt  1ff71f93
+__smlawb  47510ccf
+__smlawt  22c51a0a
+__sadd8   1005c975
+__ssub8   8ddb3015
+__sadd16  c8dae575
+__ssub16  1fb81115
+__sasx    6e8c02cd
+__ssax    c8ecadbd
+__qadd8   66ad29bc
+__qsub8   79f6d1f2
+__qadd16  9a42f65b
+__qsub16  abcd2286
+__qasx    69120e37
+__qsax    4ca98792
+__shadd8  4def4c21
+__shsub8  e04a1389
+__shadd16 03581d21
+__shsub16 e3357789
+__shasx   6dab5589
+__shsax   639e6a71
+__uadd8   1005c975
+__usub8   8ddb3015
+__uadd16  c8dae575
+__usub16  1fb81115
+__uasx    6e8c02cd
+__usax    c8ecadbd
+__uqadd8  0d021df7
+__uqsub8  1f90f349
+__uqadd16 ed170a50
+__uqsub16 b05b5991
+__uqasx   a619d0e2
+__uqsax   22f51e0c
+__uhadd8  62182821
+__uhsub8  e9d9ac89
+__uhadd16 427a1d21
+__uhsub16 610b7789
+__uhasx   43c95589
+__uhsax   23dd6a71
+__usad8   60489ab1
+__usada8  ac4df7c5
+__sxtab16 b7d23975
+__uxtab16 f8d17975
+__smuad   74ab4c3d
+__smuadx  690ee635
+__smusd   8e807cc5
+__smusdx  29fcf69d
+__smlad   15ea6d05
+__smladx  53e5ceb1
+__smlsd   d127c455
+__smlsdx  c10e0489
+__smlald  4a438475
+__smlaldx c731f65d
+__smlsld  8bcab867
+__smlsldx e78754bc
+sat       a370e52e
+single    de428638
+sel       80b1b9fd

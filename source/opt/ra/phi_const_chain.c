@@ -177,19 +177,31 @@ int ra_fold_phi_const_chain(TCCIRState *ir)
     }
     if (!same_bb) continue;
 
-    /* u_dest must not be redefined or read in (j, i): rewriting j's dest would change semantics. */
+    /* u_dest must not be redefined or read in (j, i), and no control transfer
+     * may exit between them: rewriting j's dest would change semantics. */
     int conflict = 0;
     for (int k = j + 1; k < i && !conflict; k++) {
       IRQuadCompact *kq = &ir->compact_instructions[k];
       if (kq->op == TCCIR_OP_NOP) continue;
+      if (kq->op == TCCIR_OP_JUMP || kq->op == TCCIR_OP_JUMPIF ||
+          kq->op == TCCIR_OP_SWITCH_TABLE || kq->op == TCCIR_OP_IJUMP) {
+        conflict = 1;
+        break;
+      }
       if (irop_config[kq->op].has_dest) {
-        if (!tcc_ir_op_dest_is_lval(ir, kq) && tcc_ir_op_dest_vreg(ir, kq) == u_dest_vr) { conflict = 1; break; }
+        if (tcc_ir_op_dest_vreg(ir, kq) == u_dest_vr) { conflict = 1; break; }
       }
       if (irop_config[kq->op].has_src1) {
         if (tcc_ir_op_src1_vreg(ir, kq) == u_dest_vr) { conflict = 1; break; }
       }
       if (irop_config[kq->op].has_src2) {
         if (tcc_ir_op_src2_vreg(ir, kq) == u_dest_vr) { conflict = 1; break; }
+      }
+      if (tcc_ir_op_is_mac(kq->op)) {
+        if (irop_get_vreg(ir->iroperand_pool[kq->operand_base + 3]) == u_dest_vr) {
+          conflict = 1;
+          break;
+        }
       }
     }
     if (conflict) continue;

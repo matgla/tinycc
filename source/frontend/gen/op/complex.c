@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -36,8 +37,20 @@
  * need to unpack/repack the components).  Instead we compare each component
  * individually, promoting component types via the normal integer rules.
  */
+/* Sign-extend a masked constant part from `shift` bits when the operand's
+ * element type is signed, so a narrow negative part (e.g. -1 from a
+ * _Complex short) is not zero-extended to 65535 before comparison. */
+static uint64_t sign_extend_part(uint64_t v, int shift, int is_unsigned)
+{
+  if (is_unsigned || shift <= 0 || shift >= 64)
+    return v;
+  return (uint64_t)((int64_t)(v << (64 - shift)) >> (64 - shift));
+}
+
 void gen_complex_int_cmp(int op)
 {
+  int l_cplx = (vtop[-1].type.t & VT_COMPLEX) != 0;
+  int r_cplx = (vtop[0].type.t & VT_COMPLEX) != 0;
   int lbt = vtop[-1].type.t & VT_BTYPE;
   int rbt = vtop[0].type.t & VT_BTYPE;
   int l_elem = btype_size(lbt);
@@ -56,15 +69,21 @@ void gen_complex_int_cmp(int op)
   {
     int shift = r_elem * 8;
     uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
-    r_real_c = vtop[0].c.i & mask;
-    r_imag_c = (shift >= 64) ? 0 : ((vtop[0].c.i >> shift) & mask);
+    int unsign = (vtop[0].type.t & VT_UNSIGNED) != 0;
+    r_real_c = sign_extend_part(vtop[0].c.i & mask, shift, unsign);
+    r_imag_c = (!r_cplx || shift >= 64)
+                   ? 0
+                   : sign_extend_part((vtop[0].c.i >> shift) & mask, shift, unsign);
   }
   if (l_const)
   {
     int shift = l_elem * 8;
     uint64_t mask = (shift >= 64) ? ~0ULL : (1ULL << shift) - 1;
-    l_real_c = vtop[-1].c.i & mask;
-    l_imag_c = (shift >= 64) ? 0 : ((vtop[-1].c.i >> shift) & mask);
+    int unsign = (vtop[-1].type.t & VT_UNSIGNED) != 0;
+    l_real_c = sign_extend_part(vtop[-1].c.i & mask, shift, unsign);
+    l_imag_c = (!l_cplx || shift >= 64)
+                   ? 0
+                   : sign_extend_part((vtop[-1].c.i >> shift) & mask, shift, unsign);
   }
 
   /* Save SValues so we can push them again after popping.
@@ -84,7 +103,8 @@ void gen_complex_int_cmp(int op)
   }
   else
   {
-    vdup(); /* [... lhs lhs_copy] */
+    if (l_cplx)
+      vdup(); /* [... lhs lhs_copy] */
     /* Change copy to base scalar type (strips VT_COMPLEX, keeps lvalue) */
     vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | lbt;
   }
@@ -103,10 +123,10 @@ void gen_complex_int_cmp(int op)
   /* Compare real parts (normal integer promotion handles char→int etc.) */
   gen_op(op);
 
-  /* Stack: [... lhs result_real]  (if lhs non-const)
-   *    or: [... result_real]      (if lhs const) */
+  /* Stack: [... lhs result_real]  (if l_cplx && !l_const)
+   *    or: [... result_real]      (otherwise) */
 
-  if (!l_const)
+  if (!l_const && l_cplx)
     vswap(); /* [... result_real lhs] */
 
   /* --- Compare imaginary parts --- */
@@ -114,6 +134,10 @@ void gen_complex_int_cmp(int op)
   if (l_const)
   {
     vpush64(VT_INT, l_imag_c);
+  }
+  else if (!l_cplx)
+  {
+    vpushi(0);
   }
   else
   {
@@ -132,6 +156,10 @@ void gen_complex_int_cmp(int op)
   {
     vpush64(VT_INT, r_imag_c);
   }
+  else if (!r_cplx)
+  {
+    vpushi(0);
+  }
   else
   {
     vpushv(&saved_rhs);
@@ -149,6 +177,36 @@ void gen_complex_int_cmp(int op)
   gen_op(op == TOK_EQ ? '&' : '|');
 }
 
+/* Split a constant _Complex int operand (packed as real in the low word,
+ * imag in the high word at the operand's own element width) into the two
+ * components as doubles, each with the element type's sign.  A scalar (non
+ * VT_COMPLEX) integer keeps imag = 0: only the low part is its value. */
+static void cplx_int_const_to_double(const SValue *sv, int elem_size, double *re, double *im)
+{
+  int shift = elem_size * 8;
+  uint64_t mask = (shift >= 64) ? ~0ULL : ((1ULL << shift) - 1);
+  uint64_t re_u = sv->c.i & mask;
+  uint64_t im_u = (shift >= 64) ? 0 : ((sv->c.i >> shift) & mask);
+  int unsign = (sv->type.t & VT_UNSIGNED) != 0;
+  *im = 0.0;
+  if (unsign)
+    *re = (double)re_u;
+  else if (shift < 64)
+  {
+    uint64_t sign = 1ULL << (shift - 1);
+    *re = (double)(int64_t)((re_u ^ sign) - sign);
+  }
+  else
+    *re = (double)(int64_t)re_u;
+  if (shift < 64 && unsign)
+    *im = (double)im_u;
+  else if (shift < 64)
+  {
+    uint64_t sign = 1ULL << (shift - 1);
+    *im = (double)(int64_t)((im_u ^ sign) - sign);
+  }
+}
+
 /* Decompose complex floating-point == / != into component-wise comparisons.
  *
  * Stack on entry:  [... lhs rhs]   (both have VT_COMPLEX set, float base types)
@@ -160,15 +218,31 @@ void gen_complex_int_cmp(int op)
  * Complex float: real at offset 0 (4B), imag at offset 4 (4B).
  * Complex double: real at offset 0 (8B), imag at offset 8 (8B).
  */
+static void gen_complex_float_materialize(void); /* defined below */
+
 void gen_complex_float_cmp(int op)
 {
+  int l_cplx = (vtop[-1].type.t & VT_COMPLEX) != 0;
+  int r_cplx = (vtop[0].type.t & VT_COMPLEX) != 0;
   int l_bt = vtop[-1].type.t & VT_BTYPE;
   int r_bt = vtop[0].type.t & VT_BTYPE;
-  int l_elem_size = (l_bt == VT_DOUBLE || l_bt == VT_LDOUBLE) ? 8 : 4;
-  int r_elem_size = (r_bt == VT_DOUBLE || r_bt == VT_LDOUBLE) ? 8 : 4;
+  /* An integer complex operand (compared with a floating one) has its own
+   * element size: a _Complex long long's imaginary part is 8 bytes in. */
+  int l_elem_size = is_float(l_bt) ? CPLX_FP_ELEM_SIZE(l_bt) : btype_size(l_bt);
+  int r_elem_size = is_float(r_bt) ? CPLX_FP_ELEM_SIZE(r_bt) : btype_size(r_bt);
 
   int l_const = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
   int r_const = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+
+  /* The component decomposition below reads the imaginary half through
+   * incr_offset(), which takes the operand's address.  A register-value
+   * complex operand (a `?:` result, a call result) has none, so materialize
+   * each side to a held frame slot first, as gen_complex_float_arith and
+   * gen_complex_float_mul do. */
+  vswap();
+  gen_complex_float_materialize();
+  vswap();
+  gen_complex_float_materialize();
 
   /* Extract constant float/double component values.
    * Use each operand's OWN base type for extraction. */
@@ -183,9 +257,30 @@ void gen_complex_float_cmp(int op)
   {
     if (!is_float(r_bt))
     {
-      /* Integer promoted to complex: real = cast to float/double, imag = 0. */
+      /* Integer operand promoted to complex: real = cast to double, imag = 0.
+       * A _Complex int constant carries BOTH parts packed in c.i (real lo,
+       * imag hi at the operand's element width); converting the whole word
+       * to the real part lost the imaginary half (`a == 3+4i` compared
+       * against 17179869187+0i). */
       r_push_bt = VT_DOUBLE;
-      r_real_cv.d = (double)vtop[0].c.i;
+      if (r_cplx)
+        cplx_int_const_to_double(vtop, r_elem_size, &r_real_cv.d, &r_imag_cv.d);
+      else
+        r_real_cv.d = (vtop[0].type.t & VT_UNSIGNED)
+                          ? (double)(r_elem_size < 8 ? ((uint64_t)vtop[0].c.i & ((1ULL << (r_elem_size * 8)) - 1))
+                                                     : (uint64_t)vtop[0].c.i)
+                          : (double)(int64_t)vtop[0].c.i;
+    }
+    else if (!r_cplx)
+    {
+      if (r_bt == VT_FLOAT)
+        r_real_cv.f = vtop[0].c.f;
+#if LDOUBLE_SIZE == 16
+      else if (TYPE_IS_X87_LDOUBLE(r_bt))
+        r_real_cv.ld = vtop[0].c.ld;
+#endif
+      else
+        r_real_cv.d = vtop[0].c.d;
     }
     else if (r_bt == VT_FLOAT)
     {
@@ -199,6 +294,13 @@ void gen_complex_float_cmp(int op)
       r_real_cv.f = a.f;
       r_imag_cv.f = b.f;
     }
+#if LDOUBLE_SIZE == 16
+    else if (TYPE_IS_X87_LDOUBLE(r_bt))
+    {
+      r_real_cv.ld = vtop[0].c.cplx_ld[0];
+      r_imag_cv.ld = vtop[0].c.cplx_ld[1];
+    }
+#endif
     else
     {
       memcpy(&r_real_cv.d, &vtop[0].c, 8);
@@ -209,8 +311,27 @@ void gen_complex_float_cmp(int op)
   {
     if (!is_float(l_bt))
     {
+      /* Integer operand promoted to complex: see the rhs branch above --
+       * a _Complex int constant must be split into its packed halves. */
       l_push_bt = VT_DOUBLE;
-      l_real_cv.d = (double)vtop[-1].c.i;
+      if (l_cplx)
+        cplx_int_const_to_double(vtop - 1, l_elem_size, &l_real_cv.d, &l_imag_cv.d);
+      else
+        l_real_cv.d = (vtop[-1].type.t & VT_UNSIGNED)
+                          ? (double)(l_elem_size < 8 ? ((uint64_t)vtop[-1].c.i & ((1ULL << (l_elem_size * 8)) - 1))
+                                                     : (uint64_t)vtop[-1].c.i)
+                          : (double)(int64_t)vtop[-1].c.i;
+    }
+    else if (!l_cplx)
+    {
+      if (l_bt == VT_FLOAT)
+        l_real_cv.f = vtop[-1].c.f;
+#if LDOUBLE_SIZE == 16
+      else if (TYPE_IS_X87_LDOUBLE(l_bt))
+        l_real_cv.ld = vtop[-1].c.ld;
+#endif
+      else
+        l_real_cv.d = vtop[-1].c.d;
     }
     else if (l_bt == VT_FLOAT)
     {
@@ -224,6 +345,13 @@ void gen_complex_float_cmp(int op)
       l_real_cv.f = a.f;
       l_imag_cv.f = b.f;
     }
+#if LDOUBLE_SIZE == 16
+    else if (TYPE_IS_X87_LDOUBLE(l_bt))
+    {
+      l_real_cv.ld = vtop[-1].c.cplx_ld[0];
+      l_imag_cv.ld = vtop[-1].c.cplx_ld[1];
+    }
+#endif
     else
     {
       memcpy(&l_real_cv.d, &vtop[-1].c, 8);
@@ -247,7 +375,8 @@ void gen_complex_float_cmp(int op)
   }
   else
   {
-    vdup(); /* [... lhs lhs_copy] */
+    if (l_cplx)
+      vdup(); /* [... lhs lhs_copy] */
     vtop->type.t &= ~VT_COMPLEX;
   }
 
@@ -266,7 +395,7 @@ void gen_complex_float_cmp(int op)
   /* Compare real parts (scalar comparison — gen_op handles type promotion) */
   gen_op(op);
 
-  if (!l_const)
+  if (!l_const && l_cplx)
     vswap();
 
   /* --- Compare imaginary parts --- */
@@ -275,6 +404,10 @@ void gen_complex_float_cmp(int op)
     CType ctype = {0};
     ctype.t = l_push_bt;
     vsetc(&ctype, VT_CONST, &l_imag_cv);
+  }
+  else if (!l_cplx)
+  {
+    vpushi(0);
   }
   else
   {
@@ -287,6 +420,10 @@ void gen_complex_float_cmp(int op)
     CType ctype = {0};
     ctype.t = r_push_bt;
     vsetc(&ctype, VT_CONST, &r_imag_cv);
+  }
+  else if (!r_cplx)
+  {
+    vpushi(0);
   }
   else
   {
@@ -322,6 +459,67 @@ void gen_complex_float_cmp(int op)
  * end of the object.  gen_op() applies the usual arithmetic conversions to
  * the scalar components, which is what `bt` computes up front as well.
  */
+/* The halves of a constant integer operand, real or complex, sign or zero
+ * extended to 64 bits; 0 when it is not a constant */
+static int cplx_int_const_parts(const SValue *sv, uint64_t *re, uint64_t *im)
+{
+  const int bt = sv->type.t & VT_BTYPE;
+  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST || is_float(bt) || bt == VT_STRUCT || bt == VT_PTR)
+    return 0;
+  const int bits = bt == VT_BOOL ? 8 : btype_size(bt) * 8;
+  const int uns = (sv->type.t & VT_UNSIGNED) || bt == VT_BOOL;
+  uint64_t v[2] = {sv->c.i, 0};
+  if (sv->type.t & VT_COMPLEX)
+    v[1] = bits >= 64 ? cplx_llong_imag(&sv->c) : sv->c.i >> bits;
+  for (int i = 0; i < 2 && bits < 64; i++)
+  {
+    v[i] &= (1ULL << bits) - 1;
+    if (!uns && (v[i] >> (bits - 1)))
+      v[i] |= ~((1ULL << bits) - 1);
+  }
+  *re = v[0];
+  *im = v[1];
+  return 1;
+}
+
+/* `a op b` on _Complex long long constants in a static initializer (the
+ * halves are 16 bytes: no other code folds them).  Nonzero if done. */
+static __attribute__((noinline)) int fold_complex_llong(int op, const CType *elem)
+{
+  uint64_t a, b, c, d, re, im;
+  if (!cplx_int_const_parts(&vtop[-1], &a, &b) || !cplx_int_const_parts(&vtop[0], &c, &d))
+    return 0;
+  if (op == '+' || op == '-')
+  {
+    re = op == '+' ? a + c : a - c;
+    im = op == '+' ? b + d : b - d;
+  }
+  else if (op == '*')
+  {
+    re = a * c - b * d;
+    im = a * d + b * c;
+  }
+  else if (op == '/')
+  {
+    const uint64_t den = c * c + d * d, nre = a * c + b * d, nim = b * c - a * d;
+    if (!den)
+      return 0;
+    if (elem->t & VT_UNSIGNED)
+      re = nre / den, im = nim / den;
+    else if (den == ~0ULL && (nre == 1ULL << 63 || nim == 1ULL << 63))
+      return 0;
+    else
+      re = (long long)nre / (long long)den, im = (long long)nim / (long long)den;
+  }
+  else
+    return 0;
+  CType type = *elem;
+  type.t |= VT_COMPLEX;
+  vpop();
+  cplx_llong_const(&type, re, im);
+  return 1;
+}
+
 void gen_complex_int_arith(int op)
 {
   int t1 = vtop[-1].type.t;
@@ -329,24 +527,58 @@ void gen_complex_int_arith(int op)
   int was_complex_lhs = (t1 & VT_COMPLEX) != 0;
   int was_complex_rhs = (t2 & VT_COMPLEX) != 0;
 
-  /* Determine promoted base type via usual arithmetic conversions.
-   * Both operands should already have the same type from gen_cast_s
-   * in the caller, but handle any remaining differences. */
-  int bt1 = t1 & VT_BTYPE;
-  int bt2 = t2 & VT_BTYPE;
+  /* Component operations below reuse a scalar operand several times.  A
+   * pending comparison or short-circuit result must be materialized before
+   * the operands are saved and popped, otherwise later uses observe stale
+   * flags or an unmaterialized jump chain. */
+  if (!was_complex_rhs && (vtop->r & VT_VALMASK) >= VT_CMP)
+  {
+    tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+    tcc_ir_codegen_bb_start(tcc_state->ir);
+  }
+  if (!was_complex_lhs && (vtop[-1].r & VT_VALMASK) >= VT_CMP)
+  {
+    vswap();
+    tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
+    tcc_ir_codegen_bb_start(tcc_state->ir);
+    vswap();
+  }
+
+  /* Determine promoted base type via the usual arithmetic conversions
+   * of the two element types, using the same routine scalar gen_op uses.
+   * Signedness must come from that conversion, not from either operand:
+   * a narrower-than-int type (unsigned char, _Bool, a narrow unsigned
+   * bit-field) promotes to signed int, and a signed long long absorbs
+   * an unsigned int.  Strip VT_COMPLEX only, so combine_types still
+   * sees bit-field widths for its promotion. */
+  SValue elem_op1 = vtop[-1], elem_op2 = vtop[0];
+  elem_op1.type.t &= ~VT_COMPLEX;
+  elem_op2.type.t &= ~VT_COMPLEX;
+  CType comb_elem;
   int bt;
-  if (bt1 == VT_LLONG || bt2 == VT_LLONG)
-    bt = VT_LLONG;
+  int is_unsigned;
+  const int combine_ok = combine_types(&comb_elem, &elem_op1, &elem_op2, op);
+  if (combine_ok)
+  {
+    bt = comb_elem.t & VT_BTYPE;
+    is_unsigned = comb_elem.t & VT_UNSIGNED;
+  }
   else
-    bt = VT_INT; /* C integer promotion: at least int */
+  {
+    bt = ((t1 & VT_BTYPE) == VT_LLONG || (t2 & VT_BTYPE) == VT_LLONG) ? VT_LLONG : VT_INT;
+    is_unsigned = 0;
+  }
   int elem_size = btype_size(bt);
   int complex_size = elem_size * 2;
-  int is_unsigned = (t1 | t2) & VT_UNSIGNED;
+  /* `long` on a 32-bit target is VT_INT | VT_LONG: _Complex long stays _Complex long */
+  const int elem_long = (bt == VT_INT && combine_ok && (comb_elem.t & VT_LONG)) ? VT_LONG : 0;
 
   /* Element type: promoted scalar type (no VT_COMPLEX). */
   CType elem_type;
-  elem_type.t = bt | (is_unsigned ? VT_UNSIGNED : 0);
+  elem_type.t = bt | elem_long | (is_unsigned ? VT_UNSIGNED : 0);
   elem_type.ref = NULL;
+  if (bt == VT_LLONG && CPLX_STATIC_VALUE && fold_complex_llong(op, &elem_type))
+    return;
 
   /* Do not cast the operands here: gen_cast() on a complex value converts it
    * as one object, which is exactly what a narrow complex operand must not be
@@ -360,9 +592,12 @@ void gen_complex_int_arith(int op)
   vpop();
   vpop();
 
-  /* Allocate temp local for result. */
-  int res_vr;
-  int res_loc = get_temp_local_var(complex_size, elem_size, &res_vr);
+  /* A frame slot of its own, as gen_complex_float_mul takes: a reusable temp
+   * local can be an operand's (off the stack now), whose halves are still read
+   * after the real part is stored. */
+  loc = tcc_ir_frame_alloc(loc, complex_size, -elem_size);
+  const int res_vr = -1;
+  const int res_loc = loc;
 
   /* ---- Helper macros to push/store components ---- */
 #define PUSH_COMP(sv, is_const, was_cplx, comp)                                                                        \
@@ -391,7 +626,7 @@ void gen_complex_int_arith(int op)
       uint64_t val_ = (sv).c.i;                                                                        \
       int64_t part_ = (int64_t)(((comp) == 0) ? (val_ & mask_) : ((val_ >> shift_) & mask_));         \
       if (!((sv).type.t & VT_UNSIGNED) && own_ < 8)                                                    \
-        part_ = (int64_t)(((uint64_t)part_ << (64 - shift_)) >> (64 - shift_));                        \
+        part_ = (int64_t)((uint64_t)part_ << (64 - shift_)) >> (64 - shift_);                        \
       vpushi(0);                                                                                       \
       vtop->c.i = part_;                                                                               \
       vtop->type = elem_type;                                                                          \
@@ -515,7 +750,7 @@ void gen_complex_int_arith(int op)
   {
     SValue result;
     memset(&result, 0, sizeof(result));
-    result.type.t = bt | VT_COMPLEX | (is_unsigned ? VT_UNSIGNED : 0);
+    result.type.t = bt | elem_long | VT_COMPLEX | (is_unsigned ? VT_UNSIGNED : 0);
     result.r = VT_LOCAL | VT_LVAL;
     result.vr = res_vr;
     result.c.i = res_loc;
@@ -530,20 +765,22 @@ void gen_complex_int_arith(int op)
 static void complex_const_components(const SValue *sv, int is_complex, int bt, CValue *re, CValue *im)
 {
   int sbt = sv->type.t & VT_BTYPE;
+  /* An integer converts through double unless the element is an x87 long
+   * double (the double rounding is what the other element types get). */
+/* one rounding, straight to the element type (a trip through double rounded a float twice) */
+#define CCC_CVT_I(x) (bt == VT_FLOAT ? (long double)(float)(x) : TYPE_IS_X87_LDOUBLE(bt) ? (long double)(x) : (long double)(double)(x))
+  long double rv = 0, iv = 0;
 
   if (!is_complex)
   {
-    double v;
     if (!is_float(sbt))
-      v = (sv->type.t & VT_UNSIGNED) ? (double)(uint64_t)sv->c.i : (double)(int64_t)sv->c.i;
+      rv = (sv->type.t & VT_UNSIGNED) ? CCC_CVT_I((uint64_t)sv->c.i) : CCC_CVT_I((int64_t)sv->c.i);
     else if (sbt == VT_FLOAT)
-      v = (double)sv->c.f;
+      rv = sv->c.f;
+    else if (TYPE_IS_X87_LDOUBLE(sbt))
+      rv = sv->c.ld;
     else
-      v = sv->c.d;
-    if (bt == VT_FLOAT)
-      re->f = (float)v;
-    else
-      re->d = v;
+      rv = sv->c.d;
   }
   else if (!is_float(sbt))
   {
@@ -552,11 +789,10 @@ static void complex_const_components(const SValue *sv, int is_complex, int bt, C
     uint64_t mask = (shift >= 64) ? ~0ULL : ((1ULL << shift) - 1);
     uint64_t re_u = sv->c.i & mask;
     uint64_t im_u = (shift >= 64) ? 0 : ((sv->c.i >> shift) & mask);
-    double rv, iv;
     if (sv->type.t & VT_UNSIGNED)
     {
-      rv = (double)re_u;
-      iv = (double)im_u;
+      rv = CCC_CVT_I(re_u);
+      iv = CCC_CVT_I(im_u);
     }
     else
     {
@@ -566,36 +802,28 @@ static void complex_const_components(const SValue *sv, int is_complex, int bt, C
         re_u = (re_u ^ sign) - sign;
         im_u = (im_u ^ sign) - sign;
       }
-      rv = (double)(int64_t)re_u;
-      iv = (double)(int64_t)im_u;
-    }
-    if (bt == VT_FLOAT)
-    {
-      re->f = (float)rv;
-      im->f = (float)iv;
-    }
-    else
-    {
-      re->d = rv;
-      im->d = iv;
+      rv = CCC_CVT_I((int64_t)re_u);
+      iv = CCC_CVT_I((int64_t)im_u);
     }
   }
-  else if (bt == VT_FLOAT)
+  else
+    cplx_const_get(&sv->c, sbt, &rv, &iv);
+#undef CCC_CVT_I
+
+  if (bt == VT_FLOAT)
   {
-    union
-    {
-      float f;
-      uint32_t u;
-    } a, b;
-    a.u = (uint32_t)(sv->c.i & 0xFFFFFFFF);
-    b.u = (uint32_t)(sv->c.i >> 32);
-    re->f = a.f;
-    im->f = b.f;
+    re->f = (float)rv;
+    im->f = (float)iv;
+  }
+  else if (TYPE_IS_X87_LDOUBLE(bt))
+  {
+    re->ld = rv;
+    im->ld = iv;
   }
   else
   {
-    memcpy(&re->d, &sv->c, 8);
-    memcpy(&im->d, (const char *)&sv->c + 8, 8);
+    re->d = (double)rv;
+    im->d = (double)iv;
   }
 }
 
@@ -616,10 +844,119 @@ static void complex_const_components(const SValue *sv, int is_complex, int bt, C
  * consistency.
  */
 
-/* Generate complex conjugate: negate the imaginary part.
- * Works for both float and integer complex types.
+/* Negate the imaginary part (complex conjugate) and, with neg_real, the real
+ * part too (unary minus: the scalar FNEG of a complex value flips only its
+ * real half).  Works for both float and integer complex types.
  * Expects vtop to hold a complex value. */
-void gen_complex_conjugate(void)
+/* __builtin_complex: vtop[-1] the real part, vtop the imaginary part, of
+   one real floating type (primary.c checked).  Leaves the complex value: a
+   constant when both parts are, else a temporary local. */
+/* `5000000000LLi`: a _Complex long long is 16 bytes, more than a constant
+ * holds, so the two parts are stored into a slot. */
+void gen_imaginary_llong(int is_unsigned)
+{
+  const uint64_t value = tokc.i;
+  CType elem = {0};
+  SValue dst;
+  int loc, vr, k;
+
+  elem.t = VT_LLONG | (is_unsigned ? VT_UNSIGNED : 0);
+  if (CPLX_STATIC_VALUE)
+  {
+    CValue cv;
+    CType type = elem;
+    type.t |= VT_COMPLEX;
+    memset(&cv, 0, sizeof cv);
+    memcpy((char *)&cv + 8, &value, sizeof value); /* (cast.c) */
+    vsetc(&type, VT_CONST, &cv);
+    return;
+  }
+  loc = get_temp_local_var(16, 8, &vr);
+  for (k = 0; k < 2; k++)
+  {
+    memset(&dst, 0, sizeof dst);
+    dst.type = elem;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = vr;
+    dst.c.i = loc + k * 8;
+    vpushv(&dst);
+    vpush64(elem.t, k ? value : 0);
+    vstore();
+    vpop();
+  }
+  memset(&dst, 0, sizeof dst);
+  dst.type = elem;
+  dst.type.t |= VT_COMPLEX;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+}
+
+void gen_complex_from_parts(void)
+{
+  CType elem = vtop->type, ct;
+  const int bt = elem.t & VT_BTYPE;
+  const int esize = CPLX_FP_ELEM_SIZE(bt);
+  SValue dst;
+  int loc, vr, k;
+
+  elem.t &= VT_BTYPE | VT_LONG;
+  elem.ref = NULL;
+  ct = elem;
+  ct.t |= VT_COMPLEX;
+  if ((vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
+      (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+  {
+    CValue cv;
+    memset(&cv, 0, sizeof cv);
+    if (bt == VT_FLOAT)
+    {
+      union
+      {
+        float f;
+        uint32_t u;
+      } re, im;
+      re.f = vtop[-1].c.f;
+      im.f = vtop->c.f;
+      cv.i = (uint64_t)re.u | ((uint64_t)im.u << 32);
+    }
+    else if (TYPE_IS_X87_LDOUBLE(bt))
+      cplx_const_set(&cv, bt, vtop[-1].c.ld, vtop->c.ld);
+    else
+    {
+      /* long double is double here (LDOUBLE_SIZE 8): .d holds either */
+      cv.cplx[0] = bt == VT_LDOUBLE ? (double)vtop[-1].c.ld : vtop[-1].c.d;
+      cv.cplx[1] = bt == VT_LDOUBLE ? (double)vtop->c.ld : vtop->c.d;
+    }
+    vpop();
+    vpop();
+    vsetc(&ct, VT_CONST, &cv);
+    return;
+  }
+  loc = get_temp_local_var(2 * esize, esize, &vr);
+  /* the imaginary part (on top) first, then the real part */
+  for (k = 1; k >= 0; k--)
+  {
+    memset(&dst, 0, sizeof dst);
+    dst.type = elem;
+    dst.r = VT_LOCAL | VT_LVAL;
+    dst.vr = vr;
+    dst.c.i = loc + k * esize;
+    vpushv(&dst);
+    vswap();
+    vstore();
+    vpop();
+  }
+  memset(&dst, 0, sizeof dst);
+  dst.type = ct;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+}
+
+static void gen_complex_negate_parts(int neg_real)
 {
   int base_type = vtop->type.t & VT_BTYPE;
   int is_int_complex = !is_float(base_type);
@@ -627,10 +964,8 @@ void gen_complex_conjugate(void)
 
   if (is_int_complex)
     elem_size = btype_size(base_type);
-  else if (base_type == VT_DOUBLE || base_type == VT_LDOUBLE)
-    elem_size = 8;
   else
-    elem_size = 4; /* float */
+    elem_size = CPLX_FP_ELEM_SIZE(base_type);
 
   /* Constant-folding fast path: if both parts are known at compile time,
    * produce the conjugate as a new constant without emitting any code. */
@@ -643,6 +978,8 @@ void gen_complex_conjugate(void)
       int64_t real_part = (int64_t)(vtop->c.i & mask);
       int64_t imag_part = (shift >= 64) ? 0 : (int64_t)((vtop->c.i >> shift) & mask);
       imag_part = -imag_part;
+      if (neg_real)
+        real_part = -real_part;
       vtop->c.i = (uint64_t)(real_part & mask) | ((uint64_t)(imag_part & mask) << shift);
       return;
     }
@@ -656,17 +993,16 @@ void gen_complex_conjugate(void)
       r.u = (uint32_t)(vtop->c.i & 0xFFFFFFFF);
       im.u = (uint32_t)(vtop->c.i >> 32);
       im.f = -im.f;
+      if (neg_real)
+        r.f = -r.f;
       vtop->c.i = (uint64_t)r.u | ((uint64_t)im.u << 32);
       return;
     }
     /* double / ldouble complex */
     {
-      double src_real, src_imag;
-      memcpy(&src_real, &vtop->c, 8);
-      memcpy(&src_imag, (char *)&vtop->c + 8, 8);
-      src_imag = -src_imag;
-      memcpy(&vtop->c, &src_real, 8);
-      memcpy((char *)&vtop->c + 8, &src_imag, 8);
+      long double src_real, src_imag;
+      cplx_const_get(&vtop->c, base_type, &src_real, &src_imag);
+      cplx_const_set(&vtop->c, base_type, neg_real ? -src_real : src_real, -src_imag);
       return;
     }
   }
@@ -684,7 +1020,7 @@ void gen_complex_conjugate(void)
     if (elem_size == 4)
       elem_type.t = (elem_type.t & ~VT_BTYPE) | VT_FLOAT;
     else
-      elem_type.t = (elem_type.t & ~VT_BTYPE) | VT_DOUBLE;
+      elem_type.t = (elem_type.t & ~VT_BTYPE) | (elem_size == 16 ? VT_LDOUBLE : VT_DOUBLE);
   }
 
   /* If the value is not already a local or lvalue (e.g. VT_CONST),
@@ -700,24 +1036,8 @@ void gen_complex_conjugate(void)
     if (is_const && is_float(base_type))
     {
       /* Constant complex float/double: unpack and store each component */
-      double src_real = 0.0, src_imag = 0.0;
-      if (base_type == VT_FLOAT)
-      {
-        union
-        {
-          float f;
-          uint32_t u;
-        } r, im;
-        r.u = (uint32_t)(vtop->c.i & 0xFFFFFFFF);
-        im.u = (uint32_t)(vtop->c.i >> 32);
-        src_real = r.f;
-        src_imag = im.f;
-      }
-      else
-      {
-        memcpy(&src_real, &vtop->c, 8);
-        memcpy(&src_imag, (char *)&vtop->c + 8, 8);
-      }
+      long double src_real = 0.0, src_imag = 0.0;
+      cplx_const_get(&vtop->c, base_type, &src_real, &src_imag);
       vpop();
 
       /* Store real part */
@@ -733,8 +1053,10 @@ void gen_complex_conjugate(void)
         memset(&cv, 0, sizeof(cv));
         if (base_type == VT_FLOAT)
           cv.f = (float)src_real;
+        else if (elem_size == 16)
+          cv.ld = src_real;
         else
-          cv.d = src_real;
+          cv.d = (double)src_real;
         vsetc(&elem_type, VT_CONST, &cv);
         vstore();
         vpop();
@@ -752,8 +1074,10 @@ void gen_complex_conjugate(void)
         memset(&cv, 0, sizeof(cv));
         if (base_type == VT_FLOAT)
           cv.f = (float)src_imag;
+        else if (elem_size == 16)
+          cv.ld = src_imag;
         else
-          cv.d = src_imag;
+          cv.d = (double)src_imag;
         vsetc(&elem_type, VT_CONST, &cv);
         vstore();
         vpop();
@@ -837,8 +1161,20 @@ void gen_complex_conjugate(void)
   }
   else if (orig_val.r & VT_LVAL)
   {
-    vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | (elem_type.t & VT_BTYPE) | VT_LVAL;
-    indir();
+    /* `~*p`, `-g`: the lvalue retyped is its first element */
+    vtop->type.t = (vtop->type.t & ~VT_BTYPE & ~VT_COMPLEX) | (elem_type.t & VT_BTYPE);
+  }
+
+  if (neg_real)
+  {
+    if (is_int_complex)
+    {
+      vpushi(0);
+      vswap();
+      gen_op('-');
+    }
+    else
+      gen_opif(TOK_NEG);
   }
 
   /* Store real part to result[0] */
@@ -863,10 +1199,8 @@ void gen_complex_conjugate(void)
   }
   else if (orig_val.r & VT_LVAL)
   {
-    vpushi(elem_size);
-    gen_op('+');
-    vtop->type.t = (orig_val.type.t & ~VT_BTYPE & ~VT_COMPLEX) | (elem_type.t & VT_BTYPE) | VT_LVAL;
-    indir();
+    vtop->type.t = (orig_val.type.t & ~VT_BTYPE & ~VT_COMPLEX) | (elem_type.t & VT_BTYPE);
+    incr_offset(elem_size);
   }
 
   /* Negate the imaginary part */
@@ -897,6 +1231,60 @@ void gen_complex_conjugate(void)
   vpushv(&res_addr);
 }
 
+void gen_complex_conjugate(void)
+{
+  gen_complex_negate_parts(0);
+}
+
+void gen_complex_negate(void)
+{
+  uint64_t re, im;
+  if ((vtop->type.t & VT_BTYPE) == VT_LLONG && CPLX_STATIC_VALUE && cplx_int_const_parts(vtop, &re, &im))
+  {
+    const CType type = vtop->type;
+    cplx_llong_const(&type, -re, -im);
+    return;
+  }
+  gen_complex_negate_parts(1);
+}
+
+/* A complex operand held as a plain register value (r == 0): a `?:` result,
+ * a division result, a call result.  The component decomposition below reads
+ * the imaginary half through incr_offset(), which takes the operand's
+ * address -- a value has none, so its bits would be used as an address. */
+static int complex_rvalue_vreg(const SValue *sv)
+{
+  return tcc_state->ir && sv->r == 0 && sv->vr >= 0 && (sv->type.t & VT_COMPLEX);
+}
+
+/* Store such a value to a held frame slot before complex arithmetic
+ * addresses its components, and leave the slot as vtop.  A standalone
+ * complex value does not need this copy. */
+static void gen_complex_float_materialize(void)
+{
+  if (nocode_wanted || !complex_rvalue_vreg(vtop))
+    return;
+
+  SValue src = *vtop, dst;
+  int size, align;
+
+  size = type_size(&src.type, &align);
+  /* Keep this slot out of the reusable temp-local pool.  The next complex
+   * operation may pop this result before allocating its own result slot. */
+  loc = tcc_ir_frame_alloc(loc, size, -align);
+  int res_loc = loc;
+
+  svalue_init(&dst);
+  dst.type = src.type;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = -1; /* a raw frame destination selects STORE, not vreg ASSIGN */
+  dst.c.i = res_loc;
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &src, NULL, &dst);
+
+  vtop--;
+  vpushv(&dst);
+}
+
 void gen_complex_float_arith(int op)
 {
   /* Either side may be a plain scalar (mixed scalar+complex arithmetic);
@@ -912,8 +1300,14 @@ void gen_complex_float_arith(int op)
     if (is_float(other))
       bt = other;
   }
-  int elem_size = (bt == VT_DOUBLE || bt == VT_LDOUBLE) ? 8 : 4;
+  int elem_size = CPLX_FP_ELEM_SIZE(bt);
   int complex_size = elem_size * 2;
+  /* On ARM a long double is a double with VT_LONG, which VT_BTYPE does not hold:
+     the result is long double when either operand is */
+  const int ld_flag = (bt == VT_DOUBLE && (((vtop[-1].type.t & VT_BTYPE) == VT_DOUBLE && (vtop[-1].type.t & VT_LONG)) ||
+                                           ((vtop[0].type.t & VT_BTYPE) == VT_DOUBLE && (vtop[0].type.t & VT_LONG))))
+                          ? VT_LONG
+                          : 0;
 
   int l_const = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
   int r_const = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
@@ -944,22 +1338,37 @@ void gen_complex_float_arith(int op)
         uint32_t u;
       } a, b;
       a.f = (op == '+') ? l_real_cv.f + r_real_cv.f : l_real_cv.f - r_real_cv.f;
-      b.f = (op == '+') ? l_imag_cv.f + r_imag_cv.f : l_imag_cv.f - r_imag_cv.f;
+      b.f = !l_complex ? (op == '+' ? r_imag_cv.f : -r_imag_cv.f)
+            : !r_complex ? l_imag_cv.f : (op == '+') ? l_imag_cv.f + r_imag_cv.f : l_imag_cv.f - r_imag_cv.f;
       res.i = (uint64_t)a.u | ((uint64_t)b.u << 32);
+    }
+    else if (TYPE_IS_X87_LDOUBLE(bt))
+    {
+      long double a = (op == '+') ? l_real_cv.ld + r_real_cv.ld : l_real_cv.ld - r_real_cv.ld;
+      long double b = !l_complex ? (op == '+' ? r_imag_cv.ld : -r_imag_cv.ld)
+                      : !r_complex ? l_imag_cv.ld : (op == '+') ? l_imag_cv.ld + r_imag_cv.ld : l_imag_cv.ld - r_imag_cv.ld;
+      cplx_const_set(&res, bt, a, b);
     }
     else
     {
       double a = (op == '+') ? l_real_cv.d + r_real_cv.d : l_real_cv.d - r_real_cv.d;
-      double b = (op == '+') ? l_imag_cv.d + r_imag_cv.d : l_imag_cv.d - r_imag_cv.d;
+      double b = !l_complex ? (op == '+' ? r_imag_cv.d : -r_imag_cv.d)
+                 : !r_complex ? l_imag_cv.d : (op == '+') ? l_imag_cv.d + r_imag_cv.d : l_imag_cv.d - r_imag_cv.d;
       memcpy(&res, &a, 8);
       memcpy((char *)&res + 8, &b, 8);
     }
-    rt.t = (rt.t & ~VT_BTYPE & ~VT_UNSIGNED & ~VT_CONSTANT & ~VT_VOLATILE) | bt | VT_COMPLEX;
+    rt.t = (rt.t & ~VT_BTYPE & ~VT_UNSIGNED & ~VT_CONSTANT & ~VT_VOLATILE) | bt | ld_flag | VT_COMPLEX;
     vpop();
     vpop();
     vsetc(&rt, VT_CONST, &res);
     return;
   }
+  /* The component decomposition below requires memory operands. */
+  vswap();
+  gen_complex_float_materialize();
+  vswap();
+  gen_complex_float_materialize();
+
   SValue saved_lhs = vtop[-1];
   SValue saved_rhs = vtop[0];
   vpop();
@@ -1011,32 +1420,57 @@ void gen_complex_float_arith(int op)
   /* --- Compute imaginary parts ---
    * A runtime scalar operand has no imaginary half in memory — its imag is
    * the constant 0 (l_imag_cv/r_imag_cv are already zeroed). */
-  if (l_const || !l_complex)
+  if (!l_complex || !r_complex)
   {
-    CType ct = {0};
-    ct.t = bt;
-    vsetc(&ct, VT_CONST, &l_imag_cv);
+    /* A real operand has no imaginary half: the result's is the complex
+     * operand's own (negated for `real - complex`), not `0 op im`, which turns
+     * -0.0 into +0.0 (C Annex G). */
+    const int from_rhs = !l_complex;
+    const int c_const = from_rhs ? r_const : l_const;
+    if (c_const)
+    {
+      CType ct = {0};
+      ct.t = bt;
+      vsetc(&ct, VT_CONST, from_rhs ? &r_imag_cv : &l_imag_cv);
+    }
+    else
+    {
+      vpushv(from_rhs ? &saved_rhs : &saved_lhs);
+      vtop->type.t &= ~VT_COMPLEX;
+      incr_offset(elem_size);
+    }
+    if (from_rhs && op == '-')
+      gen_opif(TOK_NEG);
   }
   else
   {
-    vpushv(&saved_lhs);
-    vtop->type.t &= ~VT_COMPLEX;
-    incr_offset(elem_size);
+    if (l_const)
+    {
+      CType ct = {0};
+      ct.t = bt;
+      vsetc(&ct, VT_CONST, &l_imag_cv);
+    }
+    else
+    {
+      vpushv(&saved_lhs);
+      vtop->type.t &= ~VT_COMPLEX;
+      incr_offset(elem_size);
+    }
+    if (r_const)
+    {
+      CType ct = {0};
+      ct.t = bt;
+      vsetc(&ct, VT_CONST, &r_imag_cv);
+    }
+    else
+    {
+      vpushv(&saved_rhs);
+      vtop->type.t &= ~VT_COMPLEX;
+      incr_offset(elem_size);
+    }
+    /* result.imag = lhs.imag op rhs.imag (scalar float/double) */
+    gen_op(op);
   }
-  if (r_const || !r_complex)
-  {
-    CType ct = {0};
-    ct.t = bt;
-    vsetc(&ct, VT_CONST, &r_imag_cv);
-  }
-  else
-  {
-    vpushv(&saved_rhs);
-    vtop->type.t &= ~VT_COMPLEX;
-    incr_offset(elem_size);
-  }
-  /* result.imag = lhs.imag op rhs.imag (scalar float/double) */
-  gen_op(op);
   /* Store to result temp at offset +elem_size (imag part) */
   {
     SValue dst;
@@ -1055,7 +1489,7 @@ void gen_complex_float_arith(int op)
   {
     SValue result;
     memset(&result, 0, sizeof(result));
-    result.type.t = bt | VT_COMPLEX;
+    result.type.t = bt | ld_flag | VT_COMPLEX;
     result.r = VT_LOCAL | VT_LVAL;
     result.vr = res_vr;
     result.c.i = res_loc;
@@ -1088,22 +1522,90 @@ void gen_complex_float_mul(int op)
    * Both operands have already been promoted to the same fp width via
    * combine_types + gen_cast_s before reaching here. */
   int bt = (lhs_complex ? vtop[-1].type.t : vtop[0].type.t) & VT_BTYPE;
-  int elem_size = (bt == VT_DOUBLE || bt == VT_LDOUBLE) ? 8 : 4;
+  int elem_size = CPLX_FP_ELEM_SIZE(bt);
   int complex_size = elem_size * 2;
+
+  /* Mixed scalar × complex, both constant: fold component-wise
+   * (scalar * real, scalar * imag), as the runtime path below does.
+   * Converting the scalar to (scalar, 0) first would put this through
+   * the four-product formula, where 0 * inf makes the real part NaN. */
+  {
+    int l_const = (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+    int r_const = (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST;
+    if (l_const && r_const && lhs_complex != rhs_complex)
+    {
+      int sbt = (lhs_complex ? vtop[0].type.t : vtop[-1].type.t) & VT_BTYPE;
+      int rbt = bt;
+      if (is_float(sbt) && CPLX_FP_ELEM_SIZE(sbt) > CPLX_FP_ELEM_SIZE(rbt))
+        rbt = sbt;
+      CValue l_re, l_im, r_re, r_im;
+      memset(&l_re, 0, sizeof(l_re));
+      memset(&l_im, 0, sizeof(l_im));
+      memset(&r_re, 0, sizeof(r_re));
+      memset(&r_im, 0, sizeof(r_im));
+      complex_const_components(&vtop[-1], lhs_complex, rbt, &l_re, &l_im);
+      complex_const_components(&vtop[0], rhs_complex, rbt, &r_re, &r_im);
+      long double rr, ri;
+      if (rbt == VT_FLOAT)
+      {
+        float s = lhs_complex ? r_re.f : l_re.f;
+        float cr = lhs_complex ? l_re.f : r_re.f;
+        float ci = lhs_complex ? l_im.f : r_im.f;
+        rr = (long double)(s * cr);
+        ri = (long double)(s * ci);
+      }
+      else if (TYPE_IS_X87_LDOUBLE(rbt))
+      {
+        long double s = lhs_complex ? r_re.ld : l_re.ld;
+        long double cr = lhs_complex ? l_re.ld : r_re.ld;
+        long double ci = lhs_complex ? l_im.ld : r_im.ld;
+        rr = s * cr;
+        ri = s * ci;
+      }
+      else
+      {
+        double s = lhs_complex ? r_re.d : l_re.d;
+        double cr = lhs_complex ? l_re.d : r_re.d;
+        double ci = lhs_complex ? l_im.d : r_im.d;
+        rr = (long double)(s * cr);
+        ri = (long double)(s * ci);
+      }
+      CType rt = lhs_complex ? vtop[-1].type : vtop[0].type;
+      rt.t = (rt.t & ~VT_BTYPE & ~VT_UNSIGNED & ~VT_CONSTANT & ~VT_VOLATILE) | rbt | VT_COMPLEX;
+      CValue res;
+      memset(&res, 0, sizeof(res));
+      cplx_const_set(&res, rbt, rr, ri);
+      vpop();
+      vpop();
+      vsetc(&rt, VT_CONST, &res);
+      return;
+    }
+  }
 
   CType scalar_type;
   scalar_type.t = bt;
   scalar_type.ref = NULL;
+
+  /* The component decomposition below requires memory operands. */
+  vswap();
+  gen_complex_float_materialize();
+  vswap();
+  gen_complex_float_materialize();
 
   SValue saved_lhs = vtop[-1];
   SValue saved_rhs = vtop[0];
   vpop();
   vpop();
 
-  /* Allocate temp local for the complex result. */
-  int res_vr;
-  int res_loc = get_temp_local_var(complex_size, elem_size, &res_vr);
-  (void)res_vr;
+  /* Give the result a frame slot of its own (as complex_cast_result_slot
+   * does for conversions), not a reusable temp local: a temp slot is only
+   * kept while a value carries its vreg, so a product pushed with vr -1
+   * could be handed to the next complex operation -- a widening conversion
+   * of the product itself, or a second product in one expression -- and
+   * overwrite a half still to be read.  A frame slot is never handed out
+   * again, so the result is disjoint from both operands as well. */
+  loc = tcc_ir_frame_alloc(loc, complex_size, -elem_size);
+  int res_loc = loc;
 
 /* Push the real (comp=0) or imag (comp=1) component of sv onto the vstack.
  * If sv is scalar (was_cplx=0), real is the scalar itself; imag is 0.0.
@@ -1142,6 +1644,12 @@ void gen_complex_float_mul(int op)
         union { float f; uint32_t u; } _x;                                                                             \
         _x.u = (comp) == 0 ? (uint32_t)((sv).c.i & 0xFFFFFFFF) : (uint32_t)((sv).c.i >> 32);                           \
         _c.f = _x.f;                                                                                                   \
+      }                                                                                                                \
+      else if (TYPE_IS_X87_LDOUBLE(bt))                                                                                \
+      {                                                                                                                \
+        long double _re, _im;                                                                                          \
+        cplx_const_get(&(sv).c, bt, &_re, &_im);                                                                       \
+        _c.ld = (comp) ? _im : _re;                                                                                    \
       }                                                                                                                \
       else                                                                                                             \
       {                                                                                                                \

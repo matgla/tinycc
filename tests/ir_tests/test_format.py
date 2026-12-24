@@ -40,7 +40,7 @@ PL = PRELUDE.count("\n")
 
 # yasc spelling for the safe default
 PRELUDE_YASC = """\
-int pf(const char * view fmt, ...) __attribute__((format(printf, 1, 2)));
+int pf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 """
 
 
@@ -67,7 +67,7 @@ void t(int i, unsigned u, long l, unsigned long ul, long long ll, size_t z, ptrd
 {
   pf("%d %i %u %x %X %o %c %hd %hhu %ld %lu %lld %llx %qd %zu %zd %td %jd %ju\\n",
      i, u, i, u, i, u, c, sh, c, l, ul, ll, ll, ll, z, z, pd, im, im);
-  pf("%f %e %g %a %F %E %G %A %Lf %s %s %s %p %p %% %-+ #05.3d %*d %.*s %c %d\\n",
+  pf("%f %e %g %a %F %E %G %A %Lf %s %s %s %p %p %% %-+5.3d %*d %.*s %c %d\\n",
      d, f, d, d, d, d, d, d, ld, s, cs, us, p, s, i, i, i, i, s, b, b);
   pf("no conversions\\n");
   pf("%m and %5.2f\\n", d);
@@ -137,6 +137,51 @@ def test_hits(tmp_path):
     assert got == HIT_LINES, proc.stderr
 
 
+# a length modifier, flag, width or precision the conversion does not take, and
+# the arms of a conditional given to a format_arg function (gettext)
+DIRECTIVES = """\
+void t(int i, char *s, double d, void *p, int *ip, int c)
+{
+  pf("%hs\\n", s);
+  pf("%hf\\n", d);
+  pf("%llc\\n", i);
+  pf("%#s\\n", s);
+  pf("%0p\\n", p);
+  pf("%.c\\n", i);
+  pf("%--d\\n", i);
+  pf("%0-d\\n", i);
+  pf("% +d\\n", i);
+  pf("%05.3d\\n", i);
+  pf("%5n\\n", ip);
+  pf(_F(c ? "%s" : "%d"), 1);
+  pf("%lf %-+ #0d %'d %#x %-10.3s %lc %hhn %zu\\n", d, i, i, i, s, i, (signed char *)0, (size_t)1);
+}
+"""
+DIRECTIVE_HITS = [
+    (3, "use of 'h' length modifier with 's' type character has either no effect or undefined behavior"),
+    (4, "use of 'h' length modifier with 'f' type character has either no effect or undefined behavior"),
+    (5, "use of 'll' length modifier with 'c' type character has either no effect or undefined behavior"),
+    (6, "'#' flag used with '%s' printf format"),
+    (7, "'0' flag used with '%p' printf format"),
+    (8, "precision used with '%c' printf format"),
+    (9, "repeated '-' flag in format"),
+    (10, "'0' flag ignored with '-' flag in printf format"),
+    (11, "' ' flag ignored with '+' flag in printf format"),
+    (12, "'0' flag ignored with precision and '%d' printf format"),
+    (13, "field width used with '%n' printf format"),
+    (14, "format '%s' expects argument of type 'char *', but argument 2 has type 'int'"),
+    (15, "' ' flag ignored with '+' flag in printf format"),
+    (15, "'0' flag ignored with '-' flag in printf format"),
+    (15, "'#' flag used with '%d' printf format"),
+]
+
+
+def test_directives(tmp_path):
+    proc = _run(tmp_path, DIRECTIVES, "-Wformat")
+    got = [(line, msg) for line, kind, msg in _diags(proc) if kind == "warning"]
+    assert sorted(got) == sorted(DIRECTIVE_HITS), proc.stderr
+
+
 def test_switches(tmp_path):
     body = "void t(long l) { pf(\"%d\", l); }\n"
     msg = "format '%d' expects argument"
@@ -160,25 +205,25 @@ def test_safe_default(tmp_path):
 def test_yasc_pointer_types_spelled_as_written(tmp_path):
     """A yasc pointer's qualifiers as the source spells them, no trailing space."""
     body = (
-        "void free(drop void * owned maybe p);\n"
-        "void t(const char * view maybe s, char * owned p, const char * view q, inout int * view maybe * view pp,\n"
-        "       char * owned maybe m)\n"
+        "void free(drop void *?owned p);\n"
+        "void t(const char *?s, char *owned p, const char *q, inout int *?view *pp,\n"
+        "       char *?owned m)\n"
         "{\n  pf(\"%d\", s);\n  pf(\"%d\", p);\n  pf(\"%d\", q);\n  pf(\"%d\", pp);\n  pf(\"%d\", m);\n"
         "  free(p);\n  free(m);\n}\n"
     )
     proc = _run(tmp_path, body, prelude=PRELUDE_YASC, ccompat=False)
     got = [m.split("has type ", 1)[1] for _, k, m in _diags(proc, 1) if "has type" in m]
-    assert got == ["'const char * view maybe'", "'char * owned'", "'const char * view'", "'int * view maybe * view'",
-                   "'char * owned maybe'"], proc.stderr
+    assert got == ["'const char *?view'", "'char *owned'", "'const char *view'", "'int *?view *view'",
+                   "'char *?owned'"], proc.stderr
     body = (
-        "struct T { char buf[8]; char * borrows(buf) key; };\ntypedef struct FILE FILE;\n"
-        "int fclose(drop FILE * owned maybe f);\n"
-        "void t(inout struct T * view x, FILE * owned(fclose) fp, const char * borrows(static) s)\n"
+        "struct T { char buf[8]; char *borrows(buf) key; };\ntypedef struct FILE FILE;\n"
+        "int fclose(drop FILE *?owned f);\n"
+        "void t(inout struct T *x, FILE *owned(fclose) fp, const char *borrows(static) s)\n"
         "{\n  pf(\"%d\", x->key);\n  pf(\"%d\", fp);\n  pf(\"%d\", s);\n  fclose(fp);\n}\n"
     )
     proc = _run(tmp_path, body, prelude=PRELUDE_YASC, ccompat=False)
     got = [m.split("has type ", 1)[1] for _, k, m in _diags(proc, 1) if "has type" in m]
-    assert got == ["'char * borrows(buf)'", "'struct FILE * owned(fclose)'", "'const char * borrows(static)'"], proc.stderr
+    assert got == ["'char *borrows(buf)'", "'struct FILE *owned(fclose)'", "'const char *borrows(static)'"], proc.stderr
     # regular C keeps its spelling
     proc = _run(tmp_path, "void t(char *p) { pf(\"%d\", p); }\n", "-Wall")
     assert "has type 'char *'" in proc.stderr, proc.stderr
@@ -258,11 +303,11 @@ def test_format_security(tmp_path):
     got = [line for line, _, m in _diags(_run(tmp_path, SECURITY, "-Wformat-security")) if m == msg]
     assert got == [3]
     assert msg not in _run(tmp_path, SECURITY, "-Wformat-security", "-Wno-format-security").stderr
-    proc = _run(tmp_path, "void t(const char * view nf) { pf(nf); }\n", prelude=PRELUDE_YASC, ccompat=False)
+    proc = _run(tmp_path, "void t(const char *nf) { pf(nf); }\n", prelude=PRELUDE_YASC, ccompat=False)
     assert proc.returncode == 0 and "warning: " + msg in proc.stderr, proc.stderr
 
 
-NBODY = "void t(int * view ip) { pf(\"%d%n\\n\", 1, ip); }\n"
+NBODY = "void t(int *ip) { pf(\"%d%n\\n\", 1, ip); }\n"
 NMSG = "'%n' in format writes through its argument"
 
 
@@ -383,7 +428,7 @@ def test_strftime_strfmon_format_arg(tmp_path, opt):
 
 def test_format_arg_and_format_security(tmp_path):
     """a gettext of a literal is a literal format; of a variable it is not"""
-    body = "void f(const char *s)\n{\n  pf(_(\"x\"));\n  pf(_(s));\n  pf(gettext(\"%d\"));\n}\n"
+    body = "void f(char *s)\n{\n  pf(_(\"x\"));\n  pf(_(s));\n  pf(gettext(\"%d\"));\n}\n"
     pl = TIME_PRELUDE.count("\n")
     proc = _run(tmp_path, body, "-Wformat", "-Wformat-security", prelude=TIME_PRELUDE)
     assert [(l, m) for l, _, m in _diags(proc, pl)] == [
@@ -446,7 +491,25 @@ def test_positional_operands(tmp_path, opt):
     assert [(l, m) for l, _, m in _diags(proc)] == POSITIONAL_HITS, proc.stderr
     assert _run(tmp_path, POSITIONAL, opt, "-Wall", "-Wno-format").stderr == ""
     proc = _run(tmp_path, POSITIONAL, opt, "-Wall", "-Werror=format")
-    assert proc.returncode != 0 and "error: missing $ operand" in proc.stderr, proc.stderr
+    assert proc.returncode == 1 and "error: missing $ operand" in proc.stderr, proc.stderr   # 1, not a SIGABRT
+
+
+# an error that ends the compilation (-Werror=format with -fmax-errors=1) comes after the call's format strings were
+# freed: the diagnostic must not free them a second time (a SIGABRT -6 at -O0, silent heap damage at -O2)
+WERROR_ENDS_AFTER_FREE = [
+    ("void t(int x) { pf(\"%d\\n\", x, x); }\n", "too many arguments for format"),
+    ("void t(int x) { pf(\"%1$d\\n\", x, x); }\n", "unused arguments in '$'-style format"),
+    # the second arm of the conditional fails after the first one was freed
+    ("void t(int c, int x) { pf(c ? \"%d\" : \"%d %d\", x); }\n", "format '%d' expects a matching 'int' argument"),
+]
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+@pytest.mark.parametrize("body,msg", WERROR_ENDS_AFTER_FREE)
+def test_werror_format_is_a_diagnostic_not_a_crash(tmp_path, opt, body, msg):
+    proc = _run(tmp_path, body, opt, "-Wall", "-Werror=format", "-fmax-errors=1")
+    assert proc.returncode == 1, (proc.returncode, proc.stderr)
+    assert "error: " + msg in proc.stderr and "free()" not in proc.stderr, proc.stderr
 
 
 CONDITIONAL = """\

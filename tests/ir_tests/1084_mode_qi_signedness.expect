@@ -1,0 +1,21 @@
+g_qi -1
+spec_int -1
+spec_int_before -1
+post_int -1
+spec_uint 255
+post_uint 255
+spec_signed -1
+spec_long -1
+spec_short -1
+typedef_int -1
+typedef_int_after -1
+typedef_uint 255
+typedef_def -1 255
+char_spec 255
+char_post 255
+char_before 255
+signed_char -1
+unsigned_char 255
+param -1
+param_post -1
+struct 1575499

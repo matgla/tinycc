@@ -14,6 +14,13 @@
 
 volatile unsigned vmem;
 
+/* clzl of a 32-bit value: as clz where long is 32 bits, 32 more on LP64 */
+#if __SIZEOF_LONG__ == 8
+#define CLZL_EXP(e) ((e) + 32)
+#else
+#define CLZL_EXP(e) (e)
+#endif
+
 __attribute__((noinline)) int f_clz(unsigned x) { return __builtin_clz(x); }
 __attribute__((noinline)) int f_ctz(unsigned x) { return __builtin_ctz(x); }
 __attribute__((noinline)) int f_clzl(unsigned long x) { return __builtin_clzl(x); }
@@ -39,7 +46,7 @@ int main(void)
       printf("FAIL clz/ctz %d\n", i);
       return 1;
     }
-    if (f_clzl(v) != clz_exp[i] || f_ctzl(v) != ctz_exp[i])
+    if (f_clzl(v) != CLZL_EXP(clz_exp[i]) || f_ctzl(v) != ctz_exp[i])
     {
       printf("FAIL clzl/ctzl %d\n", i);
       return 2;

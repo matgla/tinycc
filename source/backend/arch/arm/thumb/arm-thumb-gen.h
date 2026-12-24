@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -113,6 +114,7 @@ enum Armv8mRegisters
 #include "source/backend/arch/arm/thumb/thop_mem_reg.h"
 #include "source/backend/arch/arm/thumb/thop_mov.h"
 #include "source/backend/arch/arm/thumb/thop_mul.h"
+#include "source/backend/arch/arm/thumb/thop_dsp.h"
 #include "source/backend/arch/arm/thumb/thop_mvn.h"
 #include "source/backend/arch/arm/thumb/thop_pld.h"
 #include "source/backend/arch/arm/thumb/thop_shift_imm.h"
@@ -534,6 +536,8 @@ int resolve_chain_base(TCCIRState *ir, int ci, uint32_t exclude_regs, ScratchReg
                               int *used_scratch);
 thumb_opcode thumb_call_imm_handler(thumb_imm_handler_t fn, uint32_t rd, uint32_t rn, uint32_t imm,
                                            thumb_flags_behaviour flags, thumb_enforce_encoding encoding);
+thumb_opcode thumb_call_imm_handler_alt(thumb_imm_handler_t fn, uint32_t rd, uint32_t rn, uint32_t imm,
+                                        thumb_flags_behaviour flags, thumb_enforce_encoding encoding);
 int is_vfp_reg(int r);
 int vfp_num(int r);
 int mach_alloc_scratch(MachineCodegenContext *ctx, uint32_t excl);
@@ -544,6 +548,7 @@ void mach_load_slot(int dest_reg, const MachineOperand *op);
 int mach_slot_load_width(const MachineOperand *op);
 int mach_slot_store_width(const MachineOperand *op);
 int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uint32_t excl);
+void mach_chain_addr(int reg, const MachineOperand *op);
 uint32_t mach_reg_excl(const MachineOperand *op);
 int mach_ensure_imm_or_reg(MachineCodegenContext *ctx, const MachineOperand *op, uint32_t excl,
                                   thumb_imm_handler_t imm_handler, int dest_reg, int src1_reg,
@@ -561,7 +566,7 @@ int literal_pool_lookup_cache_find(LiteralPoolLookupCache *cache, uint32_t full_
 void literal_pool_lookup_cache_insert(LiteralPoolLookupCache *cache, uint32_t full_hash, Sym *sym,
                                                     int64_t imm, int pool_index);
 int literal_pool_hash_find(TCCChainedHash *hash, ThumbLiteralPoolEntry *pool, uint32_t full_hash,
-                                         Sym *sym, int64_t imm);
+                                         Sym *sym, int64_t imm, int data_size);
 void literal_pool_hash_insert(TCCChainedHash *hash, uint32_t full_hash, int pool_index);
 int branch_fits_t1(int offset);
 int branch_fits_t2(int offset);

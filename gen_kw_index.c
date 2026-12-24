@@ -12,6 +12,22 @@
  *  Like gen_predef_table.c, this is a HOST program compiled with the
  *  TARGET's -D flags: tcctok.h has target conditionals, so "which builtins
  *  exist" is only known once the host preprocessor has run with them.
+ *
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include <stdio.h>
@@ -65,9 +81,19 @@ int main(int argc, char **argv)
     for (i = 0; i < len; i++)
       h = TOK_HASH_FUNC(h, ((unsigned char *)p)[i]);
     h &= (KW_HASH_SIZE - 1);
+    /* A spelling defined twice (x86_64: the assembler's `out` and `fabs`
+     * beside yasc's `out` and the C builtin) lexes as its FIRST token: the
+     * later one keeps its id but is not reachable by name (the assembler maps
+     * the C token back, x86_64-asm.c). */
+    int dup = 0;
+    for (unsigned e = kw_hash_head[h]; e && !dup; e = kw_hash_next[e - 1])
+      dup = kw_len[e - 1] == len && !memcmp(tcc_keywords + kw_off[e - 1], p, len);
     /* Same chain order the runtime builder produced: newest first. */
-    kw_hash_next[idx] = kw_hash_head[h];
-    kw_hash_head[h] = (unsigned short)(idx + 1);
+    if (!dup)
+    {
+      kw_hash_next[idx] = kw_hash_head[h];
+      kw_hash_head[h] = (unsigned short)(idx + 1);
+    }
     idx++;
     p += len + 1;
   }

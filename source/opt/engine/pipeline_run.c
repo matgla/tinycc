@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -166,6 +176,21 @@ void dbg_scan_imm_dest(TCCIRState *ir, const char *pass)
 #define PIPELINE_FLAG_ON(offset) (*((unsigned char *)tcc_state + (offset)))
 #endif
 
+/* TCC_DISABLE_PASS names a pass everywhere it runs ("dse"), a whole
+ * group ("late_cleanup") or one entry of one group ("late_cleanup/dse"). */
+#if CONFIG_TCC_DEBUG_ENV
+static int pipeline_pass_disabled(const IRPassGroup *group, const IROptPass *pass)
+{
+  char entry[96];
+  if (tcc_ir_opt_pass_disabled(pass->name))
+    return 1;
+  snprintf(entry, sizeof entry, "%s/%s", group->name, pass->name ? pass->name : "");
+  return tcc_ir_opt_pass_disabled(entry);
+}
+#else
+#define pipeline_pass_disabled(group, pass) 0
+#endif
+
 /* Dumping every pass here is what keeps group-only passes visible to the golden-IR harness. */
 int tcc_ir_opt_run_group(IROptCtx *ctx, const IRPassGroup *group)
 {
@@ -178,6 +203,8 @@ int tcc_ir_opt_run_group(IROptCtx *ctx, const IRPassGroup *group)
   if (track)
     memset(last_clean_gen, 0, (size_t)group->count * sizeof(last_clean_gen[0]));
   tcc_pass_timing_init();
+  if (tcc_ir_opt_pass_disabled(group->name))
+    return 0;
 
   dbg_scan_imm_dest(ctx->ir, "<before-group>");
   dbg_scan_overlap(ctx->ir, "<before-group>");
@@ -189,7 +216,7 @@ int tcc_ir_opt_run_group(IROptCtx *ctx, const IRPassGroup *group)
       const IROptPass *trigger = &group->passes[group->trigger_idx];
       if (trigger->flag_offset && !PIPELINE_FLAG_ON(trigger->flag_offset))
         break;
-      if (tcc_ir_opt_pass_disabled(trigger->name))
+      if (pipeline_pass_disabled(group, trigger))
         break;
       pipeline_time_requirements(ctx, trigger->requires);
       int tch;
@@ -214,7 +241,7 @@ int tcc_ir_opt_run_group(IROptCtx *ctx, const IRPassGroup *group)
         continue;
       if (pass->flag_offset && !PIPELINE_FLAG_ON(pass->flag_offset))
         continue;
-      if (tcc_ir_opt_pass_disabled(pass->name))
+      if (pipeline_pass_disabled(group, pass))
         continue;
 
       /* Still dump: a skipped pass must leave the golden-IR harness seeing

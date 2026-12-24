@@ -1,0 +1,12 @@
+inc_f 2 2
+dec_f 2 4
+inc_d 2 2
+inc_i 404
+dec_s 2434
+inc_c 808
+dec_c 708
+pre_f 2 2
+pre_d 4 -3
+pre_i 1120
+post_plain_int 42
+add_c 4 6

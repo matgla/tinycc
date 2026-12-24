@@ -5,13 +5,44 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
 
 #include "ir.h"
 #include "opt_engine.h"
+#include "opt_dsl.h"
+
+void opt_dsl_set_src1_imm(TCCIRState *ir, int i, int32_t v, int bt)
+{
+  tcc_ir_set_src1(ir, i, irop_make_imm32(0, v, bt));
+}
+
+void opt_dsl_set_src2_imm(TCCIRState *ir, int i, int32_t v, int bt)
+{
+  tcc_ir_set_src2(ir, i, irop_make_imm32(0, v, bt));
+}
+
+void opt_dsl_set_src1_ref(TCCIRState *ir, int i, const IROperand *v)
+{
+  tcc_ir_set_src1(ir, i, *v);
+}
+
+void opt_dsl_set_src2_ref(TCCIRState *ir, int i, const IROperand *v)
+{
+  tcc_ir_set_src2(ir, i, *v);
+}
 
 int tcc_ir_opt_run_gens(IROptCtx *ctx, const IROptGen *gens, int count)
 {

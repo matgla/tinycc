@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -132,11 +133,11 @@ static CType tccgen_predef_sig_type(int c)
   case 'z':
     t.t = VT_INT | VT_UNSIGNED;
     break;
-  case 'l':
-    t.t = VT_LONG | VT_INT;
+  case 'l': /* long: 32 or 64 bits by the target (LP64) */
+    t.t = VT_LONG | (LONG_SIZE == 8 ? VT_LLONG : VT_INT);
     break;
   case 'L':
-    t.t = VT_LONG | VT_INT | VT_UNSIGNED;
+    t.t = VT_LONG | (LONG_SIZE == 8 ? VT_LLONG : VT_INT) | VT_UNSIGNED;
     break;
   case 'x':
     t.t = VT_LLONG;

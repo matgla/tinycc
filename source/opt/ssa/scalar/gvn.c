@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -258,11 +268,32 @@ static int gvn_param_is_stable(int32_t vreg)
   return !(param_mutated[pos / 8] & (1u << (pos % 8)));
 }
 
+/* A plain (non-lvalue) read of a PARAM whose address was taken (`&p`, or a
+ * nested-function capture): the pointer value lives in a memory cell that any
+ * store through an aliased pointer can rewrite, so a local-cache entry keyed
+ * on it goes stale after a store even though the operand carries no lval
+ * flag.  Both encodings count: a plain VREG read and the vreg-backed STACKOFF
+ * spill encoding.  A param only written through its pointee (`p->x = v`, a
+ * deref store whose dest decodes to the param) does NOT count: that writes
+ * the pointee, not the param's own cell — 491_block_copy_last_word_live's
+ * copy loop stores through `it` on every iteration and must keep its CSE of
+ * `it + 4` across them.  A direct write to a param's cell is already killed
+ * by GVN_KILL_SRC on the writing instruction itself. */
+static int gvn_src_addrtaken_param(TCCIRState *ir, uint8_t tag, int32_t vr)
+{
+  if ((tag != IROP_TAG_VREG && tag != IROP_TAG_STACKOFF) || vr < 0)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM)
+    return 0;
+  return tcc_ir_vreg_flag_addrtaken_get(ir, vr);
+}
+
 /* Block-local value numbering for sources GVN cannot scope across blocks:
  * VAR/memory reads (lval), multi-def vregs, mutated PARAMs.  Entries live in a
  * small per-block cache with the legacy local_alu_cse kill rules: killed on
- * source-vreg redef, on stores/addrtaken-writes when a source reads memory,
- * flushed on calls/BLOCK_COPY/INLINE_ASM (callees mutate addrtaken VARs). */
+ * source-vreg redef, on stores/addrtaken-writes when a source reads memory or
+ * plain-reads an address-taken PARAM, flushed on calls/BLOCK_COPY/INLINE_ASM
+ * (callees mutate addrtaken VARs). */
 #define GVN_LOCAL_MAX 32
 
 /* -1: never CSE (double indirection), 0: stable SSA value (dominator scope),
@@ -272,6 +303,13 @@ static int gvn_src_class(IRSSAOptCtx *ctx, IROperand s)
   if (irop_is_llocal(s))
     return -1;
   int32_t v = irop_get_vreg(s);
+  /* A frontend temporary slot (get_temp_local_var, VR_TEMP_LOCAL) is reused
+   * across expressions and is not in SSA: the overflow builtins park one
+   * operand in it, then the next call's -- `x SAR #63` of the second value
+   * was replaced by the first's (x86_64, where the 64-bit operands of
+   * __builtin_mul_overflow go through such slots).  Never number it. */
+  if (VR_IS_TEMP_LOCAL(v))
+    return -1;
   if (s.is_lval)
     return 1;
   if (irop_is_local(s))
@@ -326,6 +364,15 @@ static int gvn_local_invalidate(TCCIRState *ir, GVNEntry *lc, int lcount, IRQuad
     GVNEntry *e = &lc[c];
     int kills = 0;
     if ((is_store_like || aliases_mem) && (e->s1_lval || e->s2_lval || e->s3_lval))
+      kills = 1;
+    /* Same for an entry keyed on a plain read of an address-taken PARAM: a
+     * store through a pointer that may alias its cell rewrites the pointer
+     * value the entry was numbered from, stale even without an lval operand
+     * (gvn-local-cache-keeps-address-taken-param-over-store). */
+    if ((is_store_like || aliases_mem) &&
+        (gvn_src_addrtaken_param(ir, e->s1_tag, e->src1) ||
+         gvn_src_addrtaken_param(ir, e->s2_tag, e->src2) ||
+         gvn_src_addrtaken_param(ir, e->s3_tag, e->src3)))
       kills = 1;
     #define GVN_KILL_SRC(tg, vr) (((tg) == IROP_TAG_VREG || (tg) == IROP_TAG_STACKOFF) && (vr) == kill)
     if (kill >= 0 && (GVN_KILL_SRC(e->s1_tag, e->src1) || GVN_KILL_SRC(e->s2_tag, e->src2) ||
@@ -403,7 +450,8 @@ static int gvn_try_lea(IRSSAOptCtx *ctx, GVNEntry **table, int i)
     return 0;
 
   IROperand src = tcc_ir_op_get_src1(ir, q);
-  if (irop_get_tag(src) != IROP_TAG_STACKOFF || src.is_lval || irop_get_vreg(src) >= -1)
+  if (irop_get_tag(src) != IROP_TAG_STACKOFF || src.is_lval ||
+      irop_get_vreg(src) >= -1 || VR_IS_TEMP_LOCAL(irop_get_vreg(src)))
     return 0;
 
   /* Key by the normalized frame offset (irop_get_stack_offset masks the
@@ -473,7 +521,7 @@ static int gvn_pure_callee(TCCIRState *ir, IRQuadCompact *q, Sym **out_sym)
   IRPoolSymref *sr = irop_get_symref_ex(ir, callee);
   if (!sr || !sr->sym || sr->addend != 0)
     return 0;
-  const char *name = get_tok_str(sr->sym->v, NULL);
+  const char *name = ir_opt_helper_table_name(sr->sym);
   if (!name)
     return 0;
   if (!tcc_ir_is_pure_aeabi(name) && !ir_opt_is_pure_helper_name(name))
@@ -526,6 +574,39 @@ static int gvn_pure_call_args_unchanged(IRSSAOptCtx *ctx, int from, int to,
       if (irop_get_vreg(args[a]) == dv)
         return 0;
   }
+  return 1;
+}
+
+/* Reuse `prev_vr` for redundant call `call_idx` (returning `old_vr`, or <0 for void).
+ * Direct replacement cannot run when a consumer carries a barrel-shift sidecar
+ * (`ssa_opt_can_replace_all_uses`), so fall back to `old_vr <- prev_vr [ASSIGN]`,
+ * keeping the consumer's vreg identity intact. */
+static int gvn_reuse_call_result(IRSSAOptCtx *ctx, int call_idx, int32_t old_vr, int32_t prev_vr)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[call_idx];
+  if (old_vr >= 0) {
+    if (ssa_opt_can_replace_all_uses(ctx, old_vr)) {
+      if (!ssa_opt_replace_all_uses(ctx, old_vr, prev_vr))
+        return 0;
+    } else {
+      IROperand new_src = tcc_ir_op_get_dest(ir, q);
+      irop_set_word(new_src, prev_vr);
+      new_src.tag = IROP_TAG_VREG;
+      new_src.is_lval = 0;
+      new_src.u.imm32 = 0;
+      IRSSAVregInfo *rvi = ssa_opt_vinfo(ctx, prev_vr);
+      if (rvi)
+        ssa_opt_add_use_instr(rvi, call_idx);
+      q->op = TCCIR_OP_ASSIGN;
+      tcc_ir_set_src1(ir, call_idx, new_src);
+      tcc_ir_set_src2_none(ir, call_idx);
+      ir_opt_nop_call_params(ir, call_idx);
+      return 1;
+    }
+  }
+  ir_opt_nop_call_params(ir, call_idx);
+  ssa_opt_nop_instr(ctx, call_idx);
   return 1;
 }
 
@@ -608,15 +689,8 @@ static int gvn_try_pure_call(IRSSAOptCtx *ctx, GVNEntry **table, int i)
       !gvn_pure_call_args_unchanged(ctx, existing->def_idx, i, args, nargs))
     existing = NULL;
 
-  if (existing && existing->result_vr >= 0 && existing->result_vr != dest_vr &&
-      ssa_opt_can_replace_all_uses(ctx, dest_vr)) {
-    if (ssa_opt_replace_all_uses(ctx, dest_vr, existing->result_vr)) {
-      ir_opt_nop_call_params(ir, i);
-      ssa_opt_nop_instr(ctx, i);
-      return 1;
-    }
-    return 0;
-  }
+  if (existing && existing->result_vr >= 0 && existing->result_vr != dest_vr)
+    return gvn_reuse_call_result(ctx, i, dest_vr, existing->result_vr);
 
   GVNEntry *e = gvn_alloc_entry();
   if (!e)
@@ -754,6 +828,41 @@ static int gvn_subst_64bit(IRSSAOptCtx *ctx, int i, int32_t dest_vr,
   return 1;
 }
 
+/* Equal widening copies of one int are one value (ssa:vrp's (i64)x of x >= 0); ILP32 only: LP64 INT32 temps may hold addresses. */
+static int gvn_try_assign_widen(IRSSAOptCtx *ctx, GVNEntry **table, int i)
+{
+  TCCIRState *ir = ctx->ir;
+  IRQuadCompact *q = &ir->compact_instructions[i];
+  if (PTR_SIZE != 4 || tcc_ir_barrel_shift_at(ir, q) || tcc_ir_zero_half64_at(ir, q))
+    return 0;
+  IROperand dest = tcc_ir_op_get_dest(ir, q), src = tcc_ir_op_get_src1(ir, q);
+  int32_t dest_vr = irop_get_vreg(dest), src_vr = irop_get_vreg(src);
+  if (dest_vr < 0 || dest.is_lval || irop_is_llocal(dest) || dest.is_complex ||
+      TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP || irop_get_btype(dest) != IROP_BTYPE_INT64)
+    return 0;
+  if (src_vr < 0 || src.is_lval || irop_is_llocal(src) || irop_is_sym(src) || src.is_complex ||
+      irop_get_btype(src) != IROP_BTYPE_INT32 || gvn_src_class(ctx, src) != 0)
+    return 0;
+  IRSSAVregInfo *vi = ssa_opt_vinfo(ctx, dest_vr);
+  if (!vi || ssa_opt_def_total(vi) != 1)
+    return 0;
+  int32_t key = 0x100 | (dest.is_unsigned ? 2 : 0) | (src.is_unsigned ? 1 : 0);
+  GVNEntry *existing = gvn_find(table, TCCIR_OP_ASSIGN, IROP_TAG_VREG, src_vr, key, NULL, 0, 0, 0, NULL, 0, 0, 0, NULL);
+  if (existing && existing->def_idx < i)
+    return gvn_subst_64bit(ctx, i, dest_vr, existing->result_vr, existing->def_idx);
+  GVNEntry *e = gvn_alloc_entry();
+  if (!e)
+    return 0;
+  e->op = TCCIR_OP_ASSIGN;
+  e->s1_tag = IROP_TAG_VREG;
+  e->src1 = src_vr;
+  e->imm1 = key;
+  e->result_vr = dest_vr;
+  e->def_idx = i;
+  gvn_scope_push(table, e);
+  return 0;
+}
+
 /* Rewrite a redundant CMP+SETIF pair: NOP the CMP, turn the SETIF into an
  * ASSIGN copy of the earlier equal comparison's result vreg. */
 static int gvn_cmp_setif_rewrite(IRSSAOptCtx *ctx, int cmp_idx, int setif_idx,
@@ -792,7 +901,8 @@ static int gvn_try_cmp_setif(IRSSAOptCtx *ctx, GVNEntry **table, GVNEntry *lcach
   IRQuadCompact *cmp = &ir->compact_instructions[cmp_idx];
 
   int32_t dest_vr = tcc_ir_op_dest_vreg(ir, setif);
-  if (dest_vr < 0 || tcc_ir_op_dest_is_lval(ir, setif))
+  if (dest_vr < 0 || tcc_ir_op_dest_is_lval(ir, setif) ||
+      TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP)
     return 0;
 
   IROperand cmp_s1 = tcc_ir_op_get_src1(ir, cmp);
@@ -926,6 +1036,7 @@ static int gvn_visit(IRSSAOptCtx *ctx, int b, void *state)
 
     if (q->op == TCCIR_OP_ASSIGN) {
       changes += gvn_try_assign_narrow(ctx, table, i);
+      changes += gvn_try_assign_widen(ctx, table, i);
       continue;
     }
 
@@ -1288,6 +1399,10 @@ int ssa_opt_gvn(IRSSAOptCtx *ctx)
 static int pcse_instr_clean(TCCIRState *ir, int k, int forward)
 {
   IRQuadCompact *q = &ir->compact_instructions[k];
+  /* A write to an address-taken variable's own slot is a memory write. */
+  if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest &&
+      tcc_ir_vreg_flag_addrtaken_get(ir, tcc_ir_op_dest_vreg(ir, q)))
+    return 0;
   uint32_t hz = ir_q_hazards(ir, q, IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL | IR_HZ_FLAGS_SET |
                                                   IR_HZ_FLAGS_READ | IR_HZ_CALL_PARAM | IR_HZ_HINT |
                                                   (forward ? IR_HZ_JOIN : 0)));
@@ -1346,6 +1461,16 @@ static int pcse_vreg_unchanged(IRSSAOptCtx *ctx, int32_t vr, int a, int b)
   TCCIRState *ir = ctx->ir;
   int lo = a < b ? a : b;
   int hi = a < b ? b : a;
+  /* Positions are not execution order: a variable written anywhere may change
+   * on a back edge between two blocks. */
+  if (!pcse_single_temp(ctx, vr) && ctx->cfg->instr_to_block[lo] != ctx->cfg->instr_to_block[hi])
+    for (int k = 0; k < ir->next_instruction_index; k++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[k];
+      if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest && !tcc_ir_op_dest_is_lval(ir, q) &&
+          tcc_ir_op_dest_vreg(ir, q) == vr)
+        return 0;
+    }
   for (int block = ctx->cfg->instr_to_block[lo] + 1;
        block <= ctx->cfg->instr_to_block[hi]; block++)
     for (IRPhiNode *phi = ctx->ssa->block_phis[block]; phi; phi = phi->next)
@@ -1395,7 +1520,15 @@ static int pcse_same_value(IRSSAOptCtx *ctx, IROperand a, int apos, IROperand b,
     if (va < 0 || vb < 0)
       return 0;
     if (va == vb)
+    {
+      /* A variable's value holds only as far as the memory writes allow. */
+      if (!pcse_single_temp(ctx, va))
+      {
+        *lo = apos < *lo ? apos : *lo;
+        *lo = bpos < *lo ? bpos : *lo;
+      }
       return pcse_vreg_unchanged(ctx, va, apos, bpos);
+    }
     if (!pcse_single_temp(ctx, va) || !pcse_single_temp(ctx, vb))
       return 0;
     int da = ssa_opt_vinfo(ctx, va)->def_instr, db = ssa_opt_vinfo(ctx, vb)->def_instr;
@@ -1406,7 +1539,8 @@ static int pcse_same_value(IRSSAOptCtx *ctx, IROperand a, int apos, IROperand b,
     if (!tcc_ir_opt_pass_disabled("ssa:pure_call_cse:forward") &&
         qa->op == qb->op && (qa->op == TCCIR_OP_ADD || qa->op == TCCIR_OP_SUB) &&
         irop_get_btype(tcc_ir_op_get_dest(ir, qa)) == irop_get_btype(tcc_ir_op_get_dest(ir, qb)) &&
-        !tcc_ir_instr_access_is_volatile(ir, qa) && !tcc_ir_instr_access_is_volatile(ir, qb))
+        !tcc_ir_instr_access_is_volatile(ir, qa) && !tcc_ir_instr_access_is_volatile(ir, qb) &&
+        tcc_ir_barrel_shift_at(ir, qa) == tcc_ir_barrel_shift_at(ir, qb))
     {
       IROperand x1 = tcc_ir_op_get_src1(ir, qa), x2 = tcc_ir_op_get_src1(ir, qb);
       IROperand y1 = tcc_ir_op_get_src2(ir, qa), y2 = tcc_ir_op_get_src2(ir, qb);
@@ -1532,15 +1666,7 @@ static int pcse_match(IRSSAOptCtx *ctx, int k, int i, int argc, const IROperand 
       return 0;
   }
 
-  if (d2 >= 0)
-  {
-    if (!ssa_opt_can_replace_all_uses(ctx, d2))
-      return 0;
-    ssa_opt_replace_all_uses(ctx, d2, d1);
-  }
-  ir_opt_nop_call_params(ir, i);
-  ssa_opt_nop_instr(ctx, i);
-  return 1;
+  return gvn_reuse_call_result(ctx, i, d2, d1);
 }
 
 static int pcse_prev(TCCIRState *ir, int i)
@@ -1649,7 +1775,7 @@ int opt_ssa_domwalk(IRSSAOptCtx *ctx, const OptSSADomWalk *w)
     sp++;
     for (int ci = 0; ci < bb->num_dom_children; ci++) {
       stack[sp].kind = 0;
-      stack[sp].value = bb->dom_children[ci];
+      stack[sp].value = bb->dom_children[w->children_in_order ? bb->num_dom_children - 1 - ci : ci];
       sp++;
     }
   }

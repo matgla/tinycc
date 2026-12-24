@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -151,7 +161,7 @@ int tcc_ir_opt_global_base_share(TCCIRState *ir)
           qj->op == TCCIR_OP_FUNCCALLVOID || qj->op == TCCIR_OP_FUNCCALLVAL ||
           qj->op == TCCIR_OP_FUNCPARAMVAL || qj->op == TCCIR_OP_FUNCPARAMVOID ||
           qj->op == TCCIR_OP_RETURNVALUE || qj->op == TCCIR_OP_RETURNVOID ||
-          qj->op == TCCIR_OP_INLINE_ASM)
+          qj->op == TCCIR_OP_INLINE_ASM || qj->op == TCCIR_OP_SETJMP || qj->op == TCCIR_OP_NL_SETJMP)
         break;
 
       /* Non-STORE ops between are fine; RA manages base-reg liveness. */
@@ -179,6 +189,22 @@ int tcc_ir_opt_global_base_share(TCCIRState *ir)
 
     if (cluster_size < 2)
       continue;
+
+    int64_t lo = 0, hi = 0;
+    for (int k = 0; k < cluster_size; k++)
+    {
+      lo = cluster_deltas[k] < lo ? cluster_deltas[k] : lo;
+      hi = cluster_deltas[k] > hi ? cluster_deltas[k] : hi;
+    }
+    if (tcc_state->opt_drop_unused_statics && lo != hi)
+    {
+      TCCState *s = tcc_state;
+      s->gc_keep = tcc_realloc(s->gc_keep, (s->nb_gc_keep + 1) * sizeof *s->gc_keep);
+      s->gc_keep[s->nb_gc_keep].sec = anchor_esym->st_shndx;
+      s->gc_keep[s->nb_gc_keep].lo = anchor_base + lo;
+      s->gc_keep[s->nb_gc_keep].hi = anchor_base + hi + 1;
+      s->nb_gc_keep++;
+    }
 
     int32_t base_vreg = tcc_ir_vreg_alloc_temp(ir);
     if (base_vreg < 0)

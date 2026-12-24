@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "ir.h"
@@ -145,6 +155,9 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
   int32_t a, b;
   if (h > end || !is_var_copy(ir, &ir->compact_instructions[h], &a, &b) || a == b)
     return 0;
+  /* Stores through a pointer and nested functions see either name. */
+  if (tcc_ir_vreg_flag_addrtaken_get(ir, a) || tcc_ir_vreg_flag_addrtaken_get(ir, b))
+    return 0;
 
   /* Between the copy and the exit test, only steps that pass A's value on
    * unchanged: copies (an inlined zig_u32_bitCast_u32 parameter binds it by
@@ -240,20 +253,35 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
     for (int k = 0; k < nsame; k++)
       if (i > end && insn_mentions_vreg(ir, q, same[k]))
         return 0;
+    /* An enclosing loop brings the exit edge back to a read placed ahead. */
+    for (int k = 1; k < nsame; k++)
+      if (i < start && ((irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == same[k]) ||
+                        (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == same[k])))
+        return 0;
     if (i >= start && i <= end && i != h && i != l0 && irop_config[q->op].has_dest &&
         tcc_ir_op_dest_vreg(ir, q) == a)
       return 0;
   }
-  /* A jump into the loop other than to its header would skip `A = B`, and
-   * one to a step between the copy and the exit test would land in the
-   * reordered run below. */
+  /* The value steps move behind the exit test below, so on the path that
+   * leaves the loop their last write never happens: a step whose write is
+   * seen after the loop loses it.  The scan above only sees instructions that
+   * name the step's destination, and a read through a pointer to it does not
+   * name it, so refuse when the address of a step's destination is taken. */
+  for (int k = 1; k < nsame; k++)
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, same[k]))
+      return 0;
+  /* A jump into the loop from outside, to the header too, would skip the
+   * counter's init, and one to a step between the copy and the exit test would
+   * land in the reordered run below. */
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0;
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
       continue;
     int t = next_real(ir, (int)tcc_ir_op_dest_imm(ir, q), end);
-    if ((i < start || i > end) && t > h && t <= end)
+    if ((i < start || i > end) && t >= h && t <= end)
       return 0;
     if (t > h && t <= jif)
       return 0;
@@ -309,8 +337,8 @@ static int canonicalize_zig_counter(TCCIRState *ir, int start, int end)
   return 1;
 }
 
-static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
-                                uint8_t *member, uint8_t *scratch)
+static int unroll_try_candidate_at(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member, uint8_t *scratch,
+                                   int depth)
 {
   LcsSpan sp;
   if (!lcs_cand_span(ir, cfg, header_b, member, scratch, SSA_UNROLL_MAX_SPAN, &sp))
@@ -323,7 +351,7 @@ static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   loop.start_idx = eff_start;
   loop.end_idx = eff_end; /* latch back-edge instruction */
   loop.preheader_idx = sp.preheader;
-  loop.depth = 1;
+  loop.depth = depth;
 
   canonicalize_zig_counter(ir, eff_start, eff_end);
 
@@ -340,160 +368,23 @@ static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   return try_unroll_loop_ex(ir, &loop, &one, 0);
 }
 
+static int unroll_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member, uint8_t *scratch)
+{
+  return unroll_try_candidate_at(ir, cfg, header_b, member, scratch, 1);
+}
+
+static int unroll_inner_candidate(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member, uint8_t *scratch)
+{
+  return unroll_try_candidate_at(ir, cfg, header_b, member, scratch, 2);
+}
+
 int ssa_opt_loop_unroll(TCCIRState *ir)
 {
-  return lcs_run_outermost(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, unroll_try_candidate);
-}
-
-/* A plain full-width register value; late counters have no addressable slot. */
-static int late_unroll_value(IROperand o)
-{
-  return irop_get_tag(o) == IROP_TAG_VREG && !o.is_lval && !irop_is_llocal(o) &&
-         irop_get_btype(o) == IROP_BTYPE_INT32;
-}
-
-static int late_unroll_def(TCCIRState *ir, int32_t vr, int start, int end)
-{
-  int def = -1;
-  for (int i = start; i <= end; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest &&
-        tcc_ir_op_dest_vreg(ir, q) == vr && irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q)))
-    {
-      if (def >= 0)
-        return -1;
-      def = i;
-    }
-  }
-  return def;
-}
-
-static int late_unroll_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
-                                 uint8_t *member, uint8_t *scratch)
-{
-  LcsSpan sp;
-  if (!lcs_cand_span(ir, cfg, header_b, member, scratch, SSA_UNROLL_MAX_SPAN, &sp))
-    return 0;
-  if (ir->compact_instructions[sp.end].no_unroll)
-    return 0;
-  int cmp = next_real(ir, sp.header, sp.end);
-  IRQuadCompact *cq = &ir->compact_instructions[cmp];
-  if (cq->op != TCCIR_OP_CMP || !late_unroll_value(tcc_ir_op_get_src1(ir, cq)) ||
-      !tcc_ir_op_src2_is_imm(ir, cq))
-    return 0;
-  int32_t vr = tcc_ir_op_src1_vreg(ir, cq);
-  if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-    return 0;
-  int update = late_unroll_def(ir, vr, sp.start, sp.end);
-  if (update < 0)
-    return 0;
-  int d = update;
-  for (int depth = 0; depth < 4; depth++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[d];
-    if (q->op != TCCIR_OP_ASSIGN || !late_unroll_value(tcc_ir_op_get_src1(ir, q)))
-      break;
-    int next = late_unroll_def(ir, tcc_ir_op_src1_vreg(ir, q), sp.start, d - 1);
-    if (next < 0)
-      return 0;
-    d = next;
-  }
-  IRQuadCompact *inc = &ir->compact_instructions[d];
-  if (inc->op != TCCIR_OP_ADD || !late_unroll_value(tcc_ir_op_get_dest(ir, inc)) ||
-      !late_unroll_value(tcc_ir_op_get_src1(ir, inc)) ||
-      tcc_ir_op_src1_vreg(ir, inc) != vr || !tcc_ir_op_src2_is_imm(ir, inc) ||
-      tcc_ir_barrel_shift_at(ir, inc))
-    return 0;
-  int init = -1;
-  for (int i = sp.start - 1, scanned = 0; i >= 0 && scanned < 64; i--)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op == TCCIR_OP_NOP)
-      continue;
-    scanned++;
-    if (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF)
-      break;
-    if (irop_config[q->op].has_dest && tcc_ir_op_dest_vreg(ir, q) == vr)
-    {
-      if (q->op == TCCIR_OP_ASSIGN && tcc_ir_op_src1_is_imm(ir, q))
-        init = i;
-      break;
-    }
-    if (q->is_jump_target)
-      break;
-  }
-  if (init < 0)
-    return 0;
-  int init_block = cfg->instr_to_block[init];
-  if (init_block < 0 || member[init_block] || !tcc_ir_cfg_dominates(cfg, init_block, header_b))
-    return 0;
-  /* Keep this tier for tiny read-only table walks, with no overflow in the counter. */
-  int64_t first = tcc_ir_op_src1_imm(ir, &ir->compact_instructions[init]);
-  int64_t limit = tcc_ir_op_src2_imm(ir, cq);
-  if (tcc_ir_op_src2_imm(ir, inc) != 1 || first < 0 || limit <= first || limit > first + 4 ||
-      limit > INT32_MAX)
-    return 0;
-  /* The shared unroller's final-IV repair does not cover address operands. */
-  for (int i = 0; i < ir->next_instruction_index; i++)
-    if (i != init && (i < sp.start || i > sp.end) &&
-        insn_mentions_vreg(ir, &ir->compact_instructions[i], vr))
-      return 0;
-  int table_read = 0;
-  /* Linear bodies only: dropping a forward jump must not execute skipped work. */
-  for (int i = sp.start; i <= sp.end; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    switch (q->op)
-    {
-    case TCCIR_OP_NOP: case TCCIR_OP_ASSIGN: case TCCIR_OP_LOAD:
-    case TCCIR_OP_LOAD_INDEXED: case TCCIR_OP_ADD: case TCCIR_OP_SUB:
-    case TCCIR_OP_XOR: case TCCIR_OP_OR: case TCCIR_OP_AND:
-    case TCCIR_OP_SHL: case TCCIR_OP_SHR: case TCCIR_OP_SAR:
-    case TCCIR_OP_CMP: case TCCIR_OP_JUMP: case TCCIR_OP_JUMPIF:
-    case TCCIR_OP_LEA: case TCCIR_OP_ZEXT:
-      break;
-    default:
-      return 0;
-    }
-    if (irop_config[q->op].has_dest && q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF &&
-        !irop_dest_defines_vreg(tcc_ir_op_get_dest(ir, q)))
-      return 0;
-    if (q->op == TCCIR_OP_LOAD_INDEXED && tcc_ir_op_src2_vreg(ir, q) == vr)
-      table_read = 1;
-    if (q->op == TCCIR_OP_JUMP && i != sp.end &&
-        next_real(ir, i + 1, sp.end) != next_real(ir, tcc_ir_op_dest_imm(ir, q), sp.end))
-      return 0;
-    if (irop_config[q->op].has_src1 && tcc_ir_op_src1_vreg(ir, q) == vr &&
-        !late_unroll_value(tcc_ir_op_get_src1(ir, q)))
-      return 0;
-    if (irop_config[q->op].has_src2 && tcc_ir_op_src2_vreg(ir, q) == vr &&
-        !late_unroll_value(tcc_ir_op_get_src2(ir, q)))
-      return 0;
-  }
-  if (!table_read)
-    return 0;
-  InductionVar iv = {0};
-  iv.vreg = vr;
-  iv.init_idx = init;
-  iv.init_val = (int)tcc_ir_op_src1_imm(ir, &ir->compact_instructions[init]);
-  iv.step = (int)tcc_ir_op_src2_imm(ir, inc);
-  iv.def_idx = update;
-  IRLoop loop = {0};
-  loop.header_idx = cmp;
-  loop.start_idx = sp.start;
-  loop.end_idx = sp.end;
-  loop.preheader_idx = sp.preheader;
-  loop.depth = 1;
-  IRLoops one = {0};
-  one.loops = &loop;
-  one.num_loops = one.capacity = 1;
-  return try_unroll_loop_ivs(ir, &loop, &one, 0, &iv, 1);
-}
-
-int ssa_opt_loop_unroll_late(TCCIRState *ir)
-{
-  return lcs_run_outermost(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, late_unroll_candidate);
+  int n = lcs_run_outermost(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, unroll_try_candidate);
+  /* An innermost loop nested in another one (the 4-trip k loop of a matrix multiply). */
+  if (TCC_OPT(tcc_state, optimize_size) || tcc_ir_opt_pass_disabled("ssa:loop_unroll_inner"))
+    return n;
+  return n + lcs_run_leaf(ir, SSA_LOOP_UNROLL_MAX_PASSES, 1, unroll_inner_candidate);
 }
 
 /* ------------------------------------------------------------------------
@@ -577,7 +468,8 @@ static void mx_collect_escaped(TCCIRState *ir, MxEsc *e)
 
 static int mx_escaped(TCCIRState *ir, const MxEsc *e, int32_t vr)
 {
-  if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_VAR)
+  int ty = TCCIR_DECODE_VREG_TYPE(vr);
+  if (ty != TCCIR_VREG_TYPE_VAR && ty != TCCIR_VREG_TYPE_PARAM)
     return 0;
   if (e->overflow || tcc_ir_vreg_flag_addrtaken_get(ir, vr))
     return 1;
@@ -628,7 +520,8 @@ static int mx_read(TCCIRState *ir, MxState *s, IROperand o, int32_t *out)
     if (irop_get_vreg(o) < 0 || irop_is_llocal(o) ||
         !(tag == IROP_TAG_VREG ? !o.is_lval : tag == IROP_TAG_STACKOFF && o.is_lval))
       return 0;
-    if (mx_escaped(ir, s->esc, irop_get_vreg(o)))
+    if (mx_escaped(ir, s->esc, irop_get_vreg(o)) || tcc_ir_operand_names_volatile_var(ir, o) ||
+        (o.is_lval && tcc_ir_access_is_volatile(ir, o)))
       return 0;
     int i = mx_find(s, irop_get_vreg(o));
     if (i < 0 || !s->known[i])
@@ -642,7 +535,7 @@ static int mx_read(TCCIRState *ir, MxState *s, IROperand o, int32_t *out)
   return 1;
 }
 
-static int mx_walk(TCCIRState *ir, int start, int end, int rewrite, const MxEsc *esc);
+static int mx_walk(TCCIRState *ir, int start, int end, int rewrite, const MxEsc *esc, int *out_exit_target);
 
 static int mx_has_barrel(TCCIRState *ir, IRQuadCompact *q)
 {
@@ -702,7 +595,8 @@ static int mx_entry_state(TCCIRState *ir, int start, int end, MxState *s)
         }
         int known = 0;
         int32_t v = 0;
-        if (q->op == TCCIR_OP_ASSIGN && irop_get_btype(d) == IROP_BTYPE_INT32 && !irop_is_llocal(d))
+        if (q->op == TCCIR_OP_ASSIGN && irop_get_btype(d) == IROP_BTYPE_INT32 && !irop_is_llocal(d) &&
+            !tcc_ir_operand_names_volatile_var(ir, d))
         {
           IROperand src = tcc_ir_op_get_src1(ir, q);
           if (irop_is_immediate(src) && irop_get_btype(src) == IROP_BTYPE_INT32)
@@ -722,19 +616,26 @@ static int mx_entry_state(TCCIRState *ir, int start, int end, MxState *s)
 }
 
 /* Trips the loop [start..end] makes before leaving, simulated on the entry
- * constants; 0 when the control cannot be decided or exceeds MX_MAX_TRIP. */
-static int mx_walk(TCCIRState *ir, int start, int end, int rewrite, const MxEsc *esc)
+ * constants; 0 when the control cannot be decided or exceeds MX_MAX_TRIP.
+ * REWRITE turns indices and steps known on the way into immediates. */
+static int mx_walk(TCCIRState *ir, int start, int end, int rewrite, const MxEsc *esc, int *out_exit_target)
 {
   MxState st;
   memset(&st, 0, sizeof st);
   st.esc = esc;
+  if (out_exit_target)
+    *out_exit_target = -1;
   if (!mx_entry_state(ir, start, end, &st))
     return 0;
   int back = 0, pc = start, steps = 0;
   while (steps++ < 4096)
   {
     if (pc < start || pc > end)
+    {
+      if (out_exit_target)
+        *out_exit_target = pc;
       return back + 1;
+    }
     IRQuadCompact *q = &ir->compact_instructions[pc];
     if (q->op == TCCIR_OP_NOP)
     {
@@ -784,7 +685,10 @@ static int mx_walk(TCCIRState *ir, int start, int end, int rewrite, const MxEsc 
         pc = j + 1;
       }
       else
-        pc = res ? (int)tcc_ir_op_dest_imm(ir, use) : j + 1;
+      {
+        int t = (int)tcc_ir_op_dest_imm(ir, use);
+        pc = res ? t : j + 1;
+      }
       continue;
     }
     /* A conditional branch not decided by the CMP just above it (flags
@@ -859,47 +763,41 @@ static int mx_walk(TCCIRState *ir, int start, int end, int rewrite, const MxEsc 
   return 0;
 }
 
-/* Whether TEMP VR can be renamed in each copy: one definition inside
- * [start..end], every mention inside, every use after the def with no join
- * between (so the def dominates every use). */
-static int mx_temp_local(TCCIRState *ir, int start, int end, int32_t vr)
+/* Operand slot K (0 dest, 1 src1, 2 src2, 3 fourth) of Q into *O; 0 if absent. */
+static int mx_slot(TCCIRState *ir, IRQuadCompact *q, int k, IROperand *o)
 {
-  int def = -1, last_use = -1;
+  if (k == 0 ? !irop_config[q->op].has_dest
+             : k == 1 ? !irop_config[q->op].has_src1 : k == 2 ? !irop_config[q->op].has_src2 : !ir_op_has(q->op, IROP_A_SLOT3))
+    return 0;
+  *o = k == 0 ? tcc_ir_op_get_dest(ir, q)
+              : k == 1 ? tcc_ir_op_get_src1(ir, q) : k == 2 ? tcc_ir_op_get_src2(ir, q) : ir->iroperand_pool[q->operand_base + 3];
+  return 1;
+}
+
+/* Classify a TEMP VR defined inside [start..end]:
+ *   1: strictly loop-local (all mentions in [start..end], single def before all uses, no joins between)
+ *   2: single-def inside [start..end], no mentions before start, no other defs anywhere, read after end
+ *      via plain non-lval VREG operands
+ *   0: unsafe to unroll */
+static int mx_temp_classify(TCCIRState *ir, int start, int end, int32_t vr)
+{
+  int def = -1, last_in_use = -1, out_uses = 0;
   for (int i = 0; i < ir->next_instruction_index; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
-    int is_def = 0, is_use = 0;
+    int is_def = 0, is_use = 0, bad_liveout = 0;
     for (int k = 0; k < 4; k++)
     {
       IROperand o;
-      if (k == 0)
-      {
-        if (!irop_config[q->op].has_dest)
-          continue;
-        o = tcc_ir_op_get_dest(ir, q);
-      }
-      else if (k == 1)
-      {
-        if (!irop_config[q->op].has_src1)
-          continue;
-        o = tcc_ir_op_get_src1(ir, q);
-      }
-      else if (k == 2)
-      {
-        if (!irop_config[q->op].has_src2)
-          continue;
-        o = tcc_ir_op_get_src2(ir, q);
-      }
-      else
-      {
-        if (!ir_op_has(q->op, IROP_A_SLOT3))
-          continue;
-        o = ir->iroperand_pool[q->operand_base + 3];
-      }
+      if (!mx_slot(ir, q, k, &o))
+        continue;
       if (irop_get_vreg(o) != vr)
         continue;
+      if (irop_get_tag(o) != IROP_TAG_VREG || o.is_lval || irop_is_llocal(o) || irop_is_sym(o) || o.is_complex ||
+          q->op == TCCIR_OP_LEA)
+        bad_liveout = 1;
       if (k == 0 && irop_dest_defines_vreg(o))
         is_def = 1;
       else
@@ -907,8 +805,15 @@ static int mx_temp_local(TCCIRState *ir, int start, int end, int32_t vr)
     }
     if (!is_def && !is_use)
       continue;
-    if (i < start || i > end)
+    if (i < start)
       return 0;
+    if (i > end)
+    {
+      if (is_def || bad_liveout)
+        return 0;
+      out_uses = 1;
+      continue;
+    }
     if (is_def)
     {
       if (def >= 0 || is_use)
@@ -919,15 +824,63 @@ static int mx_temp_local(TCCIRState *ir, int start, int end, int32_t vr)
     {
       if (def < 0)
         return 0;
-      last_use = i;
+      last_in_use = i;
     }
+    if (out_uses && bad_liveout)
+      return 0;
   }
   if (def < 0)
     return 0;
-  for (int i = def + 1; i <= last_use; i++)
+  if (out_uses)
+  {
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, vr))
+      return 0;
+    /* Re-verify every mention in [start..end] is a plain non-lval value op
+     * in case out_uses wasn't set yet when [start..end] was scanned. */
+    for (int i = start; i <= end; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      if (q->op == TCCIR_OP_NOP)
+        continue;
+      for (int k = 0; k < 4; k++)
+      {
+        IROperand o;
+        if (mx_slot(ir, q, k, &o) && irop_get_vreg(o) == vr &&
+            (irop_get_tag(o) != IROP_TAG_VREG || o.is_lval || irop_is_llocal(o) || irop_is_sym(o) || o.is_complex ||
+             q->op == TCCIR_OP_LEA))
+          return 0;
+      }
+    }
+  }
+  for (int i = def + 1; i <= last_in_use; i++)
     if (ir->compact_instructions[i].is_jump_target)
       return 0;
-  return 1;
+  return out_uses ? 2 : 1;
+}
+
+static void mx_rewrite_vreg_from(TCCIRState *ir, int start, int32_t old_vr, int32_t new_vr)
+{
+  for (int i = start; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    for (int k = 0; k < 4; k++)
+    {
+      IROperand o;
+      if (!mx_slot(ir, q, k, &o) || irop_get_vreg(o) != old_vr)
+        continue;
+      irop_set_vreg(&o, new_vr);
+      if (k == 0)
+        tcc_ir_set_dest(ir, i, o);
+      else if (k == 1)
+        tcc_ir_set_src1(ir, i, o);
+      else if (k == 2)
+        tcc_ir_set_src2(ir, i, o);
+      else
+        ir->iroperand_pool[q->operand_base + 3] = o;
+    }
+  }
 }
 
 /* A value read of a vreg (register, or a variable in its slot): what the
@@ -936,17 +889,6 @@ static int mx_value_read(IROperand o)
 {
   int tag = irop_get_tag(o);
   return irop_get_vreg(o) >= 0 && !irop_is_llocal(o) && (tag == IROP_TAG_VREG ? !o.is_lval : tag == IROP_TAG_STACKOFF && o.is_lval);
-}
-
-/* Operand slot K (0 dest, 1 src1, 2 src2, 3 fourth) of Q into *O; 0 if absent. */
-static int mx_slot(TCCIRState *ir, IRQuadCompact *q, int k, IROperand *o)
-{
-  if (k == 0 ? !irop_config[q->op].has_dest
-             : k == 1 ? !irop_config[q->op].has_src1 : k == 2 ? !irop_config[q->op].has_src2 : !ir_op_has(q->op, IROP_A_SLOT3))
-    return 0;
-  *o = k == 0 ? tcc_ir_op_get_dest(ir, q)
-              : k == 1 ? tcc_ir_op_get_src1(ir, q) : k == 2 ? tcc_ir_op_get_src2(ir, q) : ir->iroperand_pool[q->operand_base + 3];
-  return 1;
 }
 
 #define MX_MAX_FWD_READS 4
@@ -1070,12 +1012,39 @@ static void mx_narrow_store_apply(TCCIRState *ir, int s, const int *reads, int n
 
 #define MX_MAX_FWD 8
 
+static int mx_any_branch_targets(TCCIRState *ir, int target)
+{
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if ((q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) &&
+        (int)tcc_ir_op_dest_imm(ir, q) == target)
+      return 1;
+    if (q->op == TCCIR_OP_SWITCH_TABLE)
+    {
+      int tid = (int)tcc_ir_op_src2_imm(ir, q);
+      if (tid >= 0 && tid < ir->num_switch_tables)
+      {
+        TCCIRSwitchTable *tb = &ir->switch_tables[tid];
+        if (tb->default_target == target)
+          return 1;
+        for (int j = 0; j < tb->num_entries; j++)
+          if (tb->targets[j] == target)
+            return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 static int mx_unroll(TCCIRState *ir, int start, int end)
 {
   /* Structure: [start..end] ends in the only backward jump, to its first
    * instruction; nothing else enters or leaves except forward jumps/exits. */
   if (end <= start || end - start > SSA_UNROLL_MAX_SPAN)
     return 0;
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0; /* an asm goto or a switch enters past the constants above */
   IRQuadCompact *eq = &ir->compact_instructions[end];
   if (eq->op != TCCIR_OP_JUMP || next_real(ir, (int)tcc_ir_op_dest_imm(ir, eq), end) != next_real(ir, start, end))
     return 0;
@@ -1123,9 +1092,11 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
       if (tb->targets[tj] >= start && tb->targets[tj] <= end)
         return 0;
   }
+  if (tcc_ir_hidden_entry(ir, start, end))
+    return 0; /* `goto *p` or an asm goto may enter */
   MxEsc esc;
   mx_collect_escaped(ir, &esc);
-  int trips = mx_walk(ir, start, end, 0, &esc);
+  int trips = mx_walk(ir, start, end, 0, &esc, NULL);
   if (trips < 2 || trips > MX_MAX_TRIP || trips * real > MX_MAX_TOTAL)
     return 0;
 
@@ -1145,11 +1116,10 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
     fwd_s[nfwd++] = i;
   }
 
-  /* Every TEMP the body defines must be private to one iteration: it gets a
-   * fresh vreg in every copy but the first (straight-line copies of one
-   * TEMP def are exactly the multi-def shape SSA mis-folds). */
-  int32_t rn_old[MX_MAX_RENAME];
-  int rn_count = 0;
+  /* Every TEMP the body defines must stay private to one iteration (`cls == 1`),
+   * or be a single-def value read past the exit (`cls == 2`, made a VAR). */
+  int32_t rn_old[MX_MAX_RENAME], live_old[MX_MAX_RENAME], live_new[MX_MAX_RENAME];
+  int rn_count = 0, live_count = 0;
   for (int i = start; i <= end; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -1162,12 +1132,35 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
     int seen = 0;
     for (int r = 0; r < rn_count; r++)
       seen |= rn_old[r] == vr;
+    for (int r = 0; r < live_count; r++)
+      seen |= live_old[r] == vr;
     if (seen)
       continue;
-    if (rn_count >= MX_MAX_RENAME || !mx_temp_local(ir, start, end, vr))
+    int cls = mx_temp_classify(ir, start, end, vr);
+    if (cls == 0)
       return 0;
-    rn_old[rn_count++] = vr;
+    if (cls == 2)
+    {
+      if (live_count >= MX_MAX_RENAME)
+        return 0;
+      live_old[live_count++] = vr;
+    }
+    else
+    {
+      if (rn_count >= MX_MAX_RENAME)
+        return 0;
+      rn_old[rn_count++] = vr;
+    }
   }
+
+  for (int r = 0; r < live_count; r++)
+  {
+    live_new[r] = tcc_ir_vreg_alloc_var(ir);
+    if (live_new[r] < 0)
+      return 0;
+  }
+  for (int r = 0; r < live_count; r++)
+    mx_rewrite_vreg_from(ir, start, live_old[r], live_new[r]);
 
   for (int f = 0; f < nfwd; f++)
     mx_narrow_store_apply(ir, fwd_s[f], fwd_r[f], fwd_n[f]);
@@ -1178,7 +1171,7 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
     if (insert_instr_at(ir, end + 1, TCCIR_OP_NOP, (IROperand){0}, (IROperand){0}, (IROperand){0}) < 0)
       return 1; /* the forwarding above already changed the (still correct) loop */
 
-  for (int k = 1; k < trips; k++)
+  for (int k = trips - 1; k >= 1; k--)
   {
     int32_t rn_new[MX_MAX_RENAME];
     for (int r = 0; r < rn_count; r++)
@@ -1232,9 +1225,15 @@ static int mx_unroll(TCCIRState *ir, int start, int end)
         ir->compact_instructions[t].is_jump_target = 1;
     }
   }
-  /* The back edge is gone from every copy (the last one never took it). */
+  /* The back edge is gone from every copy (the last one never took it), and
+   * no external jump targets START. */
   ir->compact_instructions[end].op = TCCIR_OP_NOP;
-  mx_walk(ir, start, end + extra, 1, &esc);
+  ir->compact_instructions[start].is_jump_target = 0;
+  int cleared_exit = -1;
+  mx_walk(ir, start, end + extra, 1, &esc, &cleared_exit);
+  if (cleared_exit >= 0 && cleared_exit < ir->next_instruction_index &&
+      !mx_any_branch_targets(ir, cleared_exit))
+    ir->compact_instructions[cleared_exit].is_jump_target = 0;
   tcc_ir_frame_scope_widen(ir, start, end + extra);
   LOG_LOOP_OPT("loop_unroll_midexit: loop [%d..%d] unrolled x%d", start, end, trips);
   return 1;

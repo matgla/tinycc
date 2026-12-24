@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "ir.h"
@@ -65,6 +75,14 @@ static LdInfo *ld_slot(LdState *st, int kind, int pos)
   return NULL;
 }
 
+/* An access of OP's width covers the whole of VAR number POS. */
+static int ld_covers_var(TCCIRState *ir, IROperand op, int pos)
+{
+  IRLiveInterval *li = tcc_ir_try_get_live_interval(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_VAR, pos));
+  const int wide = li && (li->is_llong || li->is_double);
+  return irop_get_btype(op) == (wide ? IROP_BTYPE_INT64 : IROP_BTYPE_INT32);
+}
+
 /* Returns 0 when the operand's value is unknown. */
 static int ld_resolve(TCCIRState *ir, LdState *st, IROperand op, LdInfo *out)
 {
@@ -86,6 +104,8 @@ static int ld_resolve(TCCIRState *ir, LdState *st, IROperand op, LdInfo *out)
       *out = (LdInfo){.kind = LD_LEA_VAR, .target = pos};
       return 1;
     }
+    if (!ld_covers_var(ir, op, pos))
+      return 0;
     *out = st->var_state[pos];
     return out->kind != LD_UNKNOWN;
   }
@@ -103,7 +123,7 @@ static int ld_resolve(TCCIRState *ir, LdState *st, IROperand op, LdInfo *out)
     return out->kind != LD_UNKNOWN;
   }
 
-  if (slot->kind != LD_LEA_VAR || slot->target >= LD_MAX_VARS)
+  if (slot->kind != LD_LEA_VAR || slot->target >= LD_MAX_VARS || !ld_covers_var(ir, op, slot->target))
     return 0;
   *out = st->var_state[slot->target];
   return out->kind != LD_UNKNOWN;
@@ -112,6 +132,18 @@ static int ld_resolve(TCCIRState *ir, LdState *st, IROperand op, LdInfo *out)
 /* Returns 0 when the instruction breaks the linear walk and it must bail. */
 static int ld_step(TCCIRState *ir, LdState *st, IRQuadCompact *q)
 {
+  if (q->op != TCCIR_OP_NOP && irop_config[q->op].has_dest &&
+      tcc_ir_operand_names_volatile_var(ir, tcc_ir_op_get_dest(ir, q)))
+  {
+    int kind, pos;
+    if (ld_decode_vreg(tcc_ir_op_get_dest(ir, q), &kind, &pos))
+    {
+      LdInfo *slot = ld_slot(st, kind, pos);
+      if (slot)
+        *slot = (LdInfo){0};
+    }
+    return 1;
+  }
   int op = q->op;
 
   switch (op) {
@@ -156,6 +188,8 @@ static int ld_step(TCCIRState *ir, LdState *st, IRQuadCompact *q)
       IROperand dest = tcc_ir_op_get_dest(ir, q);
       IROperand src1 = tcc_ir_op_get_src1(ir, q);
       int d_kind, d_pos, s_kind, s_pos;
+      if (ld_decode_vreg(src1, &s_kind, &s_pos) && s_kind == TCCIR_VREG_TYPE_VAR && s_pos < LD_MAX_VARS)
+        st->var_addrtaken[s_pos / 8] |= (uint8_t)(1u << (s_pos % 8));
       if (!ld_decode_vreg(dest, &d_kind, &d_pos))
         return 1;
       LdInfo *dslot = ld_slot(st, d_kind, d_pos);
@@ -221,7 +255,7 @@ static int ld_step(TCCIRState *ir, LdState *st, IRQuadCompact *q)
         if (ld_decode_vreg(dest, &d_kind, &d_pos) &&
             d_kind == TCCIR_VREG_TYPE_VAR && d_pos < LD_MAX_VARS) {
           LdInfo v;
-          if (ld_resolve(ir, st, src1, &v))
+          if (ld_covers_var(ir, dest, d_pos) && ld_resolve(ir, st, src1, &v))
             st->var_state[d_pos] = v;
           else
             st->var_state[d_pos] = (LdInfo){0};
@@ -236,7 +270,7 @@ static int ld_step(TCCIRState *ir, LdState *st, IRQuadCompact *q)
           LdInfo *aslot = ld_slot(st, d_kind, d_pos);
           if (aslot && aslot->kind == LD_LEA_VAR && aslot->target < LD_MAX_VARS) {
             LdInfo v;
-            if (ld_resolve(ir, st, src1, &v))
+            if (ld_covers_var(ir, dest, aslot->target) && ld_resolve(ir, st, src1, &v))
               st->var_state[aslot->target] = v;
             else
               st->var_state[aslot->target] = (LdInfo){0};
@@ -332,7 +366,11 @@ static int ld_first_iter_prove(TCCIRState *ir, int test_idx, int jumpif_idx)
   /* ~18 KB: a stack local here overflows the 32 KB target process stack. */
   LdState *st = tcc_malloc(sizeof(*st));
   memset(st, 0, sizeof(*st));
-  int ok = ld_walk_linear_to(ir, st, jumpif_idx);
+  /* A call writes what a nested function captures as well as what `&v` reaches. */
+  for (int v = 0; v < ir->next_local_variable && v < LD_MAX_VARS; v++)
+    if (tcc_ir_vreg_flag_addrtaken_get(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_VAR, v)))
+      st->var_addrtaken[v / 8] |= (uint8_t)(1u << (v % 8));
+  int ok = !tcc_ir_calls_returns_twice(ir) && ld_walk_linear_to(ir, st, jumpif_idx);
   int taken = ok ? ld_eval_branch(ir, st, test_idx, jumpif_idx) : -1;
   tcc_free(st);
 
@@ -370,6 +408,34 @@ static void ld_nop_fallthrough_jumps(TCCIRState *ir)
 
 /* The header must test-and-exit within this many instructions of its start. */
 #define FIE_EXIT_TEST_LOOKAHEAD 6
+
+/* Whether the code at T may still use the flags it is entered with. */
+static int fie_flags_read(TCCIRState *ir, int t)
+{
+  for (int steps = 0; t >= 0 && t < ir->next_instruction_index && steps <= ir->next_instruction_index; steps++)
+  {
+    switch (ir->compact_instructions[t].op)
+    {
+    case TCCIR_OP_JUMPIF:
+    case TCCIR_OP_SETIF:
+    case TCCIR_OP_SELECT:
+      return 1;
+    case TCCIR_OP_CMP:
+    case TCCIR_OP_TEST_ZERO:
+    case TCCIR_OP_FUNCCALLVAL:
+    case TCCIR_OP_FUNCCALLVOID:
+    case TCCIR_OP_RETURNVALUE:
+    case TCCIR_OP_RETURNVOID:
+      return 0;
+    case TCCIR_OP_JUMP:
+      t = (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[t]);
+      break;
+    default:
+      t++;
+    }
+  }
+  return 1;
+}
 
 /* Returns 1 if the loop was eliminated. `member` is num_blocks caller scratch. */
 static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
@@ -409,7 +475,10 @@ static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
       continue;
     }
     if (q->op == TCCIR_OP_JUMPIF) {
-      if (test_idx < 0)
+      int above = i - 1;
+      while (above >= 0 && ir->compact_instructions[above].op == TCCIR_OP_NOP)
+        above--;
+      if (test_idx < 0 || above != test_idx)
         return 0;
       int64_t dest_imm = tcc_ir_op_dest_imm(ir, q);
       int target = (int)dest_imm;
@@ -434,14 +503,16 @@ static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   tcc_ir_set_dest(ir, jumpif_idx, exit_dest);
 
   /* The header code ahead of the exit test runs exactly once before the
-   * exit is taken: keep it, drop the compare and the rest of the loop. */
+   * exit is taken: keep it, and drop the rest of the loop -- the compare too,
+   * unless its flags are read beyond the exit. */
+  const int keep_test = fie_flags_read(ir, (int)irop_get_imm64_ex(ir, exit_dest));
   for (int b = 0; b < cfg->num_blocks; b++) {
     if (!member[b])
       continue;
     for (int i = cfg->blocks[b].start_idx; i < cfg->blocks[b].end_idx; i++) {
       if (i == jumpif_idx)
         continue;
-      if (b == header_b && i < jumpif_idx && i != test_idx)
+      if (b == header_b && i < jumpif_idx && (i != test_idx || keep_test))
         continue;
       ir->compact_instructions[i].op = TCCIR_OP_NOP;
     }
@@ -449,42 +520,19 @@ static int fie_try_candidate(TCCIRState *ir, IRCFG *cfg, int header_b,
   return 1;
 }
 
+static int fie_cand_step(TCCIRState *ir, IRCFG *cfg, const FieCand *cand,
+                         uint8_t *member, int *out_stop_pass, int *out_repeat)
+{
+  if (!fie_try_candidate(ir, cfg, cand->header_b, cand->latch_b, member))
+    return 0;
+  /* Stop at the first elimination: the rewrite invalidates this CFG. */
+  *out_stop_pass = 1;
+  *out_repeat = 1;
+  return 1;
+}
+
 int ssa_opt_first_iter_exit(TCCIRState *ir)
 {
-  if (!ir || ir->next_instruction_index == 0)
-    return 0;
-  if (!tcc_ir_cfg_flat_has_backedge(ir))
-    return 0;
-
-  int total = 0;
-  for (int pass = 0; pass < SSA_FIRST_ITER_EXIT_MAX_PASSES; pass++) {
-    IRCFG *cfg = tcc_ir_cfg_build(ir);
-    if (!cfg || cfg->num_blocks <= 1) {
-      tcc_ir_cfg_free(cfg);
-      break;
-    }
-    tcc_ir_cfg_compute_dominators(cfg);
-
-    /* Dominance-verified back-edges latch->header, tried smallest-first. */
-    int nc;
-    FieCand *cands = fie_collect_cands(cfg, &nc);
-
-    /* Stop at the first elimination: the rewrite invalidates this CFG. */
-    int fired = 0;
-    if (nc > 0) {
-      uint8_t *member = tcc_malloc((size_t)cfg->num_blocks);
-      for (int i = 0; i < nc && !fired; i++)
-        fired = fie_try_candidate(ir, cfg, cands[i].header_b,
-                                  cands[i].latch_b, member);
-      tcc_free(member);
-    }
-    tcc_free(cands);
-    tcc_ir_cfg_free(cfg);
-
-    if (!fired)
-      break;
-    total++;
-    ld_nop_fallthrough_jumps(ir);
-  }
-  return total;
+  return fie_run_cands(ir, SSA_FIRST_ITER_EXIT_MAX_PASSES, fie_cand_step,
+                       ld_nop_fallthrough_jumps);
 }

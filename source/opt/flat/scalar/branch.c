@@ -12,7 +12,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -703,6 +713,43 @@ const IROptGen branch_gens[] = {
 
 const int branch_gens_count = sizeof(branch_gens) / sizeof(branch_gens[0]);
 
+/* is_jump_target is not re-derived yet: a switch table's and a label's targets
+ * are unmarked, and a NOP-ed join may have lost its mark. */
+static void setif_mark_targets(TCCIRState *ir)
+{
+  const int n = ir->next_instruction_index;
+  /* only a computed goto or an asm goto enters at a label no jump names */
+  int by_label = ir->func_has_asm_goto;
+  for (int i = 0; i < n; i++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    by_label |= q->op == TCCIR_OP_IJUMP;
+    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
+      continue;
+    const int t = (int)tcc_ir_op_dest_imm(ir, q);
+    if (t >= 0 && t < n)
+      ir->compact_instructions[t].is_jump_target = 1;
+  }
+  for (int i = 0; i < ir->num_switch_tables; i++)
+  {
+    const TCCIRSwitchTable *t = &ir->switch_tables[i];
+    if (t->default_target >= 0 && t->default_target < n)
+      ir->compact_instructions[t->default_target].is_jump_target = 1;
+    for (int k = 0; t->targets && k < t->num_entries; k++)
+      if (t->targets[k] >= 0 && t->targets[k] < n)
+        ir->compact_instructions[t->targets[k]].is_jump_target = 1;
+  }
+  if (!by_label)
+    return;
+  tcc_ir_label_sync(ir);
+  for (int k = 0; k < ir->label_count; k++)
+  {
+    const int at = ir->label_pos[IR_LABEL_WORDS * k + 1];
+    if (at >= 0 && at < n)
+      ir->compact_instructions[at].is_jump_target = 1;
+  }
+}
+
 /* Index of a VAR or TEMP in one array covering both, or -1. */
 static int paired_index(const TCCIRState *ir, int32_t vr)
 {
@@ -768,6 +815,7 @@ static int setif_paired_fuse(TCCIRState *ir)
   const int n = ir->next_instruction_index;
   const int nv = ir->next_local_variable, nt = ir->next_temporary_variable;
   uint8_t *unpaired = tcc_mallocz((size_t)(nv + nt + 1));
+  setif_mark_targets(ir);
   for (int u = 0; u < n; u++)
   {
     const IRQuadCompact *q = &ir->compact_instructions[u];
@@ -852,7 +900,7 @@ static int setif_paired_fuse(TCCIRState *ir)
  * costs the branch nothing.  This is the shape the Zig C backend's struct
  * copies leave everywhere: `t14 = (*t1)` bounds-check quartets carry the
  * copy's STOREs between the SETIF and the TEST_ZERO. */
-static int setif_window_op_ok(const IRQuadCompact *q)
+static int setif_window_op_ok(TCCIRState *ir, const IRQuadCompact *q)
 {
   if (q->is_jump_target)
     return 0;
@@ -861,6 +909,17 @@ static int setif_window_op_ok(const IRQuadCompact *q)
    * only ever feeds a SWITCH_TABLE dispatch. */
   if (op == TCCIR_OP_BLOCK_COPY || op == TCCIR_OP_SWITCH_LOAD)
     return 0;
+  /* A 64-bit ADD/SUB cannot be emitted without the flags: thumb_emit_data_processing_mop64
+   * lowers it to ADDS/ADC or SUBS/SBC so the carry reaches the high word.  The
+   * opcode carries no IR_HZ_FLAGS_SET (a 32-bit ADD is flag-safe through
+   * flags_safe()), so the hazard bits do not see it and the window gate must. */
+  if (op == TCCIR_OP_ADD || op == TCCIR_OP_SUB)
+  {
+    if (irop_get_btype(tcc_ir_op_get_dest(ir, q)) == IROP_BTYPE_INT64 ||
+        irop_get_btype(tcc_ir_op_get_src1(ir, q)) == IROP_BTYPE_INT64 ||
+        irop_get_btype(tcc_ir_op_get_src2(ir, q)) == IROP_BTYPE_INT64)
+      return 0;
+  }
   if (ir_op_has(op, IR_HZ_FLAGS_SET) || ir_op_has(op, IR_HZ_FLAGS_READ) ||
       ir_op_has(op, IR_HZ_BRANCH) || ir_op_has(op, IR_HZ_RETURN) ||
       ir_op_has(op, IR_HZ_CALL) || ir_op_has(op, IR_HZ_CALL_PARAM) ||
@@ -885,7 +944,11 @@ static int setif_window_op_ok(const IRQuadCompact *q)
  * instructions, so the counts stay at or above the truth and later
  * candidates err on the side of declining. */
 typedef struct {
-  uint8_t *touches;   /* src-slot mentions (any operand form) */
+  /* uint32_t, not narrower: the fuse below accepts a carrier only when it is
+   * read exactly once, and a counter that wraps would read back as one — a
+   * uint8_t counts 257 reads of a carrier as 1 and lets the SETIF that is
+   * its only definition be NOPed while 256 reads remain. */
+  uint32_t *touches; /* src-slot mentions (any operand form) */
   uint16_t *plain_defs; /* dests that define the vreg as a value */
   uint16_t *bad_defs; /* dests naming the vreg in any other form (write-through, ...) */
 } SetifWindowCounts;
@@ -894,7 +957,7 @@ static void setif_window_count(TCCIRState *ir, SetifWindowCounts *c)
 {
   const int n = ir->next_instruction_index;
   const int nv = ir->next_local_variable + ir->next_temporary_variable + 1;
-  c->touches = tcc_mallocz(nv);
+  c->touches = tcc_mallocz(nv * sizeof(uint32_t));
   c->plain_defs = tcc_mallocz(nv * sizeof(uint16_t));
   c->bad_defs = tcc_mallocz(nv * sizeof(uint16_t));
   for (int u = 0; u < n; u++)
@@ -963,6 +1026,7 @@ static int setif_window_fuse(TCCIRState *ir)
   int changes = 0;
   SetifWindowCounts cnt = {NULL, NULL, NULL};
   int counts_ready = 0;
+  setif_mark_targets(ir);
   for (int i = 0; i + 1 < n; i++)
   {
     if (ir->compact_instructions[i].op != TCCIR_OP_CMP)
@@ -1038,7 +1102,7 @@ static int setif_window_fuse(TCCIRState *ir)
           if (d == vrs[v])
             ok = 0;
       }
-      if (!ok || !setif_window_op_ok(q))
+      if (!ok || !setif_window_op_ok(ir, q))
         break;
     }
     if (!ok || ti < 0)
@@ -1097,6 +1161,20 @@ static int setif_window_fuse(TCCIRState *ir)
       continue;
     if (new_tok < 0)
       continue;
+    /* The backend's 64-bit EQ/NE compare looks for its consumer right behind
+     * it, past copies only. */
+    if ((new_tok == TOK_EQ || new_tok == TOK_NE) &&
+        irop_get_btype(tcc_ir_op_get_src1(ir, &ir->compact_instructions[i])) == IROP_BTYPE_INT64)
+    {
+      int other = 0;
+      for (int k = si + 1; k < ti; k++)
+      {
+        const int op = ir->compact_instructions[k].op;
+        other |= op != TCCIR_OP_NOP && op != TCCIR_OP_ASSIGN;
+      }
+      if (other)
+        continue;
+    }
 
     tcc_ir_set_src1(ir, ji, irop_make_imm32(-1, new_tok, irop_get_btype(jump_src1)));
     setif_q->op = TCCIR_OP_NOP;

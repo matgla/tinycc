@@ -3,9 +3,19 @@
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
- *  This library is free software; you can redistribute it and/or modify it
- *  under the terms of the GNU Lesser General Public License as published by
- *  the Free Software Foundation.
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -74,6 +84,12 @@ static int sd_check_case_body(TCCIRState *ir, int target,
   int tag = src.tag;
   if (tag != IROP_TAG_IMM32 && tag != IROP_TAG_SYMREF)
     return 1;
+#if PTR_SIZE == 8
+  /* The table holds 32-bit words with R_ARM_ABS32 entries for symbols: an
+   * LP64 address fits neither. */
+  if (tag == IROP_TAG_SYMREF)
+    return 1;
+#endif
   if (src.is_lval || irop_is_llocal(src))
     return 1;
 
@@ -411,6 +427,13 @@ int tcc_ir_opt_switch_to_data(TCCIRState *ir)
       common_dbt = irop_get_btype(tcc_ir_op_get_dest(ir, &ir->compact_instructions[join_load_idx]));
       common_dest_unsigned = tcc_ir_op_get_dest(ir, &ir->compact_instructions[join_load_idx]).is_unsigned;
     }
+
+#if PTR_SIZE == 8
+    /* 32-bit table words: a 64-bit value (a long phi) would need its own
+     * width and extension. */
+    if (common_dbt == IROP_BTYPE_INT64 || common_dbt == IROP_BTYPE_FUNC)
+      continue;
+#endif
 
     /* SWITCH_LOAD falls through to what follows the dispatch.  With the
      * dispatch ahead of the bodies (switch_head.c) that is a case body, not

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /*
@@ -173,7 +183,7 @@ static int cfw_copy_helper_align(TCCIRState *ir, IRQuadCompact *call)
   if (irop_get_tag(callee) != IROP_TAG_SYMREF)
     return 0;
   Sym *sym = irop_get_sym_ex(ir, callee);
-  const char *name = sym ? get_tok_str(sym->v, NULL) : NULL;
+  const char *name = ir_opt_helper_table_name(sym);
   for (unsigned k = 0; name && k < sizeof names / sizeof names[0]; k++)
     if (!strcmp(name, names[k]))
     {
@@ -532,6 +542,41 @@ static int cfw_escaped(Cfw *c, int lo, int hi)
   return 0;
 }
 
+/* Could instruction j's destination write D [dlo, dhi) or what S names? */
+static int cfw_dest_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int slo, int shi, int ptr_like,
+                             int ptr_frame)
+{
+  TCCIRState *ir = c->ir;
+  IRQuadCompact *q = &ir->compact_instructions[j];
+  if (!irop_config[q->op].has_dest)
+    return 0;
+  IROperand d = tcc_ir_op_get_dest(ir, q);
+  if (irop_dest_defines_vreg(d))
+  {
+    /* A variable's own slot: S's vreg redefined, or a home S may point to. */
+    const int32_t vr = irop_get_vreg(d);
+    if (vr == src->vr)
+      return 1;
+    if (!ptr_like || TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
+      return 0;
+    IRLiveInterval *li = tcc_ir_get_live_interval(ir, vr);
+    return !li || li->addrtaken;
+  }
+  int off;
+  int r = cfw_frame_mem(c, d, &off);
+  if (r == 0)
+    return 0;
+  if (r < 0)
+    return ptr_like;
+  int w = cfw_width(d);
+  const int end = off + (w > 0 ? w : 4);
+  if (off < dhi && dlo < end)
+    return 1;
+  if (src->is_frame && off < shi && slo < end)
+    return 1;
+  return ptr_frame && cfw_escaped(c, off, end);
+}
+
 /* Could instruction j write D [dlo, dhi) or what S names? */
 /* -fyasc-facts: does call J write D [dlo, dhi) or frame S through a frame
    address handed to a parameter that does not escape (and may write)? */
@@ -613,6 +658,7 @@ static int cfw_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int 
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
   case TCCIR_OP_FADD:
   case TCCIR_OP_FSUB:
   case TCCIR_OP_FMUL:
@@ -653,6 +699,11 @@ static int cfw_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int 
     return ptr_like;
   case TCCIR_OP_FUNCCALLVOID:
   case TCCIR_OP_FUNCCALLVAL:
+    /* A call's result may be written straight into a frame slot (or a
+     * pointer S's home): its destination can overwrite D or S.  Check it
+     * before any early return below, the copy-helper one included. */
+    if (cfw_dest_clobbers(c, j, dlo, dhi, src, slo, shi, ptr_like, ptr_frame))
+      return 1;
     if (c->copy_len[j] > 0 && c->copy_param[3 * j] >= 0)
     {
       IROperand dst = tcc_ir_op_get_src1(ir, &ir->compact_instructions[c->copy_param[3 * j]]);
@@ -707,32 +758,7 @@ static int cfw_clobbers(Cfw *c, int j, int dlo, int dhi, const CfwSrc *src, int 
   default:
     return 1;
   }
-  if (!irop_config[op].has_dest)
-    return 0;
-  IROperand d = tcc_ir_op_get_dest(ir, q);
-  if (irop_dest_defines_vreg(d))
-  {
-    /* A variable's own slot: S's vreg redefined, or a home S may point to. */
-    const int32_t vr = irop_get_vreg(d);
-    if (vr == src->vr)
-      return 1;
-    if (!ptr_like || TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP)
-      return 0;
-    IRLiveInterval *li = tcc_ir_get_live_interval(ir, vr);
-    return !li || li->addrtaken;
-  }
-  int r = cfw_frame_mem(c, d, &off);
-  if (r == 0)
-    return 0;
-  if (r < 0)
-    return ptr_like;
-  int w = cfw_width(d);
-  const int end = off + (w > 0 ? w : 4);
-  if (off < dhi && dlo < end)
-    return 1;
-  if (src->is_frame && off < shi && slo < end)
-    return 1;
-  return ptr_frame && cfw_escaped(c, off, end);
+  return cfw_dest_clobbers(c, j, dlo, dhi, src, slo, shi, ptr_like, ptr_frame);
 }
 
 /* A symbol S's pool entry at `k` further. */
@@ -1107,6 +1133,37 @@ static void cfw_mark_cover(Cfw *c, int ci, int lo, int len, uint8_t *cover, int8
   tcc_free(pad);
 }
 
+/* Could the copy helper CALL `j`, which reads S+k as its source, write bytes
+ * of that source? Forwarding a read of D to S moves the source of `j` to S+k:
+ * when its destination overlaps that range the helper's result is not defined
+ * (memcpy), and the forwarded read sees bytes the copy wrote.  memmove is
+ * defined for overlap, so it never clashes. */
+static int cfw_copy_src_clash(Cfw *c, int j, const CfwSrc *src, int k)
+{
+  TCCIRState *ir = c->ir;
+  IRQuadCompact *q = &ir->compact_instructions[j];
+  Sym *callee = tcc_ir_op_src1_sym(ir, q);
+  const char *cname = ir_opt_helper_table_name(callee);
+  if (cname && strstr(cname, "memmove"))
+    return 0;
+  if (c->copy_param[3 * j] < 0)
+    return 1;
+  const int len = c->copy_len[j];
+  int off;
+  if (cfw_frame_addr(c, tcc_ir_op_get_src1(ir, &ir->compact_instructions[c->copy_param[3 * j]]), &off))
+  {
+    /* A frame destination: its bytes and S's (a frame object or a symbol) are
+     * known; a pointer S may point into it only where it escaped. */
+    if (src->is_frame)
+      return off < src->off + k + len && src->off + k < off + len;
+    if (src->is_sym)
+      return 0;
+    return cfw_escaped(c, off, off + len);
+  }
+  /* An unknown destination: the clobber rule for a call with a pointer destination. */
+  return src->is_sym ? !src->rodata : !src->is_frame || (src->esc && src->esc[j]);
+}
+
 /* Try the copy at CALL `ci`.  Returns the number of rewrites. */
 static int cfw_copy(Cfw *c, int ci)
 {
@@ -1258,6 +1315,13 @@ static int cfw_copy(Cfw *c, int ci)
     const int escaped = desc && desc[x->at];
     if (!av || escaped || !where_ok || x->kind == CFA_READ || base_out || x->lo < d || x->hi > d + len ||
         nreads == CFW_MAX_READS)
+    {
+      kept = 1;
+      continue;
+    }
+    /* A copy that reads D as its source: its source moves to S+k, which its own
+     * destination must not overlap. */
+    if (x->kind == CFA_COPY_SRC && cfw_copy_src_clash(c, x->at, &src, x->lo - d))
     {
       kept = 1;
       continue;
@@ -1587,6 +1651,7 @@ static int cfw_touches_unknown(Cfw *c, int i)
   case TCCIR_OP_RBIT:
   case TCCIR_OP_REV:
   case TCCIR_OP_REV16:
+  case TCCIR_OP_REV64:
   case TCCIR_OP_FADD:
   case TCCIR_OP_FSUB:
   case TCCIR_OP_FMUL:
@@ -1779,7 +1844,8 @@ static int cfw_relay(Cfw *c, int ci)
                         ? tcc_ir_op_src1_sym(ir, q)
                         : NULL;
       int off;
-      stop = !found || !callee || !strstr(get_tok_str(callee->v, NULL), "memmove") ||
+      const char *cname = ir_opt_helper_table_name(callee);
+      stop = !found || !cname || !strstr(cname, "memmove") ||
              !cfw_frame_addr(c, tcc_ir_op_get_src1(ir, &ir->compact_instructions[c->copy_param[3 * i]]), &off);
       last = 1; /* no write before it may move: it could read that */
     }

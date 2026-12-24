@@ -3,9 +3,19 @@
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
- *  This library is free software; you can redistribute it and/or
- *  modify it under the terms of the GNU Lesser General Public
- *  License as published by the Free Software Foundation.
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -16,15 +26,25 @@
 #include "opt_dsl_helpers.h"
 #include "opt_dsl_entry.h"
 
-/* OPT_GEN_SSA(name, OP) — opens dispatch fn opt_dsl_dispatch_##name(ctx, i). */
-#define OPT_GEN_SSA(name, op) \
-  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, int i); \
-  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, int i)
+/* OPT_GEN_SSA(name, OP) — opens the body opt_dsl_body_##name(ctx, i); generators call opt_dsl_dispatch_##name. */
+#define OPT_GEN_SSA(name, op)                                                                                          \
+  static int opt_dsl_body_##name(IRSSAOptCtx *ctx, int i);                                                             \
+  static int opt_dsl_dispatch_##name(IRSSAOptCtx *ctx, int i)                                                          \
+  {                                                                                                                    \
+    OPT_DSL_GEN_OFF(name);                                                                                             \
+    return opt_dsl_body_##name(ctx, i);                                                                                \
+  }                                                                                                                    \
+  static int opt_dsl_body_##name(IRSSAOptCtx *ctx, int i)
 
 /* OPT_GEN_FLAT(name, OP) — OPT_GEN_SSA for the flat (pre-SSA) engine (IROptCtx). */
-#define OPT_GEN_FLAT(name, op) \
-  static int opt_dsl_dispatch_##name##_flat(IROptCtx *ctx, int i); \
-  static int opt_dsl_dispatch_##name##_flat(IROptCtx *ctx, int i)
+#define OPT_GEN_FLAT(name, op)                                                                                         \
+  static int opt_dsl_body_##name##_flat(IROptCtx *ctx, int i);                                                         \
+  static int opt_dsl_dispatch_##name##_flat(IROptCtx *ctx, int i)                                                      \
+  {                                                                                                                    \
+    OPT_DSL_GEN_OFF(name);                                                                                             \
+    return opt_dsl_body_##name##_flat(ctx, i);                                                                         \
+  }                                                                                                                    \
+  static int opt_dsl_body_##name##_flat(IROptCtx *ctx, int i)
 
 /* MATCH() opens a rule body: binds ir, q and the guard flag; operands are bound on demand by BIND. */
 #define MATCH() \
@@ -52,27 +72,12 @@
 #define set_src1(v) tcc_ir_set_src1(ir, i, (v))
 #define set_src2(v) tcc_ir_set_src2(ir, i, (v))
 
-/* set_srcN_imm(v, bt) == set_srcN(mk_imm_bt(v, bt)), as one small call per site. */
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src1_imm(TCCIRState *ir, int i, int32_t v, int bt)
-{
-  tcc_ir_set_src1(ir, i, irop_make_imm32(0, v, bt));
-}
-
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src2_imm(TCCIRState *ir, int i, int32_t v, int bt)
-{
-  tcc_ir_set_src2(ir, i, irop_make_imm32(0, v, bt));
-}
-
-/* set_srcN_ref(x) == set_srcN(x) for an lvalue x, passed by address instead of as a 9-byte copy. */
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src1_ref(TCCIRState *ir, int i, const IROperand *v)
-{
-  tcc_ir_set_src1(ir, i, *v);
-}
-
-OPT_DSL_OUTLINE static inline void opt_dsl_set_src2_ref(TCCIRState *ir, int i, const IROperand *v)
-{
-  tcc_ir_set_src2(ir, i, *v);
-}
+/* Out-of-line runtime setters (defined in source/opt/engine/run_gens.c) so
+ * every DSL rule TU does not duplicate static copies. */
+void opt_dsl_set_src1_imm(TCCIRState *ir, int i, int32_t v, int bt);
+void opt_dsl_set_src2_imm(TCCIRState *ir, int i, int32_t v, int bt);
+void opt_dsl_set_src1_ref(TCCIRState *ir, int i, const IROperand *v);
+void opt_dsl_set_src2_ref(TCCIRState *ir, int i, const IROperand *v);
 
 #define set_src1_imm(v, bt) opt_dsl_set_src1_imm(ir, i, (v), (bt))
 #define set_src2_imm(v, bt) opt_dsl_set_src2_imm(ir, i, (v), (bt))

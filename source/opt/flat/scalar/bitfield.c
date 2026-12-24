@@ -1,11 +1,21 @@
 /*
- *  TCC IR - Redundant bitfield insert/extract elimination (flat, pre-SSA)
+ *  TCC IR - Bit-field insert to BFI (flat)
  *
  *  Copyright (c) 2026 Mateusz Stadnik
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -15,6 +25,7 @@
 #include "tccir_operand.h"
 #include "ir.h"
 #include "opt.h"
+#include "opt_range.h"
 #include "opt_utils.h"
 #include "opt_engine.h"
 #include "log.h"
@@ -131,206 +142,6 @@ static int bf_value_fits_unsigned(TCCIRState *ir, IROperand op, int bits, int be
   return (pb >> bits) == 0;
 }
 
-static int bf_make_copy_src(IROperand v, int dest_btype, IROperand *src)
-{
-  if (irop_is_immediate(v) && !irop_is_sym(v))
-  {
-    *src = v;
-    return 1;
-  }
-  if (v.is_lval)
-    return 0;
-  int32_t v_vr = irop_get_vreg(v);
-  if (v_vr < 0)
-    return 0;
-  *src = irop_make_vreg(v_vr, dest_btype);
-  return 1;
-}
-
-static int bf_real_def(TCCIRState *ir, int32_t vr, int before_idx)
-{
-  for (int guard = 0; guard < 64; guard++)
-  {
-    if (vr < 0 || TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP)
-      return -1;
-    int d = tcc_ir_find_defining_instruction(ir, vr, before_idx);
-    if (d < 0)
-      return -1;
-    IRQuadCompact *dq = &ir->compact_instructions[d];
-    if (dq->op != TCCIR_OP_ASSIGN)
-      return d;
-    if (tcc_ir_op_src1_is_lval(ir, dq))
-      return -1;
-    vr = tcc_ir_op_src1_vreg(ir, dq);
-    before_idx = d;
-  }
-  return -1;
-}
-
-int tcc_ir_opt_bitfield_insert_extract(TCCIRState *ir)
-{
-  int n = ir->next_instruction_index;
-  if (n < 3)
-    return 0;
-
-  int changes = 0;
-
-  for (int i = 0; i < n; i++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[i];
-    if (q->op != TCCIR_OP_SHR && q->op != TCCIR_OP_AND)
-      continue;
-
-    if (tcc_ir_op_dest_is_lval(ir, q) || tcc_ir_op_dest_btype(ir, q) != IROP_BTYPE_INT32)
-      continue;
-    int32_t dest_vr = tcc_ir_op_dest_vreg(ir, q);
-    if (dest_vr < 0 || TCCIR_DECODE_VREG_TYPE(dest_vr) != TCCIR_VREG_TYPE_TEMP)
-      continue;
-
-    IROperand sop = tcc_ir_op_get_src1(ir, q);
-    int32_t s_vr = bf_temp_vreg(sop);
-    if (s_vr < 0)
-      continue;
-    int def_or = bf_real_def(ir, s_vr, i);
-    if (def_or < 0)
-      continue;
-    IRQuadCompact *orq = &ir->compact_instructions[def_or];
-
-    int outer_shl = 0;
-    if (q->op == TCCIR_OP_SHR && orq->op == TCCIR_OP_SHL)
-    {
-      IROperand sa = tcc_ir_op_get_src2(ir, orq);
-      uint32_t sav;
-      if (bf_const_u32(ir, sa, &sav))
-      {
-        int av = (int)sav;
-        int32_t iv = tcc_ir_op_src1_is_lval(ir, orq) ? -1 : tcc_ir_op_src1_vreg(ir, orq);
-        if (av >= 1 && av <= 31 && iv >= 0 && TCCIR_DECODE_VREG_TYPE(iv) == TCCIR_VREG_TYPE_TEMP)
-        {
-          int di = bf_real_def(ir, iv, def_or);
-          if (di >= 0 && ir->compact_instructions[di].op == TCCIR_OP_OR)
-          {
-            outer_shl = av;
-            def_or = di;
-            orq = &ir->compact_instructions[di];
-          }
-        }
-      }
-    }
-    if (orq->op != TCCIR_OP_OR)
-      continue;
-
-    IROperand or_a = tcc_ir_op_get_src1(ir, orq);
-    IROperand or_b = tcc_ir_op_get_src2(ir, orq);
-
-    if (q->op == TCCIR_OP_SHR)
-    {
-      IROperand shn = tcc_ir_op_get_src2(ir, q);
-      if (!bf_is_const(ir, shn))
-        continue;
-      int b = (int)irop_get_imm64_ex(ir, shn);
-      if (b < 1 || b > 31)
-        continue;
-      if (outer_shl > b)
-        continue;
-      int s_eff = b - outer_shl;
-      int w = 32 - b;
-      if (w < 1 || w > 31)
-        continue;
-      uint32_t field_window = ((1u << w) - 1) << s_eff;
-
-      for (int trial = 0; trial < 2; trial++)
-      {
-        IROperand high = trial ? or_b : or_a;
-        IROperand low = trial ? or_a : or_b;
-
-        uint32_t low_bits;
-        if (!bf_possible_bits(ir, low, def_or, &low_bits))
-          continue;
-        if ((low_bits & field_window) != 0)
-          continue;
-
-        IROperand v;
-        if (s_eff == 0)
-        {
-          v = high;
-        }
-        else
-        {
-          int32_t h_vr = bf_temp_vreg(high);
-          if (h_vr < 0)
-            continue;
-          int def_shl = bf_real_def(ir, h_vr, def_or);
-          if (def_shl < 0)
-            continue;
-          IRQuadCompact *shlq = &ir->compact_instructions[def_shl];
-          if (shlq->op != TCCIR_OP_SHL)
-            continue;
-          IROperand shl_n = tcc_ir_op_get_src2(ir, shlq);
-          if (!bf_is_const(ir, shl_n))
-            continue;
-          if ((int)irop_get_imm64_ex(ir, shl_n) != s_eff)
-            continue;
-          v = tcc_ir_op_get_src1(ir, shlq);
-        }
-
-        if (!bf_value_fits_unsigned(ir, v, w, def_or))
-          continue;
-
-        IROperand new_src;
-        if (!bf_make_copy_src(v, IROP_BTYPE_INT32, &new_src))
-          continue;
-
-        q->op = TCCIR_OP_ASSIGN;
-        tcc_ir_set_src1(ir, i, new_src);
-        tcc_ir_set_src2_none(ir, i);
-        LOG_BITFIELD("@%d: ((V SHL %d) | low) extract folded to field value (a=%d b=%d w=%d)", i, s_eff, outer_shl,
-                     b, w);
-        changes++;
-        break;
-      }
-    }
-    else
-    {
-      IROperand mop = tcc_ir_op_get_src2(ir, q);
-      if (!bf_is_const(ir, mop))
-        continue;
-      uint32_t m = (uint32_t)irop_get_imm64_ex(ir, mop);
-      if (m == 0 || m == 0xffffffffu)
-        continue;
-
-      for (int trial = 0; trial < 2; trial++)
-      {
-        IROperand lowpart = trial ? or_b : or_a;
-        IROperand other = trial ? or_a : or_b;
-
-        uint32_t low_bits, other_bits;
-        if (!bf_possible_bits(ir, lowpart, def_or, &low_bits))
-          continue;
-        if ((low_bits & ~m) != 0)
-          continue;
-        if (!bf_possible_bits(ir, other, def_or, &other_bits))
-          continue;
-        if ((other_bits & m) != 0)
-          continue;
-
-        IROperand new_src;
-        if (!bf_make_copy_src(lowpart, IROP_BTYPE_INT32, &new_src))
-          continue;
-
-        q->op = TCCIR_OP_ASSIGN;
-        tcc_ir_set_src1(ir, i, new_src);
-        tcc_ir_set_src2_none(ir, i);
-        LOG_BITFIELD("@%d: (OR@%d) & %#x folded to low field value", i, def_or, m);
-        changes++;
-        break;
-      }
-    }
-  }
-
-  return changes;
-}
-
 /* Must run before tcc_ir_barrel_shift_fusion (which would fold the SHL into the OR). */
 static int bf_thumb_modified_imm_ok(uint32_t imm)
 {
@@ -405,6 +216,12 @@ int tcc_ir_opt_bitfield_insert_to_bfi(TCCIRState *ir)
       if (word_op.is_lval || !irop_has_vreg(word_op))
         continue;
       int32_t word_vr = irop_get_vreg(word_op);
+      /* A word whose address is taken can also be written through an alias of
+       * it: a call, a store, inline asm, a block copy or a non-local transfer.
+       * None of those names the word as their destination, so the dest-only
+       * scan below cannot see them; the BFI would then read the word after the
+       * write (docs/bugs/bfi-insert-reads-param-after-store-through-its-address). */
+      int word_addrtaken = tcc_ir_vreg_flag_addrtaken_get(ir, word_vr);
 
       /* Non-increasing gate: skip only when the word is provably field-clear (clear is a DCE'd no-op → BFI regresses). */
       {
@@ -472,6 +289,16 @@ int tcc_ir_opt_bitfield_insert_to_bfi(TCCIRState *ir)
           continue;
         if (jq->op == TCCIR_OP_JUMP || jq->op == TCCIR_OP_JUMPIF || jq->op == TCCIR_OP_IJUMP ||
             jq->op == TCCIR_OP_SWITCH_TABLE || jq->is_jump_target)
+        {
+          safe = 0;
+          break;
+        }
+        /* An address-taken word is also written by anything that can reach it
+         * through an alias: calls, stores, asm, block copies, non-local
+         * transfers, and stores through an lval/stackoff destination. */
+        if (word_addrtaken &&
+            ir_q_hazards(ir, jq, IR_HZ_CALL | IR_HZ_CALL_SEQ | IR_HZ_MEM_WRITE | IR_HZ_ASM |
+                                 IR_HZ_NONLOCAL | IR_HZ_DEST_LVAL | IR_HZ_DEST_STACKOFF))
         {
           safe = 0;
           break;

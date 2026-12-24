@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #include "ir.h"
@@ -125,6 +135,23 @@ void lcs_mark_headers(IRCFG *cfg, uint8_t *is_header)
         is_header[h] = 0;
 }
 
+void lcs_mark_inner_headers(IRCFG *cfg, const uint8_t *is_header,
+                            uint8_t *member, uint8_t *scratch, uint8_t *inner)
+{
+  int nb = cfg->num_blocks;
+  int headers = 0;
+  for (int h = 0; h < nb; h++)
+    headers += is_header[h] != 0;
+  for (int h2 = 0; h2 < nb && headers > 1; h2++) {
+    if (!is_header[h2])
+      continue;
+    lcs_collect_header_members(cfg, h2, member, scratch);
+    for (int h = 0; h < nb; h++)
+      if (h != h2 && is_header[h] && member[h])
+        inner[h] = 1;
+  }
+}
+
 /* Contiguous single-entry span of the loop headed at header_b; max_span 0 = unbounded. */
 int lcs_cand_span(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member,
                   uint8_t *scratch, int max_span, LcsSpan *out)
@@ -172,9 +199,85 @@ int lcs_cand_span(TCCIRState *ir, IRCFG *cfg, int header_b, uint8_t *member,
   return 1;
 }
 
-/* Rebuilds the CFG per pass and offers every outermost loop header to fn. */
-int lcs_run_outermost(TCCIRState *ir, int max_passes, int stop_first,
-                      LcsCandFn fn)
+static int lcs_outermost_pass(TCCIRState *ir, IRCFG *cfg, int stop_first,
+                              LcsCandFn fn)
+{
+  if (!cfg || cfg->num_blocks <= 1)
+    return 0;
+  if (cfg->blocks[0].idom != 0)
+    tcc_ir_cfg_compute_dominators(cfg);
+
+  int nb = cfg->num_blocks;
+  uint8_t *is_header = tcc_mallocz((size_t)nb);
+  lcs_mark_headers(cfg, is_header);
+
+  uint8_t *member = tcc_malloc((size_t)nb);
+  uint8_t *scratch = tcc_malloc((size_t)nb);
+  uint8_t *inner = tcc_mallocz((size_t)nb);
+
+  /* Once per header, not once per pair: nothing below changes the CFG. */
+  lcs_mark_inner_headers(cfg, is_header, member, scratch, inner);
+
+  int fired = 0;
+  for (int h = 0; h < nb && !(stop_first && fired); h++) {
+    if (!is_header[h] || inner[h])
+      continue;
+    if (fn(ir, cfg, h, member, scratch))
+      fired++;
+  }
+
+  tcc_free(is_header);
+  tcc_free(member);
+  tcc_free(scratch);
+  tcc_free(inner);
+  return fired;
+}
+
+typedef enum {
+  LCS_RUN_OUTERMOST = 0,
+  LCS_RUN_LEAF = 1,
+  LCS_RUN_INNERMOST_FIRST = 2,
+} LcsRunMode;
+
+static int lcs_inner_or_leaf_pass(TCCIRState *ir, IRCFG *cfg, int stop_first,
+                                  int allow_nested_round, LcsCandFn fn)
+{
+  if (!cfg || cfg->num_blocks <= 1)
+    return 0;
+  tcc_ir_cfg_compute_dominators(cfg);
+
+  int nb = cfg->num_blocks;
+  uint8_t *is_header = tcc_mallocz((size_t)nb);
+  lcs_mark_headers(cfg, is_header);
+
+  uint8_t *member = tcc_malloc((size_t)nb);
+  uint8_t *scratch = tcc_malloc((size_t)nb);
+
+  int fired = 0;
+  int max_round = allow_nested_round ? 1 : 0;
+  for (int round = 0; round <= max_round && !fired; round++) {
+    for (int h = 0; h < nb && !(stop_first && fired); h++) {
+      if (!is_header[h])
+        continue;
+      lcs_collect_header_members(cfg, h, member, scratch);
+      int nested = 0;
+      for (int h2 = 0; h2 < nb && !nested; h2++)
+        nested = h2 != h && is_header[h2] && member[h2];
+      if (nested != round)
+        continue;
+      if (fn(ir, cfg, h, member, scratch))
+        fired++;
+    }
+  }
+
+  tcc_free(is_header);
+  tcc_free(member);
+  tcc_free(scratch);
+  return fired;
+}
+
+static int lcs_run_loop(TCCIRState *ir, int max_passes, int stop_first,
+                        LcsRunMode mode, LcsCandFn fn)
 {
   if (!ir || ir->next_instruction_index == 0)
     return 0;
@@ -184,47 +287,39 @@ int lcs_run_outermost(TCCIRState *ir, int max_passes, int stop_first,
   int total = 0;
   for (int pass = 0; pass < max_passes; pass++) {
     IRCFG *cfg = tcc_ir_cfg_build(ir);
-    if (!cfg || cfg->num_blocks <= 1) {
-      tcc_ir_cfg_free(cfg);
-      break;
-    }
-    tcc_ir_cfg_compute_dominators(cfg);
-
-    int nb = cfg->num_blocks;
-    uint8_t *is_header = tcc_mallocz((size_t)nb);
-    lcs_mark_headers(cfg, is_header);
-
-    uint8_t *member = tcc_malloc((size_t)nb);
-    uint8_t *scratch = tcc_malloc((size_t)nb);
-    uint8_t *inner = tcc_mallocz((size_t)nb);
-
-    /* Once per header, not once per pair: nothing below changes the CFG. */
-    int headers = 0;
-    for (int h = 0; h < nb; h++)
-      headers += is_header[h];
-    for (int h2 = 0; h2 < nb && headers > 1; h2++) {
-      if (!is_header[h2])
-        continue;
-      lcs_collect_header_members(cfg, h2, member, scratch);
-      for (int h = 0; h < nb; h++)
-        if (h != h2 && is_header[h] && member[h])
-          inner[h] = 1;
-    }
-
-    int fired = 0;
-    for (int h = 0; h < nb && !(stop_first && fired); h++) {
-      if (!is_header[h] || inner[h])
-        continue;
-      if (fn(ir, cfg, h, member, scratch))
-        fired++;
-    }
-
-    tcc_free(is_header);
-    tcc_free(member);
-    tcc_free(scratch);
-    tcc_free(inner);
+    int fired = (mode == LCS_RUN_OUTERMOST)
+                    ? lcs_outermost_pass(ir, cfg, stop_first, fn)
+                    : lcs_inner_or_leaf_pass(ir, cfg, stop_first,
+                                             mode == LCS_RUN_INNERMOST_FIRST,
+                                             fn);
     tcc_ir_cfg_free(cfg);
 
+    total += fired;
+    if (!fired)
+      break;
+  }
+  return total;
+}
+
+/* Rebuilds the CFG per pass and offers every outermost loop header to fn. */
+int lcs_run_outermost(TCCIRState *ir, int max_passes, int stop_first,
+                      LcsCandFn fn)
+{
+  return lcs_run_loop(ir, max_passes, stop_first, LCS_RUN_OUTERMOST, fn);
+}
+
+/* Runs outermost loop candidates over an existing IRCFG kept in sync by fn. */
+int lcs_run_outermost_cfg(TCCIRState *ir, IRCFG *cfg, int max_passes,
+                          int stop_first, LcsCandFn fn)
+{
+  if (!ir || ir->next_instruction_index == 0 || !cfg || cfg->num_blocks <= 1)
+    return 0;
+  if (!tcc_ir_cfg_flat_has_backedge(ir))
+    return 0;
+
+  int total = 0;
+  for (int pass = 0; pass < max_passes; pass++) {
+    int fired = lcs_outermost_pass(ir, cfg, stop_first, fn);
     total += fired;
     if (!fired)
       break;
@@ -238,6 +333,21 @@ int lcs_run_outermost(TCCIRState *ir, int max_passes, int stop_first,
  * candidate, once its inner loops are gone. */
 int lcs_run_leaf(TCCIRState *ir, int max_passes, int stop_first, LcsCandFn fn)
 {
+  return lcs_run_loop(ir, max_passes, stop_first, LCS_RUN_LEAF, fn);
+}
+
+/* Like lcs_run_leaf, falling back to loops containing other headers when no
+ * leaf candidate triggers. */
+int lcs_run_innermost_first(TCCIRState *ir, int max_passes, int stop_first,
+                            LcsCandFn fn)
+{
+  return lcs_run_loop(ir, max_passes, stop_first, LCS_RUN_INNERMOST_FIRST, fn);
+}
+
+/* Shared multi-pass driver over smallest-first dominance-verified back-edges. */
+int fie_run_cands(TCCIRState *ir, int max_passes, FieCandFn fn,
+                  void (*post_pass)(TCCIRState *ir))
+{
   if (!ir || ir->next_instruction_index == 0)
     return 0;
   if (!tcc_ir_cfg_flat_has_backedge(ir))
@@ -252,35 +362,24 @@ int lcs_run_leaf(TCCIRState *ir, int max_passes, int stop_first, LcsCandFn fn)
     }
     tcc_ir_cfg_compute_dominators(cfg);
 
-    int nb = cfg->num_blocks;
-    uint8_t *is_header = tcc_mallocz((size_t)nb);
-    lcs_mark_headers(cfg, is_header);
+    int nc;
+    FieCand *cands = fie_collect_cands(cfg, &nc);
 
-    uint8_t *member = tcc_malloc((size_t)nb);
-    uint8_t *scratch = tcc_malloc((size_t)nb);
-
-    int fired = 0;
-    for (int h = 0; h < nb && !(stop_first && fired); h++) {
-      if (!is_header[h])
-        continue;
-      lcs_collect_header_members(cfg, h, member, scratch);
-      int nested = 0;
-      for (int h2 = 0; h2 < nb && !nested; h2++)
-        nested = h2 != h && is_header[h2] && member[h2];
-      if (nested)
-        continue;
-      if (fn(ir, cfg, h, member, scratch))
-        fired++;
+    int stop_pass = 0;
+    int repeat = 0;
+    if (nc > 0) {
+      uint8_t *member = tcc_malloc((size_t)cfg->num_blocks);
+      for (int i = 0; i < nc && !stop_pass; i++)
+        total += fn(ir, cfg, &cands[i], member, &stop_pass, &repeat);
+      tcc_free(member);
     }
-
-    tcc_free(is_header);
-    tcc_free(member);
-    tcc_free(scratch);
+    tcc_free(cands);
     tcc_ir_cfg_free(cfg);
 
-    total += fired;
-    if (!fired)
+    if (!repeat)
       break;
+    if (post_pass)
+      post_pass(ir);
   }
   return total;
 }

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -67,6 +77,9 @@ static void tcc_ir_clear_live_intervals(TCCIRState *ir)
   tcc_free(ir->remat_imm);
   ir->remat_imm = NULL;
   ir->remat_imm_size = 0;
+  tcc_free(ir->hoisted_addr);
+  ir->hoisted_addr = NULL;
+  ir->hoisted_addr_n = ir->hoisted_addr_cap = 0;
   ir->temporary_variables_live_intervals =
       (IRLiveInterval *)tcc_mallocz(sizeof(IRLiveInterval) * IR_TEMP_INTERVAL_INIT_SIZE);
   tcc_ir_init_interval_starts(ir->temporary_variables_live_intervals, IR_TEMP_INTERVAL_INIT_SIZE);
@@ -112,6 +125,7 @@ TCCIRState *tcc_ir_alloc(void)
 
   /* Nested function / static chain fields */
   block->has_static_chain = 0;
+  block->may_not_end = 0;
   block->static_chain_vreg = 0;
   block->parent_loc = 0;
 
@@ -179,6 +193,12 @@ void tcc_ir_free(TCCIRState *ir)
   }
   tcc_free(ir->frame_pads);
   ir->frame_pads = NULL;
+  tcc_free(ir->captures);
+  ir->captures = NULL;
+  ir->captured_count = 0;
+  tcc_free(ir->nested_home_sizes);
+  ir->nested_home_sizes = NULL;
+  ir->nested_home_sizes_count = 0;
   tcc_free(ir->frame_pad_bits);
   ir->frame_pad_bits = NULL;
   tcc_free(ir->label_pos);
@@ -269,6 +289,9 @@ void tcc_ir_free(TCCIRState *ir)
   tcc_free(ir->remat_imm);
   ir->remat_imm = NULL;
   ir->remat_imm_size = 0;
+  tcc_free(ir->hoisted_addr);
+  ir->hoisted_addr = NULL;
+  ir->hoisted_addr_n = ir->hoisted_addr_cap = 0;
   if (ir->parameters_live_intervals != NULL)
   {
     tcc_free(ir->parameters_live_intervals);
@@ -297,6 +320,12 @@ void tcc_ir_free(TCCIRState *ir)
     tcc_free(ir->bfi_params);
     ir->bfi_params = NULL;
     ir->bfi_params_len = 0;
+  }
+  if (ir->fp_contract_bits)
+  {
+    tcc_free(ir->fp_contract_bits);
+    ir->fp_contract_bits = NULL;
+    ir->fp_contract_len = 0;
   }
 
   tcc_free(ir->codegen_return_jump_addrs);
@@ -381,6 +410,11 @@ void tcc_ir_free(TCCIRState *ir)
     ir->num_switch_value_tables = 0;
     ir->switch_value_tables_capacity = 0;
   }
+
+  tcc_free(ir->objsize_vreg_facts);
+  ir->objsize_vreg_facts = NULL;
+  ir->objsize_vreg_fact_count = 0;
+  ir->objsize_vreg_fact_capacity = 0;
 
   tcc_free(ir);
 }

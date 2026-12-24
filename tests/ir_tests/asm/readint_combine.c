@@ -220,3 +220,10 @@ static inline uint32_t rdle2_at(const uint8_t *p)
 }
 uint32_t le16_off16(const uint8_t *g) { return rdle2_at(g + 16); }
 uint32_t le16_off6(const uint8_t *g) { return rdle2_at(g + 6); }
+
+/* A byte of the word read on its own before it. */
+uint32_t le32_and_byte(const uint8_t *p, uint32_t *b2)
+{
+  *b2 = p[2];
+  return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -51,8 +61,9 @@ extern int gsym_cse_insert_before(TCCIRState *ir, int before_idx, IRQuadCompact 
  *     its own (a join reached past those stores); any other write overlapping the word on
  *     the way (a partial store, a struct copy into the slot) rejects the
  *     argument.  The stored vreg must not be redefined between the store and
- *     the PARAM.  Nothing may write the argument's bytes between the PARAM and
- *     its CALL either (the original reads the slot at the CALL).
+ *     the CALL (the PARAM's source is read when the call is lowered).  Nothing
+ *     may write the argument's bytes between the PARAM and its CALL either (the
+ *     original reads the slot at the CALL).
  *   - A call with a VFP-candidate argument (float, double, HFA, _Complex) under
  *     hard float is left alone: AAPCS32 C.5 forbids splitting a struct between
  *     r3 and the stack once an earlier VFP argument has used the stack.
@@ -130,7 +141,7 @@ static int sas_frame_ref(IROperand op, int *off, int *w)
   }
   if (op.is_complex)
   {
-    *w = (irop_get_btype(op) == IROP_BTYPE_FLOAT64 || irop_get_btype(op) == IROP_BTYPE_INT64) ? 16 : 8;
+    *w = (irop_get_btype(op) == IROP_BTYPE_FLOAT64 || irop_get_btype(op) == IROP_BTYPE_INT64) ? 8 * irop_complex_mul(op) : 4 * irop_complex_mul(op);
     return 1;
   }
   int sz = ir_opt_store_btype_size_bytes(irop_get_btype(op));
@@ -270,7 +281,7 @@ static int sas_value_ok(IROperand v)
 static int sas_call_has_vfp_arg(Sas *s, int call)
 {
   TCCIRState *ir = s->ir;
-  if (!tcc_state || tcc_state->float_abi != ARM_HARD_FLOAT)
+  if (!tcc_state || !TCC_FP_ARGS_IN_FP_REGS(tcc_state))
     return 0;
   const int cid = TCCIR_DECODE_CALL_ID(tcc_ir_op_src2_imm(ir, &ir->compact_instructions[call]));
   for (int j = call - 1; j >= 0; j--)
@@ -324,9 +335,12 @@ static int sas_resolve(Sas *s, SasCand *c)
     IROperand v = tcc_ir_op_get_src1(ir, sq);
     if (tcc_ir_access_is_volatile(ir, d) || !sas_value_ok(v))
       return 0;
+    /* The PARAM's source is read when the CALL is lowered, so the stored vreg
+     * must be unchanged up to the call, not just up to the PARAM: a later
+     * argument's evaluation may advance it in between. */
     const int32_t vr = irop_get_vreg(v);
     if (vr >= 0)
-      for (int j = found + 1; j < c->idx; j++)
+      for (int j = found + 1; j < c->call; j++)
         if (sas_may_def(ir, &ir->compact_instructions[j], vr))
           return 0;
     c->val[w] = v;
@@ -453,6 +467,11 @@ static void sas_set_param_idx(TCCIRState *ir, IRQuadCompact *q, int cid, int idx
 
 int tcc_ir_opt_struct_arg_split(TCCIRState *ir)
 {
+#if defined(TCC_TARGET_X86_64)
+  /* AAPCS only: SysV does not pass a struct as a row of 32-bit scalars. */
+  (void)ir;
+  return 0;
+#endif
   if (!ir || ir->next_instruction_index < 3 || ir->frame_relaid || !ir->frame_obj_count)
     return 0;
   if (ir->has_static_chain || ir->captured_count > 0 || tcc_state->nb_nested_funcs > 0)

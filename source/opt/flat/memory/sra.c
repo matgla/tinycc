@@ -1,6 +1,22 @@
 /*
  * TinyCC - Tiny C Compiler
  *
+ * Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ *
  * Scalar replacement of small frame objects.
  *
  * A struct local the frontend put in the frame stays there: every field read
@@ -273,6 +289,11 @@ static int sra_type_has_float(CType *t, int depth)
 /* A four-byte struct operand that travels in a core register like an int. */
 static int sra_struct_is_word(IROperand op)
 {
+#if defined(TCC_TARGET_X86_64)
+  /* AAPCS: x86_64 passes struct arguments by its own classification. */
+  (void)op;
+  return 0;
+#endif
   if (irop_get_btype(op) != IROP_BTYPE_STRUCT || irop_is_llocal(op) || op.is_complex)
     return 0;
   CType *ct = irop_get_ctype(op);
@@ -292,6 +313,11 @@ static int sra_struct_is_word(IROperand op)
  * words, or 0. */
 static int sra_struct_param_words(IROperand op)
 {
+#if defined(TCC_TARGET_X86_64)
+  /* AAPCS: N word arguments are not how SysV passes a struct. */
+  (void)op;
+  return 0;
+#endif
   if (irop_get_btype(op) != IROP_BTYPE_STRUCT || !op.is_lval || irop_is_llocal(op) || op.is_complex)
     return 0;
 #if defined(TCC_TARGET_ARM_THUMB)
@@ -610,7 +636,7 @@ static int32_t sra_field_mask(int bytes)
  * narrow STORE's value the STORE's width and leaves the truncation to the
  * store (vstore's delayed char/short cast), so `q.s = word` stores a word
  * operand typed u16.  It is the definition that has to say so, as in
- * sl_forward's sl_fwd_value_within_bits.  A store whose value only looks
+ * ssa:slot_const's extract of a narrow read.  A store whose value only looks
  * narrow by its type (sra_narrow_store_typed) still promotes, through a mask. */
 static int sra_narrow_store_fits(TCCIRState *ir, IRQuadCompact *q, int bytes,
                                  const int32_t *def, int ntemp)
@@ -1390,7 +1416,7 @@ static int sra_call_kind(TCCIRState *ir, IRQuadCompact *q)
   if (q->op != TCCIR_OP_FUNCCALLVOID)
     return SRA_CALL_OTHER;
   Sym *cs = tcc_ir_op_src1_sym(ir, q);
-  const char *nm = cs ? get_tok_str(cs->v, NULL) : NULL;
+  const char *nm = ir_opt_helper_table_name(cs);
   if (nm && ir_opt_name_in(nm, "__aeabi_memmove4\0__aeabi_memmove8\0__aeabi_memcpy4\0__aeabi_memcpy8\0"))
     return SRA_CALL_COPY;
   return SRA_CALL_OTHER;
@@ -1792,7 +1818,8 @@ static int sra_forward_const_vars(TCCIRState *ir, int first_sra_var)
       int32_t avr = irop_get_vreg(a);
       if (avr >= 0 && TCCIR_DECODE_VREG_TYPE(avr) == TCCIR_VREG_TYPE_VAR && TCCIR_DECODE_VREG_POSITION(avr) < nv)
         st[TCCIR_DECODE_VREG_POSITION(avr)] = 2;
-      continue;
+      if (q->op != TCCIR_OP_LEA)
+        continue;
     }
     if (!irop_config[q->op].has_dest)
       continue;

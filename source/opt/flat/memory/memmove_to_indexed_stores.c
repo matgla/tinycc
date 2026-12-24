@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -74,7 +84,7 @@ static int mtis_plain_op(TccIrOp op)
   case TCCIR_OP_SAR: case TCCIR_OP_ROR: case TCCIR_OP_CMP: case TCCIR_OP_TEST_ZERO:
   case TCCIR_OP_SETIF: case TCCIR_OP_SELECT: case TCCIR_OP_ZEXT: case TCCIR_OP_UBFX:
   case TCCIR_OP_SBFX: case TCCIR_OP_BFI: case TCCIR_OP_CLZ: case TCCIR_OP_RBIT: case TCCIR_OP_REV:
-  case TCCIR_OP_REV16: case TCCIR_OP_MLA: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
+  case TCCIR_OP_REV16: case TCCIR_OP_REV64: case TCCIR_OP_MLA: case TCCIR_OP_UMULL: case TCCIR_OP_SMULL:
   case TCCIR_OP_UMAAL: case TCCIR_OP_PACK64: case TCCIR_OP_FUNCPARAMVAL:
   case TCCIR_OP_FUNCPARAMVOID: case TCCIR_OP_NOP:
     return 1;
@@ -186,7 +196,7 @@ static int mtis_may_touch_dst(TCCIRState *ir, IRQuadCompact *sq, int dst_is_stac
         return 1;
       continue;
     }
-    if (irop_is_sym(o) && o.is_lval && !dst_is_stackoff)
+    if (irop_is_sym(o) && (o.is_lval || si == base_slot) && !dst_is_stackoff)
       return 1; /* a global the pointer may point to */
   }
   return 0;
@@ -198,7 +208,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
   int n = ir->next_instruction_index;
   int changes = 0;
 
-  if (n == 0)
+  if (n == 0 || !(ir_opt_fn_features(ir) & IR_FN_CALL))
     return 0;
 
   for (int i = 0; i < n; i++)
@@ -211,7 +221,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int is_memmove_like = ir_opt_is_memcpy_or_memmove_name(name);
@@ -232,6 +242,15 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
           IRQuadCompact *sq = &ir->compact_instructions[j];
           if (sq->op == TCCIR_OP_NOP)
             continue;
+          if (irop_config[sq->op].has_dest)
+          {
+            IROperand d = tcc_ir_op_get_dest(ir, sq);
+            if (irop_has_vreg(d) && irop_get_vreg(d) == ret_vr && !irop_dest_defines_vreg(d))
+            {
+              has_reader = 1;
+              break;
+            }
+          }
           if (irop_config[sq->op].has_src1)
           {
             if (tcc_ir_op_src1_has_vreg(ir, sq) && tcc_ir_op_src1_vreg(ir, sq) == ret_vr)
@@ -260,6 +279,12 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
     if (!ir_opt_get_call_param_operand(ir, i, 1, &p_src))
       continue;
     if (!ir_opt_get_call_param_operand(ir, i, 2, &p_size))
+      continue;
+
+    /* Preserve volatility: vstore leaves IROP_AUX_NONVOLATILE clear when a side
+     * is volatile, so never rewrite such a copy into non-volatile stores. */
+    if (ir->func_has_volatile_access &&
+        (!(p_dst.aux & IROP_AUX_NONVOLATILE) || !(p_src.aux & IROP_AUX_NONVOLATILE)))
       continue;
 
     /* Size must be a small positive constant. */
@@ -469,7 +494,7 @@ int tcc_ir_opt_memmove_to_indexed_stores(TCCIRState *ir)
             (sq->op == TCCIR_OP_FUNCCALLVOID || sq->op == TCCIR_OP_FUNCCALLVAL))
         {
           Sym *ms_callee = tcc_ir_op_src1_sym(ir, sq);
-          const char *ms_name = ms_callee ? get_tok_str(ms_callee->v, NULL) : NULL;
+          const char *ms_name = ir_opt_helper_table_name(ms_callee);
           int is_memset_like = ms_name && ir_opt_name_in(ms_name, "memset\0__aeabi_memset\0");
           if (is_memset_like)
           {

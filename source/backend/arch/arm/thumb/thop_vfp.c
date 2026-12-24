@@ -220,6 +220,32 @@ thumb_opcode vcvt_fp_int_emit(uint32_t base, const thop_args *a)
   return (thumb_opcode){.size = 4, .opcode = op};
 }
 
+/* VCVT half-precision <-> single (VCVTB/VCVTT): a binary16 value lives in the
+ * low (puw=0) or top (puw=1, bit 7 = T) half of an S register. */
+thumb_opcode vcvt_half_emit(uint32_t base, const thop_args *a)
+{
+  uint32_t D, Vd, M, Vm;
+  vfp_pack_sp(a->rd, &D, &Vd);
+  vfp_pack_sp(a->rm, &M, &Vm);
+  uint32_t op = base | (D << 22) | (Vd << 12) | (a->puw ? (1u << 7) : 0u) | (M << 5) | Vm;
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
+/* VCVT fixed-point (F32 <-> S32/U32 with a binary-point shift): the encoding
+ * has no room for a second register -- the one S register is both the source
+ * and the destination -- and the 5-bit binary point is the split field
+ * imm4:M (imm4 in bits 3-0, M in bit 5) with shift = 32 - UInt(imm4:M).
+ * a->imm is the direction opcode (1010 f32.s32, 1011 f32.u32, 1110 s32.f32,
+ * 1111 u32.f32), a->imm2 the shift, 1..32. */
+thumb_opcode vcvt_fixed_emit(uint32_t base, const thop_args *a)
+{
+  uint32_t D, Vd;
+  vfp_pack_sp(a->rd, &D, &Vd);
+  uint32_t field = 32 - a->imm2;
+  uint32_t op = base | (a->imm << 16) | (D << 22) | (Vd << 12) | ((field >> 1) & 0xf) | ((field & 1) << 5);
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  *  Shared shapes
  * ═══════════════════════════════════════════════════════════════════ */
@@ -249,13 +275,41 @@ TH_TABLE(TH_VDIV_F_DP, "vdiv.f64", {THOP_SHAPE_VFP_DP, 0xee800b00, THOP_CUSTOM_v
 TH_TABLE(TH_VMINNM_F_SP, "vminnm.f32", {THOP_SHAPE_VFP_SP, 0xfe800a40, THOP_CUSTOM_vfp_arith3_emit});
 TH_TABLE(TH_VMAXNM_F_SP, "vmaxnm.f32", {THOP_SHAPE_VFP_SP, 0xfe800a00, THOP_CUSTOM_vfp_arith3_emit});
 
+/* VFMA / VFMS / VFNMS.F32 (VFPv4 and later): fused multiply-add, one
+ * rounding, the destination is also the addend:
+ *   vfma  sd += sn*sm ; vfms sd -= sn*sm ; vfnms sd = sn*sm - sd */
+TH_TABLE(TH_VFMA_F_SP, "vfma.f32", {THOP_SHAPE_VFP_SP, 0xeea00a00, THOP_CUSTOM_vfp_arith3_emit});
+TH_TABLE(TH_VFMS_F_SP, "vfms.f32", {THOP_SHAPE_VFP_SP, 0xeea00a40, THOP_CUSTOM_vfp_arith3_emit});
+TH_TABLE(TH_VFNMS_F_SP, "vfnms.f32", {THOP_SHAPE_VFP_SP, 0xee900a00, THOP_CUSTOM_vfp_arith3_emit});
+
 /* VNEG.F32 / VNEG.F64 */
 TH_TABLE(TH_VNEG_F_SP, "vneg.f32", {THOP_SHAPE_VFP_SP, 0xeeb10a40, THOP_CUSTOM_vfp_arith2_emit});
 TH_TABLE(TH_VNEG_F_DP, "vneg.f64", {THOP_SHAPE_VFP_DP, 0xeeb10b40, THOP_CUSTOM_vfp_arith2_emit});
 
+/* VABS.F32 / VABS.F64 (VFPv5): the VMOV (register) / VNEG encoding with the
+ * abs bit (bit 7) set -- vabs s14, s15 is eeb0 7ae7, vsqrt the same in the
+ * vneg group (verified against arm-none-eabi-as -mcpu=cortex-m33). */
+TH_TABLE(TH_VABS_F_SP, "vabs.f32", {THOP_SHAPE_VFP_SP, 0xeeb00ac0, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VABS_F_DP, "vabs.f64", {THOP_SHAPE_VFP_DP, 0xeeb00bc0, THOP_CUSTOM_vfp_arith2_emit});
+
+/* VSQRT.F32 / VSQRT.F64 (VFPv5): the VNEG encoding with the sqrt bit set. */
+TH_TABLE(TH_VSQRT_F_SP, "vsqrt.f32", {THOP_SHAPE_VFP_SP, 0xeeb10ac0, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VSQRT_F_DP, "vsqrt.f64", {THOP_SHAPE_VFP_DP, 0xeeb10bc0, THOP_CUSTOM_vfp_arith2_emit});
+
 /* VCMP.F32 / VCMP.F64 */
 TH_TABLE(TH_VCMP_F_SP, "vcmp.f32", {THOP_SHAPE_VFP_SP, 0xeeb40a40, THOP_CUSTOM_vfp_arith2_emit});
 TH_TABLE(TH_VCMP_F_DP, "vcmp.f64", {THOP_SHAPE_VFP_DP, 0xeeb40b40, THOP_CUSTOM_vfp_arith2_emit});
+
+/* VCMPE.F32 / VCMPE.F64: the signalling compare, VCMP with the E bit (bit 7
+ * of the low halfword) set: a quiet NaN operand raises Invalid Operation. */
+TH_TABLE(TH_VCMPE_F_SP, "vcmpe.f32", {THOP_SHAPE_VFP_SP, 0xeeb40ac0, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VCMPE_F_DP, "vcmpe.f64", {THOP_SHAPE_VFP_DP, 0xeeb40bc0, THOP_CUSTOM_vfp_arith2_emit});
+
+/* VCMP.F32 / VCMP.F64 with immediate zero ("vcmp.f32 s0, #0.0" / "#0"):
+ * the same instruction with opcode2 = 0101 instead of 0100 (GNU as assembles
+ * both spellings to eeb5 0a40). */
+TH_TABLE(TH_VCMP_ZERO_F_SP, "vcmp.f32.#0", {THOP_SHAPE_VFP_SP, 0xeeb50a40, THOP_CUSTOM_vfp_arith2_emit});
+TH_TABLE(TH_VCMP_ZERO_F_DP, "vcmp.f64.#0", {THOP_SHAPE_VFP_DP, 0xeeb50b40, THOP_CUSTOM_vfp_arith2_emit});
 
 /* VPUSH SP / DP */
 TH_TABLE(TH_VPUSH_SP, "vpush.f32", {THOP_SHAPE_VFP_SP, 0xed2d0a00, THOP_CUSTOM_vfp_pushpop_emit});
@@ -286,6 +340,9 @@ TH_TABLE(TH_VMOV_2GP_DP, "vmov.2gp_dp", {THOP_SHAPE_VMOV2GPDP, 0xec400b10, THOP_
 /* VMRS */
 TH_TABLE(TH_VMRS, "vmrs", {THOP_SHAPE_VMRS, 0xeef10a10, 0});
 
+/* VMSR (FPSCR <- Rt): the same shape, Rt in bits 12-15 */
+TH_TABLE(TH_VMSR, "vmsr", {THOP_SHAPE_VMRS, 0xeee10a10, 0});
+
 /* VCVT.F64.F32 (SP -> DP) */
 TH_TABLE(TH_VCVT_FD, "vcvt.f64.f32", {THOP_SHAPE_VCVT_FD, 0xeeb70ac0, THOP_CUSTOM_vcvt_fd_emit});
 
@@ -295,6 +352,16 @@ TH_TABLE(TH_VCVT_DF, "vcvt.f32.f64", {THOP_SHAPE_VCVT_DF, 0xeeb70bc0, THOP_CUSTO
 /* VCVT fp/int SP / DP */
 TH_TABLE(TH_VCVT_FP_INT_SP, "vcvt.fp_int.f32", {THOP_SHAPE_VCVT_FP_INT_SP, 0xeeb80a40, THOP_CUSTOM_vcvt_fp_int_emit});
 TH_TABLE(TH_VCVT_FP_INT_DP, "vcvt.fp_int.f64", {THOP_SHAPE_VCVT_FP_INT_DP, 0xeeb80b40, THOP_CUSTOM_vcvt_fp_int_emit});
+
+/* VCVT half-precision <-> single (FPv5-SP).  VCVTB rounds to nearest using the
+ * FPSCR mode, VCVTT truncates; both are one 32-bit encoding differing only in
+ * the direction opcode. */
+TH_TABLE(TH_VCVT_H_S_SP, "vcvtb.f32.f16", {THOP_SHAPE_VCVT_HALF_SP, 0xeeb20a40, THOP_CUSTOM_vcvt_half_emit});
+TH_TABLE(TH_VCVT_S_H_SP, "vcvtb.f16.f32", {THOP_SHAPE_VCVT_HALF_SP, 0xeeb30a40, THOP_CUSTOM_vcvt_half_emit});
+
+/* VCVT fixed-point F32 <-> S32/U32: one table, the direction opcode is passed
+ * as .imm (the shape range-checks it) and placed by vcvt_fixed_emit. */
+TH_TABLE(TH_VCVT_FIXED_SP, "vcvt.fixed.f32", {THOP_SHAPE_VCVT_FIXED_SP, 0xeeb00ac0, THOP_CUSTOM_vcvt_fixed_emit});
 
 /* ═══════════════════════════════════════════════════════════════════
  *  Public wrappers
@@ -333,6 +400,13 @@ thumb_opcode th_vminmaxnm_f32(uint32_t vd, uint32_t vn, uint32_t vm, int is_max)
   return thop_emit_table(is_max ? &TH_VMAXNM_F_SP : &TH_VMINNM_F_SP, (thop_args){.rd = vd, .rn = vn, .rm = vm});
 }
 
+/* kind 0: vfma, 1: vfms, 2: vfnms */
+thumb_opcode th_vfma_f32(uint32_t vd, uint32_t vn, uint32_t vm, int kind)
+{
+  const thop_table *t = kind == 2 ? &TH_VFNMS_F_SP : kind == 1 ? &TH_VFMS_F_SP : &TH_VFMA_F_SP;
+  return thop_emit_table(t, (thop_args){.rd = vd, .rn = vn, .rm = vm});
+}
+
 thumb_opcode th_vneg_f(uint32_t vd, uint32_t vm, uint32_t sz)
 {
   if (sz == 0)
@@ -340,11 +414,35 @@ thumb_opcode th_vneg_f(uint32_t vd, uint32_t vm, uint32_t sz)
   return thop_emit_table(&TH_VNEG_F_DP, (thop_args){.rd = vd, .rm = vm});
 }
 
-thumb_opcode th_vcmp_f(uint32_t vd, uint32_t vm, uint32_t sz)
+thumb_opcode th_vabs_f(uint32_t vd, uint32_t vm, uint32_t sz)
 {
   if (sz == 0)
-    return thop_emit_table(&TH_VCMP_F_SP, (thop_args){.rd = vd, .rm = vm});
-  return thop_emit_table(&TH_VCMP_F_DP, (thop_args){.rd = vd, .rm = vm});
+    return thop_emit_table(&TH_VABS_F_SP, (thop_args){.rd = vd, .rm = vm});
+  return thop_emit_table(&TH_VABS_F_DP, (thop_args){.rd = vd, .rm = vm});
+}
+
+thumb_opcode th_vsqrt_f(uint32_t vd, uint32_t vm, uint32_t sz)
+{
+  if (sz == 0)
+    return thop_emit_table(&TH_VSQRT_F_SP, (thop_args){.rd = vd, .rm = vm});
+  return thop_emit_table(&TH_VSQRT_F_DP, (thop_args){.rd = vd, .rm = vm});
+}
+
+thumb_opcode th_vcmp_f(uint32_t vd, uint32_t vm, uint32_t sz, int is_signalling)
+{
+  const thop_table *t;
+  if (sz == 0)
+    t = is_signalling ? &TH_VCMPE_F_SP : &TH_VCMP_F_SP;
+  else
+    t = is_signalling ? &TH_VCMPE_F_DP : &TH_VCMP_F_DP;
+  return thop_emit_table(t, (thop_args){.rd = vd, .rm = vm});
+}
+
+thumb_opcode th_vcmp_zero_f(uint32_t vd, uint32_t sz)
+{
+  if (sz == 0)
+    return thop_emit_table(&TH_VCMP_ZERO_F_SP, (thop_args){.rd = vd});
+  return thop_emit_table(&TH_VCMP_ZERO_F_DP, (thop_args){.rd = vd});
 }
 
 thumb_opcode th_vpush(uint32_t regs, uint32_t is_doubleword)
@@ -408,9 +506,34 @@ thumb_opcode th_vmov_2gp_dp(uint16_t rt, uint16_t rt2, uint16_t dm, uint16_t to_
   return thop_emit_table(&TH_VMOV_2GP_DP, (thop_args){.rd = rt, .rn = rt2, .rm = dm, .imm2 = to_arm_register});
 }
 
+thumb_opcode th_vmov_2gp_2sp(uint16_t rt, uint16_t rt2, uint16_t sm, uint16_t to_arm_register)
+{
+  uint32_t m = sm & 1u;
+  uint32_t vm = (sm >> 1) & 0xfu;
+  uint32_t op = 0xec400a10u | ((uint32_t)(to_arm_register ? 1u : 0u) << 20) |
+                ((uint32_t)(rt2 & 0xfu) << 16) | ((uint32_t)(rt & 0xfu) << 12) | (m << 5) | vm;
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
+thumb_opcode th_vmov_imm(uint16_t vd, uint8_t imm8, uint32_t sz)
+{
+  uint32_t d = sz ? ((vd >> 4) & 1u) : (vd & 1u);
+  uint32_t vd4 = sz ? (vd & 0xfu) : ((vd >> 1) & 0xfu);
+  uint32_t base = sz ? 0xeeb00b00u : 0xeeb00a00u;
+  uint32_t imm4h = ((uint32_t)imm8 >> 4) & 0xfu;
+  uint32_t imm4l = (uint32_t)imm8 & 0xfu;
+  uint32_t op = base | (d << 22) | (imm4h << 16) | (vd4 << 12) | imm4l;
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
 thumb_opcode th_vmrs(uint16_t rt)
 {
   return thop_emit_table(&TH_VMRS, (thop_args){.rd = rt});
+}
+
+thumb_opcode th_vmsr(uint16_t rt)
+{
+  return thop_emit_table(&TH_VMSR, (thop_args){.rd = rt});
 }
 
 thumb_opcode th_vcvt_float_to_double(uint32_t vd, uint32_t vm)
@@ -428,6 +551,27 @@ thumb_opcode th_vcvt_fp_int(uint32_t vd, uint32_t vm, uint32_t opc, uint32_t is_
   if (is_double == 0)
     return thop_emit_table(&TH_VCVT_FP_INT_SP, (thop_args){.rd = vd, .rm = vm, .imm = opc, .imm2 = op, .puw = 0});
   return thop_emit_table(&TH_VCVT_FP_INT_DP, (thop_args){.rd = vd, .rm = vm, .imm = opc, .imm2 = op, .puw = 1});
+}
+
+/* VCVTB/VCVTT.F32.F16: binary16 value in bottom (top=0) or top (top=1) half of Sm -> Sd */
+thumb_opcode th_vcvt_half_to_single(uint32_t vd, uint32_t vm, uint32_t top)
+{
+  return thop_emit_table(&TH_VCVT_H_S_SP, (thop_args){.rd = vd, .rm = vm, .puw = top});
+}
+
+/* VCVTB/VCVTT.F16.F32: single precision value in Sm -> bottom (top=0) or top (top=1) half of Sd */
+thumb_opcode th_vcvt_single_to_half(uint32_t vd, uint32_t vm, uint32_t top)
+{
+  return thop_emit_table(&TH_VCVT_S_H_SP, (thop_args){.rd = vd, .rm = vm, .puw = top});
+}
+
+/* VCVT fixed-point F32 <-> S32/U32: rd is both the source and the destination
+ * (the encoding carries one register).  opc selects the direction the way the
+ * encoding's own opcode field does -- 0xa f32.s32, 0xb f32.u32, 0xe s32.f32,
+ * 0xf u32.f32 -- and shift is the binary point, 1..32. */
+thumb_opcode th_vcvt_fixed(uint32_t rd, uint32_t opc, uint32_t shift)
+{
+  return thop_emit_table(&TH_VCVT_FIXED_SP, (thop_args){.rd = rd, .imm = opc, .imm2 = shift});
 }
 
 thumb_opcode th_vcvt_convert(uint32_t vd, uint32_t vm, const char *dest_type, const char *src_type)
@@ -451,11 +595,11 @@ thumb_opcode th_vcvt_convert(uint32_t vd, uint32_t vm, const char *dest_type, co
   }
   else if (strcmp(dest_type, "f64") == 0 && strcmp(src_type, "f32") == 0)
   {
-    return th_vcvt_float_to_double(vd / 2, vm);
+    return th_vcvt_float_to_double(vd, vm);
   }
   else if (strcmp(dest_type, "f32") == 0 && strcmp(src_type, "f64") == 0)
   {
-    return th_vcvt_double_to_float(vd, vm / 2);
+    return th_vcvt_double_to_float(vd, vm);
   }
   return (thumb_opcode){.size = 0, .opcode = 0};
 }

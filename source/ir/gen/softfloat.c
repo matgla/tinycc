@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -43,7 +53,7 @@ void tcc_ir_put_soft_call(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2
     tcc_ir_put(ir, TCCIR_OP_FUNCPARAMVAL, src2, &param, NULL);
     argc++;
   }
-  sym = external_global_sym(tok_alloc_const(func_name), &func_old_type);
+  sym = library_call_sym(tok_alloc_const(func_name), &func_old_type);
   param.r = VT_CONST | VT_SYM;
   param.sym = sym;
   param.c.i = 0;
@@ -104,7 +114,7 @@ int ir_put_soft_call_fpu_if_needed(TCCIRState *ir, TccIrOp op, SValue *src1, SVa
   case TCCIR_OP_FMAX:
     /* single precision only: vminnm.f64 needs a double-precision FPU, and
      * on the RP2350 doubles are the DCP's.  -mfloat-abi=soft: no FPU code */
-    if (!is64bit && fpu->has_fminmax && tcc_state->float_abi != ARM_SOFT_FLOAT)
+    if (!is64bit && fpu->has_fminmax && !TCC_FP_ABI_SOFT(tcc_state))
       return 0;
     break;
   case TCCIR_OP_FCMP:

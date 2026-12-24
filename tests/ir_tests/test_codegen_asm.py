@@ -34,6 +34,24 @@ def test_kernel_validator_overwritten_zeroing():
     assert not scalar_stores, f"overwritten zero stores survived: {scalar_stores}"
 
 
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_regpair_return_pack64(opt):
+    """An 8-byte struct comes back in r0/r1 with its halves computed there, and
+    the low word of a widening multiply is a 32-bit `mul`."""
+    funcs = _disassemble(_compile("bug_regpair_return_pack64", [opt], ROOT / "tests/ir_tests"))
+    text = {n: " | ".join(f"{m} {a}" for m, a in funcs[n]) for n in funcs}
+    for name in ("umull_lo", "smull_lo"):
+        assert not _count_mnem_regex(funcs[name], r"^[us]mull"), text[name]
+        assert not _count_mnem_regex(funcs[name], r"^movs?(\.[nw])?$"), text[name]
+    assert _count_mnem_regex(funcs["umull_hi"], r"^umull"), text["umull_hi"]
+    assert not _count_mnem_regex(funcs["pack"], r"^movs?(\.[nw])?$"), text["pack"]
+    # nsec, a truncated u64 product, lands in r1 where the return reads it
+    ts = funcs["now_ts"]
+    muls = [k for k, (m, a) in enumerate(ts) if re.match(r"^muls?(\.w)?$", m) and a.startswith("r1,")]
+    assert muls, text["now_ts"]
+    assert not any(re.match(r"^movs?(\.[nw])?$", m) and a.startswith("r1,") for m, a in ts[muls[-1]:]), text["now_ts"]
+
+
 def _compile(name, extra_cflags=(), src_dir=None):
     """Cross-compile a case in asm/<name>.c (or <src_dir>/<name>.c) to an object file."""
     src = (src_dir or ASM_DIR) / f"{name}.c"
@@ -258,7 +276,7 @@ def _funcs_with_env(case, env_extra):
     import os
 
     tag = hashlib.sha1(f"{case}|{sorted(env_extra.items())}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"{case}.env.{tag}.o"
+    obj = BUILD_DIR / f"{case}.env.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, "-O2", "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-mfloat-abi=soft", "-ffunction-sections", "-c", str(ASM_DIR / f"{case}.c"), "-o", str(obj)]
@@ -293,8 +311,9 @@ def test_struct_packed_9byte_by_value():
     # `struct S s = make();` returns into s's own slot; the store of s onto
     # itself used to be an __aeabi_memmove and is now skipped.
     assert not any("__aeabi_memmove" in ops for _, ops in caller), "caller copies s onto itself"
-    # Callee loads unaligned packed fields.
-    assert load_count >= 2, f"consume expected at least 2 loads, got {load_count}"
+    # The unaligned s.b is loaded; s.d is the top half of r1, which holds it already.
+    assert load_count == 1, f"consume expected one load, got {load_count}"
+    assert any(re.search(r"\br1, asr #16|\br1, #16", ops) for _, ops in consume), "s.d not taken from r1"
     # No undefined/breakpoint instructions (i.e. no obviously broken encoding).
     udf_count = sum(
         _count_mnem(func, "udf") + _count_mnem(func, "bkpt")
@@ -617,7 +636,8 @@ def test_has_builtin():
     answer into a name to choose a libm import.
     """
     funcs = _disassemble(_compile("has_builtin"))
-    assert _count_mnem_regex(funcs["swap16"], r"^rev16") == 1, f"swap16: {funcs['swap16']}"
+    # one byte reverse, inline (bswap16 is rev + lsr #16 since 2026-11-30)
+    assert _count_mnem_regex(funcs["swap16"], r"^rev(16)?\b") == 1, f"swap16: {funcs['swap16']}"
     assert _count_mnem_regex(funcs["swap32"], r"^rev ") == 1, f"swap32: {funcs['swap32']}"
     assert ("movs", "r0, #10") in funcs["answers"], f"answers: {funcs['answers']}"
 
@@ -1416,6 +1436,11 @@ def test_volatile_access_not_duplicated(opt):
     failures = []
     for name, insns in sorted(cases):
         mult = copies if name[0] == "r" else 1
+        # `return r07_1_0();` is a tail call: at -O2 tcc_ir_opt_tail_recursion
+        # makes the body a loop instead of expanding it -- one access a trip,
+        # one trip a level
+        if name == "r07_1_0" and opt == "-O2":
+            mult = 1
         want_loads, want_stores = (int(x) * mult for x in name.rsplit("_", 2)[1:])
         # The volatile objects are globals: a value that crosses a block at -O0 has
         # a frame slot, and its loads and stores are not theirs.
@@ -1579,7 +1604,11 @@ def test_readint_unroll_and_load_combine():
         assert byte(fn) == nbytes, f"{name}: expected {nbytes} byte loads, got {fn}"
         assert word(fn) == 0 and half(fn) == 0, f"{name}: must not become a wide load: {fn}"
     lw = funcs["zig_load_words"]
-    assert word(lw) == 1 and byte(lw) == 0, f"zig_load_words: inner readInt loop not one ldr: {lw}"
+    # One ldr per word, whether the loop over the 16 words stays or is unrolled.
+    assert word(lw) in (1, 16) and byte(lw) == 0, f"zig_load_words: inner readInt loop not one ldr: {lw}"
+    # A byte read on its own first: its address, value-numbered, must not hide a byte of the word.
+    lb = funcs["le32_and_byte"]
+    assert word(lb) == 1 and byte(lb) == 1 and half(lb) == 0, f"le32_and_byte: {lb}"
     adj = funcs["adj_words"]
     assert word(adj) == 2 and byte(adj) == 0, f"adj_words: expected two ldr, got {adj}"
     assert cnt(adj, "ldrd", "ldm", "ldmia", "ldmia.w", "ldm.w") == 0, f"adj_words: unaligned pair fused: {adj}"
@@ -1604,7 +1633,7 @@ def _compile_struct_arg(opt, disable=None):
     import os
 
     tag = hashlib.sha1(f"{opt}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"struct_arg_split.{tag}.o"
+    obj = BUILD_DIR / f"struct_arg_split.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-ffunction-sections", "-c", *STRUCT_ARG_HARD, str(ASM_DIR / "struct_arg_split.c"), "-o", str(obj)]
@@ -1751,7 +1780,7 @@ def _sp_loads_in(opt, name, disable=None):
     import os
 
     tag = hashlib.sha1(f"{opt}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"ra_caller_save.{tag}.o"
+    obj = BUILD_DIR / f"ra_caller_save.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft",
            "-ffunction-sections", "-fno-pic", "-mno-sb-relative-got",
@@ -1889,7 +1918,7 @@ def _call_targets(opt_flags, disable=None, case="inline_accessor_classes", src_d
     import os
 
     tag = hashlib.sha1(f"{case}|{opt_flags}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"{case}.{tag}.o"
+    obj = BUILD_DIR / f"{case}.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, *opt_flags.split(), "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-mfloat-abi=soft", "-ffunction-sections", "-c", str((src_dir or ASM_DIR) / f"{case}.c"), "-o", str(obj)]
@@ -2035,6 +2064,100 @@ def test_deref_indexed_struct_arg(opt):
 
 
 @pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_indexed_store_load_forwarded(opt):
+    """`out[k] = v; ... out[k]` through a PARAM base: the read is the stored
+    value (ssa:load_cse), unless another store in between may alias it."""
+    funcs = _disassemble(_compile("indexed_store_load_fwd", extra_cflags=[opt]))
+    fwd = [m for m, _ in funcs["fwd"]]
+    assert not any(m.startswith("ldr") for m in fwd), f"{opt}: fwd reloads the stored element: {funcs['fwd']}"
+    kept = funcs["kept"]
+    assert any(m.startswith("ldr") for m, _ in kept), f"{opt}: kept lost the reload after an aliasing store: {kept}"
+
+
+@pytest.mark.parametrize("opt", ["-O2", "-Os"])
+def test_licm_mla_invariant_product(opt):
+    """`r += d0 * 7 + a[i]`: the late LICM hoists d0 * 7 out of the loop's
+    MLA; past the loop's first load nothing multiplies d0 again."""
+    fn = _disassemble(_compile("licm_mla_product", extra_cflags=[opt]))["prod"]
+    first_load = next(k for k, (m, _) in enumerate(fn) if m.startswith("ldr"))
+    body = fn[first_load:]
+    assert not any(m.startswith(("mla", "mul", "rsb")) or "lsl #3" in (o or "") for m, o in body), \
+        f"{opt}: the invariant product is still computed in the loop: {fn}"
+
+
+@pytest.mark.parametrize("opt", ["-O2", "-Os"])
+def test_tail_recursion_becomes_a_loop(opt):
+    """tcc_ir_opt_tail_recursion: `return n * f(n - 1)`, `return f(b, a % b)`
+    and two `return k + f(...)` sites are loops; mixed operators and a
+    parameter whose address is taken keep their calls."""
+    funcs = _disassemble(_compile("tail_recursion", extra_cflags=[opt]))
+    for name in ("fact", "gcd", "steps"):
+        assert not any(m == "bl" for m, _ in funcs[name]), f"{opt}: {name} still calls itself: {funcs[name]}"
+    for name in ("mixed", "addr"):
+        assert any(m == "bl" for m, _ in funcs[name]), f"{opt}: {name} lost its call: {funcs[name]}"
+    fib_calls = sum(1 for m, _ in funcs["fib"] if m == "bl")
+    if opt == "-O2":
+        assert fib_calls == 1, f"{opt}: fib keeps {fib_calls} calls, want 1: {funcs['fib']}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_soft_double_union_pun_in_registers(opt):
+    """A soft-float double read back through a union as its integer bits (and
+    the bits returned as a double) is the same register pair: no store and
+    reload through the frame."""
+    fn = _disassemble(_compile("soft_double_union_pun", extra_cflags=[opt]))["neg"]
+    assert not any("sp" in (o or "") for _, o in fn), f"{opt}: neg goes through the frame: {fn}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_u64_mask_test_and_in_place_shift(opt):
+    """ra:and64_test_half: `(x & (1ull << 52)) != 0` tests one word, no ORRS
+    of both halves; ra:tmp_into_var: `m <<= 1` in a loop has no copy."""
+    funcs = _disassemble(_compile("u64_mask_and_copy", extra_cflags=[opt]))
+    for name in ("bit52", "bit3"):
+        assert not any(m.startswith("orrs") for m, _ in funcs[name]), f"{opt}: {name} tests both words: {funcs[name]}"
+    norm = funcs["norm"]
+    adds = next(k for k, (m, o) in enumerate(norm) if m.startswith("adds") and o and o.split(",")[0].strip() == (o.split(",")[1].strip() if "," in o else ""))
+    loop = norm[adds - 2:adds + 4]
+    assert not any(m == "mov" for m, _ in loop), f"{opt}: norm copies m in its loop: {norm}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_vrp64_ranges_fold_unreachable_returns(opt):
+    """ssa:vrp 64-bit ranges: each `return 77` sits behind a test the value's
+    unsigned range decides (masks, shifts, a guarded subtract, a phi hull)."""
+    funcs = _disassemble(_compile("vrp64_ranges", extra_cflags=[opt]))
+    names = ["mask_shift", "implicit_bit_sum", "edge_shift", "guarded_sub", "phi_hull", "phi_edge32", "phi_edge64"]
+    if opt != "-Os":   # -Os shifts by a variable count through __aeabi_llsr
+        names.append("variable_shift")
+    for name in names:
+        assert not any(o and "#77" in o for _, o in funcs[name]), f"{opt}: {name} keeps the dead return: {funcs[name]}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_or_flag_is_conditional_orr(opt):
+    """cg:or_flag: `x | (a != b)` is `it ne; orrne x, #1`, not ITE + two MOVs + ORR."""
+    funcs = _disassemble(_compile("or_flag_sticky", extra_cflags=[opt]))
+    for name in ("sticky_shift", "or_ne32"):
+        fn = funcs[name]
+        assert any(m.startswith("orrne") for m, _ in fn), f"{opt}: {name} has no conditional ORR: {fn}"
+        assert not any(m == "ite" for m, _ in fn), f"{opt}: {name} still materializes the flag: {fn}"
+
+
+def _lsls_after_first_access(fn):
+    """An `lsls` below the first load/store: an index shifted for an access.
+    One above it is the preheader's end pointer of a strength-reduced walk
+    (`end = base + (n << k)`), run once."""
+    seen = False
+    for m, _ in fn:
+        if m.startswith(("ldr", "str")):
+            seen = True
+        elif m == "lsls" and seen:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
 def test_indexed_zero_offset_fuse(opt):
     """The `[addr, #0]` STORE_INDEXED/LOAD_INDEXED mem_inline emits for an
     align(1) word memcpy through a pointer fuses into the shl+add address like
@@ -2046,7 +2169,7 @@ def test_indexed_zero_offset_fuse(opt):
         assert any(m.startswith(mnem) and re.search(r"\[r\d+, r\d+, lsl #2\]", o or "")
                    for m, o in fn), \
             f"{opt}: {name} has no [Rn, Rm, lsl #2] {mnem}: {fn}"
-        assert not any(m == "lsls" for m, _ in fn), \
+        assert not _lsls_after_first_access(fn), \
         f"{opt}: {name} still shifts the index separately: {fn}"
 
 
@@ -2059,10 +2182,12 @@ def test_shifted_address_shared_use(opt):
         f"{opt}: shared forms the address with a separate shift: {funcs['shared']}"
     assert not any(m == "lsls" for m, _ in funcs["shared"]), \
         f"{opt}: shared still shifts the index separately: {funcs['shared']}"
-    assert any(m.startswith("ldr") and re.search(r"\[r\d+, r\d+, lsl #3\]", o or "")
+    # a scaled index, or the post-indexed walk IV strength reduction makes of
+    # it (`ldr r, [p], #8`: 6 cycles/element on the M33 against 8)
+    assert any(m.startswith("ldr") and re.search(r"\[r\d+, r\d+, lsl #3\]|\[r\d+\], #8", o or "")
                for m, o in funcs["single"]), \
-        f"{opt}: single has no [Rn, Rm, lsl #3] ldr: {funcs['single']}"
-    assert not any(m == "lsls" for m, _ in funcs["single"]), \
+        f"{opt}: single has no [Rn, Rm, lsl #3] or [Rn], #8 ldr: {funcs['single']}"
+    assert not _lsls_after_first_access(funcs["single"]), \
         f"{opt}: single still shifts the index separately: {funcs['single']}"
 
 
@@ -2195,7 +2320,7 @@ def test_bump_sink_off_keeps_copy():
     import os
 
     tag = "nosink"
-    obj = BUILD_DIR / f"bump_sink_walk.{tag}.o"
+    obj = BUILD_DIR / f"bump_sink_walk.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, "-O2", "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft",
            "-ffunction-sections", "-c", str(ASM_DIR / "bump_sink_walk.c"), "-o", str(obj)]
@@ -2310,7 +2435,7 @@ def test_bug_u64_divmod_layer_cake(opt):
     passes it — _compile's leading -O2 would re-enable the -O2 inliner at the
     -O1 arm and inline the chain on its own.
     """
-    obj = BUILD_DIR / f"armeabi.{opt}.o"
+    obj = BUILD_DIR / f"armeabi.{opt}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33",
            "-mthumb", "-mfloat-abi=soft", "-ffunction-sections", "-fno-pic",
@@ -2442,6 +2567,32 @@ def test_optional_copies_between_locals_forwarded():
     # t9 = t16`, are gone; what stays copies the result in and out.
     fn = _disassemble(_compile("bug_copy_fwd_relay_padding", src_dir=ASM_DIR.parent))["walk"]
     assert _copy_loops(fn) <= 5, fn
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2"])
+def test_field_load_behind_guard_leaves_loop(opt):
+    # perf-loop-field-loads-not-hoisted: `c->line` / `d->line`, read once
+    # `i < c->len` passes, is loaded once, after the guard and before the loop.
+    obj = _compile("bug_licm_field_second_round", (opt, "-ccompat"), src_dir=ASM_DIR.parent)
+    text = subprocess.run([OBJDUMP, "-d", str(obj)], capture_output=True, text=True, check=True).stdout
+    for name in ("find_space", "find_other"):
+        body = text.split(f"<{name}>:\n", 1)[1].split("\n\n", 1)[0]
+        insns = [(int(m[1], 16), m[2], m[3]) for m in re.finditer(r"^\s*([0-9a-f]+):\t[0-9a-f ]+\t(\S+)\t?(.*)$", body, re.M)]
+        # the backward conditional branch closes the loop at its target
+        head = next(int(o.split()[0], 16) for a, m, o in insns
+                    if re.fullmatch(r"b(lt|ne|cc)(\.w|\.n)?", m) and int(o.split()[0], 16) < a)
+        assert not [a for a, m, _ in insns if re.fullmatch(r"ldr(\.w)?", m) and a >= head], body
+        assert [a for a, m, _ in insns if m.startswith("ldrb") and a >= head], body
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2"])
+def test_compared_quotient_needs_no_divide(opt):
+    # kernel-validate residual: `(x / d) < 1` is `x < d`, `(x / 3) < 5` is
+    # `x < 15`; a quotient used twice keeps its divide.
+    funcs = _disassemble(_compile("bug_cmp_quotient_fold", (opt,), src_dir=ASM_DIR.parent))
+    for name in ("v_lt_1", "v_eq_0", "rv_gt_0", "names_end", "d3_lt_5", "d12_ge_7", "rd12_le_1"):
+        assert not _count_mnem_regex(funcs[name], r"^(udiv|umull|lsrs?)(\.w)? "), (name, funcs[name])
+    assert _count_mnem_regex(funcs["twice"], r"^udiv"), funcs["twice"]
 
 
 def _frame_reserved(fn):
@@ -2786,7 +2937,7 @@ def test_kernel_eql_offset_table_eliminated(monkeypatch):
     monkeypatch.delenv("TCC_DISABLE_PASS", raising=False)
     on = _disassemble(_compile("bug_kernel_eql_slice", ("-DTEST_LATE_UNROLL_ON",), src_dir=ASM_DIR.parent))["kernel_eql"]
     assert not any(m.startswith(("ldr", "str")) and "[sp" in o for m, o in on), on
-    monkeypatch.setenv("TCC_DISABLE_PASS", "ra:loop_unroll")
+    monkeypatch.setenv("TCC_DISABLE_PASS", "ssa:early_unroll")
     off = _disassemble(_compile("bug_kernel_eql_slice", ("-DTEST_LATE_UNROLL_OFF",), src_dir=ASM_DIR.parent))["kernel_eql"]
     assert any(m.startswith("str") and "[sp" in o for m, o in off), off
 
@@ -2822,7 +2973,7 @@ def _compile_regpair(opt="-O2", disable=None, extra=()):
     import os
 
     tag = hashlib.sha1(f"{opt}|{disable}|{extra}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"regpair_static_return.{tag}.o"
+    obj = BUILD_DIR / f"regpair_static_return.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft",
            "-ffunction-sections", "-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls", *extra,
@@ -2895,16 +3046,16 @@ def test_regpair_static_return_alias_keeps_aapcs(opt):
     assert any(m.startswith("str") for m, _ in body), body
 
 
-def _compile_regpair_src(src, opt, disable=None):
+def _compile_regpair_src(src, opt, disable=None, extra=()):
     """Compile the C text SRC (soft float); returns (returncode, stderr, obj)."""
     import os
 
-    tag = hashlib.sha1(f"{opt}|{disable}|{src}".encode()).hexdigest()[:8]
+    tag = hashlib.sha1(f"{opt}|{disable}|{extra}|{src}".encode()).hexdigest()[:8]
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     c = BUILD_DIR / f"regpair_src.{tag}.c"
-    obj = BUILD_DIR / f"regpair_src.{tag}.o"
+    obj = BUILD_DIR / f"regpair_src.{tag}.{os.getpid()}.o"
     c.write_text(src)
-    cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", "-c", str(c), "-o", str(obj)]
+    cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, opt, "-nostdlib", "-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=soft", *extra, "-c", str(c), "-o", str(obj)]
     env = dict(os.environ)
     env.pop("TCC_DISABLE_PASS", None)
     if disable:
@@ -2952,6 +3103,29 @@ def test_ptr_silent_store_drops_unchanged_word():
     assert len([m for m, _ in funcs["clear_range"] if m.startswith("ldr")]) == 2, funcs["clear_range"]
     assert len(stores("restore_after")) == 2, funcs["restore_after"]
     assert len(stores("restore_call")) == 2, funcs["restore_call"]  # global_p, then *p
+
+
+def _masks_loads(fn):
+    return [o for m, o in fn if m.startswith("ldr") and o.endswith(", #4]")]
+
+
+def test_load_cse_keeps_pointer_load_across_nonpointer_store():
+    """kernel-bitmap-helpers-out-of-line-overhead: setRangeValue expanded with
+    value == true reloaded b->masks and the word after `masks[i] = w`.  A
+    uint32_t store cannot modify a uint32_t * object (C11 6.5p7): one masks
+    load, one word load, one store.  A union member, a char store and a
+    pointer-typed store keep the reload, and so does -fno-strict-aliasing."""
+    funcs = _disassemble(_compile("bug_load_cse_alias_class", src_dir=ASM_DIR.parent))
+    fill = funcs["fill"]
+    assert len(_masks_loads(fill)) == 1, fill
+    assert len([m for m, _ in fill if m.startswith("ldr")]) == 2, fill
+    assert len([m for m, _ in fill if m.startswith("str")]) == 1, fill
+    for name in ("via_union", "via_char", "via_ptr_store"):
+        assert len(_masks_loads(funcs[name])) == 2, (name, funcs[name])
+    word = funcs["word_reload"]  # masks once, the word it points at twice
+    assert len([m for m, _ in word if m.startswith("ldr")]) == 3, word
+    loose = _disassemble(_compile("bug_load_cse_alias_class", ("-fno-strict-aliasing",), src_dir=ASM_DIR.parent))
+    assert len(_masks_loads(loose["fill"])) == 2, loose["fill"]
 
 
 @pytest.mark.parametrize("opt", ["-O1", "-Os"])
@@ -3005,7 +3179,7 @@ def _guarded_calls(opt_flags, disable=None, case="bug_guard_head_partial_inline"
     import os
 
     tag = hashlib.sha1(f"guard|{case}|{opt_flags}|{disable}".encode()).hexdigest()[:8]
-    obj = BUILD_DIR / f"{case}.{tag}.o"
+    obj = BUILD_DIR / f"{case}.{tag}.{os.getpid()}.o"
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [str(TCC), "-ccompat", *INCLUDE_FLAGS, *opt_flags.split(), "-nostdlib", "-fvisibility=hidden", "-mcpu=cortex-m33", "-mthumb",
            "-mfloat-abi=soft", "-ffunction-sections", "-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls",
@@ -3220,7 +3394,9 @@ def test_alwinl_body_only_for_decayed_designators(opt):
            "static inline __attribute__((always_inline)) int decayed(int x) { return x + 5; }\n"
            "int use(int v) { return only_called(v); }\n"
            "int (*get(void))(int) { return decayed; }\n")
-    rc, err, obj = _compile_regpair_src(src, opt)
+    rc, err, obj = _compile_regpair_src(
+        src, opt, extra=("-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls")
+    )
     assert rc == 0, err
     syms = _elf_funcs(obj)
     assert "decayed" in syms, syms
@@ -3258,3 +3434,59 @@ def test_pure_via_sret_flag_does_not_hide_nested_fn():
     us = funcs["user"]
     assert _count_mnem_regex(us, r"^bl?(\.w)?\s") == 0, f"user calls the file-scope mk: {us}"
     assert _count_mnem_regex(us, r"#100\b") == 1, f"user lost its nested mk: {us}"
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_slot_fold_survives_param_read(opt):
+    """A parameter read by value between a local's zero-fill and its byte
+    fields is no read through a pointer: the bytes still fold into the word
+    store (one constant word, no STRB), as in 686_dead_local_slot_memcpy_src."""
+    funcs = _disassemble(_compile("slot_fold_param_read", [opt]))
+    text = " | ".join(f"{m} {a}" for m, a in funcs["pick"])
+    assert not _count_mnem_regex(funcs["pick"], r"^strb"), text
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2", "-Os"])
+def test_vector_stores_fold_to_direct_sp(opt):
+    """Vector element stores into an anonymous TEMP_LOCAL buffer run in
+    ssa:stack_deref_fold (SM_BOTH even when the function has no promotable
+    scalar VARs) and fold into direct `[sp, #imm]` stores without `add r, sp`."""
+    ones = ", ".join(["1"] * 32)
+    src = (f"typedef int v32 __attribute__((vector_size(128)));\n"
+           f"void vec_not_and(v32 *p) {{\n"
+           f"  *p = (~*p) & ((v32){{ {ones} }});\n"
+           f"}}\n")
+    rc, err, obj = _compile_regpair_src(
+        src, opt, extra=("-fno-pic", "-mno-sb-relative-got", "-fno-module-local-calls")
+    )
+    assert rc == 0, err
+    fn = _disassemble(obj)["vec_not_and"]
+    sp_stores = [o for m, o in fn if m.startswith("str") and "[sp" in o]
+    sp_adds = [o for m, o in fn if m.startswith("add") and ", sp," in o]
+    assert len(sp_stores) == 32, fn
+    assert not sp_adds, f"{opt}: un-folded SP base add remains: {sp_adds}"
+
+
+def test_live_through_value_leaves_loops_their_constants():
+    """rounds(): ctx is not read in the round loops, so each keeps its constant
+    in a register instead of loading it on every trip (ra:parked_split)."""
+    obj = _compile("live_through_loops", ("-O2",))
+    out = subprocess.run(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn", "--disassemble=rounds", str(obj)],
+                         capture_output=True, text=True, check=True).stdout
+    insns = [(int(m[1], 16), m[2]) for m in re.finditer(r"^\s*([0-9a-f]+):\t(.*)$", out, re.M)]
+    pool, spans = [], []
+    for at, text in insns:
+        if re.match(r"ldr(\.w)?\s+\w+, \[pc", text):
+            pool.append(at)
+        m = re.match(r"b\S*\s+([0-9a-f]+) <", text)
+        if m and int(m[1], 16) <= at:
+            spans.append((int(m[1], 16), at))
+    assert len(pool) == 4 and len(spans) >= 5, f"pool loads {pool}, loops {spans}"
+    assert not [p for p in pool if any(lo <= p <= hi for lo, hi in spans)], f"pool loads {pool} in loops {spans}"
+
+
+def test_waiting_sums_sink_to_their_stores():
+    """sums(): sixteen sums wait for sixteen stores; they fit the registers."""
+    insns = _disassemble(_compile("live_through_loops", ("-O2",)))["sums"]
+    assert _count_mnem_regex(insns, r"^str(\.w)?\s|^strd") >= 8
+    assert not [i for i in insns if "[sp" in i[1]], f"spills in {insns}"

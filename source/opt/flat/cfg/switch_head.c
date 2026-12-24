@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* The frontend meets the cases of a switch only while it parses the body, so
@@ -138,6 +148,7 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
     sh_count++;
     const int n = ir->next_instruction_index;
     int ld = e - d;
+    tcc_ir_frame_scope_rotate(ir, b, d, e);
     /* Does the dispatch end by falling through to E? */
     int last = e - 1;
     while (last >= d && ir->compact_instructions[last].op == TCCIR_OP_NOP)
@@ -160,6 +171,21 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
       tbl->default_target = sh_map(b, d, e, tbl->default_target);
       for (int j = 0; tbl->targets && j < tbl->num_entries; j++)
         tbl->targets[j] = sh_map(b, d, e, tbl->targets[j]);
+    }
+    /* Re-anchor any label resolving to `b` (the jump we are moving) onto the
+     * dispatch's first instruction `d` before sh_map() slides it to `b`. */
+    if (ir->label_count)
+    {
+      tcc_ir_label_sync(ir);
+      int d_orig = ir->compact_instructions[d].orig_index;
+      for (int l = 0; l < ir->label_count; l++)
+      {
+        if (ir->label_pos[IR_LABEL_WORDS * l + 1] == b)
+        {
+          ir->label_pos[IR_LABEL_WORDS * l + 1] = d;
+          ir->label_pos[IR_LABEL_WORDS * l + 2] = d_orig;
+        }
+      }
     }
     /* A label's fallback index, should its anchor instruction go. */
     for (int l = 0; l < ir->label_count; l++)
@@ -196,5 +222,7 @@ int tcc_ir_opt_switch_head(TCCIRState *ir)
     moved++;
   }
   ir->switch_heads_n = 0;
+  if (moved)
+    tcc_ir_mark_hidden_targets(ir);
   return moved;
 }

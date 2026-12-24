@@ -1,0 +1,7 @@
+[PACKED_ENUM_ERROR]
+bug_struct_nesting_error_cleanup.c:23: error: division by zero in constant
+bug_struct_nesting_error_cleanup.c:24: error: division by zero in constant
+
+[PLAIN_ENUM_ERROR]
+bug_struct_nesting_error_cleanup.c:26: error: division by zero in constant
+bug_struct_nesting_error_cleanup.c:27: error: division by zero in constant

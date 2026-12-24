@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -41,46 +51,6 @@
  * so the frontend reaches those by exchanging the operands itself and undoing
  * that here would ask the backend for codes it does not have.  cmp_narrow_64
  * already performs this swap for the 64-bit compares it can narrow to 32.  */
-
-/* Indices control can enter from somewhere other than the preceding
- * instruction.  The IRQuadCompact `is_jump_target` bit is not usable on its
- * own: it survives the removal of the branch that set it, and an eliminated
- * loop leaves its former header marked with no predecessor left -- which is
- * exactly the compare this pass exists to fix.  Recomputing the set from the
- * branches actually present is precise.  A computed jump has no enumerable
- * target list, so a function holding one falls back to the stale-but-safe bit,
- * which is a superset of where such a jump could land. */
-static uint8_t *cis_build_entry_map(TCCIRState *ir)
-{
-  int n = ir->next_instruction_index;
-  uint8_t *entry = tcc_mallocz((n + 7) / 8);
-  int indirect = 0;
-
-  for (int j = 0; j < n; j++)
-  {
-    IRQuadCompact *q = &ir->compact_instructions[j];
-    if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
-    {
-      indirect = 1;
-      continue;
-    }
-    if (q->op != TCCIR_OP_JUMP && q->op != TCCIR_OP_JUMPIF)
-      continue;
-    IROperand d = tcc_ir_op_get_dest(ir, q);
-    if (irop_is_none(d))
-      continue;
-    int t = (int)d.u.imm32;
-    if (t >= 0 && t < n)
-      entry[t / 8] |= (uint8_t)(1 << (t % 8));
-  }
-
-  if (indirect)
-    for (int j = 0; j < n; j++)
-      if (ir->compact_instructions[j].is_jump_target)
-        entry[j / 8] |= (uint8_t)(1 << (j % 8));
-
-  return entry;
-}
 
 /* Readers of one CMP's flags, or -1 if the set cannot be determined exactly.
  * Walks forward from the compare with a strict rule: only NOP and ASSIGN may
@@ -175,7 +145,7 @@ int tcc_ir_opt_cmp_imm_swap(TCCIRState *ir)
   if (n == 0)
     return 0;
 
-  uint8_t *entry = cis_build_entry_map(ir);
+  uint8_t *entry = ir_opt_build_entry_map(ir, NULL, NULL);
 
   for (int i = 0; i < n; i++)
   {
@@ -235,6 +205,121 @@ int tcc_ir_opt_cmp_imm_swap(TCCIRState *ir)
     }
     tcc_ir_set_src1(ir, i, src2);
     tcc_ir_set_src2(ir, i, src1);
+    changes++;
+  }
+
+  tcc_free(entry);
+  return changes;
+}
+
+/* ------------------------------------------------------------------------
+ * Compare constants one step away from an encodable one.
+ *
+ * `x <=u 0xffff` and `x <u 0x10000` are the same test, but only the second
+ * constant is a Thumb-2 modified immediate: the first costs a `movw` into a
+ * scratch register (and, inside gsm's saturating GSM_ADD, a spill around it
+ * when the loop has no register to spare).  gcc writes `cmp r, #65536; bcc`.
+ *
+ * For a 32-bit `CMP x, #C` whose constant the target cannot encode while C+1
+ * or C-1 it can, every flag reader is rewritten to the adjacent relation:
+ *
+ *   x <= C  ==  x <  C+1     x >  C  ==  x >= C+1     (C+1 does not wrap)
+ *   x <  C  ==  x <= C-1     x >= C  ==  x >  C-1     (C-1 does not wrap)
+ *
+ * signed and unsigned alike.  EQ/NE readers have no such neighbour, so a
+ * compare with one keeps its constant.  The reader set is the one
+ * cmp_imm_swap proves complete.  Runs before the address hoists (so they do
+ * not park the old constant in a register) and again with cmp_imm_swap, for
+ * the constants the passes in between fold into a compare.
+ * ------------------------------------------------------------------------ */
+
+/* The relation equivalent to `tok` against the constant moved by `dir`
+ * (+1 or -1), or -1. */
+static int cia_adjacent(int tok, int dir)
+{
+  if (dir > 0) {
+    switch (tok) {
+    case 0x9e: return 0x9c; /* LE  -> LT  */
+    case 0x9f: return 0x9d; /* GT  -> GE  */
+    case 0x96: return 0x92; /* ULE -> ULT */
+    case 0x97: return 0x93; /* UGT -> UGE */
+    default: return -1;
+    }
+  }
+  switch (tok) {
+  case 0x9c: return 0x9e; /* LT  -> LE  */
+  case 0x9d: return 0x9f; /* GE  -> GT  */
+  case 0x92: return 0x96; /* ULT -> ULE */
+  case 0x93: return 0x97; /* UGE -> UGT */
+  default: return -1;
+  }
+}
+
+/* Does C + dir stay in range for the relation `tok` reads (signed or not)? */
+static int cia_no_wrap(int tok, uint32_t c, int dir)
+{
+  int is_unsigned = tok == 0x92 || tok == 0x93 || tok == 0x96 || tok == 0x97;
+  if (dir > 0)
+    return is_unsigned ? c != 0xffffffffu : c != 0x7fffffffu;
+  return is_unsigned ? c != 0 : c != 0x80000000u;
+}
+
+int tcc_ir_opt_cmp_imm_adjust(TCCIRState *ir)
+{
+  int n = ir->next_instruction_index;
+  int changes = 0;
+  uint8_t *entry = NULL;
+
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op != TCCIR_OP_CMP)
+      continue;
+    IROperand src1 = tcc_ir_op_get_src1(ir, q);
+    IROperand src2 = tcc_ir_op_get_src2(ir, q);
+    if (irop_is_immediate(src1) || irop_get_tag(src2) != IROP_TAG_IMM32)
+      continue;
+    if (irop_is_64bit(src1) || irop_is_64bit(src2) || tcc_ir_barrel_shift_at(ir, q))
+      continue;
+    uint32_t c = (uint32_t)irop_get_imm64_ex(ir, src2);
+    if (tcc_gen_machine_alu_takes_imm(TCCIR_OP_CMP, (int32_t)c))
+      continue;
+    int dir = 0;
+    if (tcc_gen_machine_alu_takes_imm(TCCIR_OP_CMP, (int32_t)(c + 1u)))
+      dir = 1;
+    else if (tcc_gen_machine_alu_takes_imm(TCCIR_OP_CMP, (int32_t)(c - 1u)))
+      dir = -1;
+    if (!dir)
+      continue;
+
+    if (!entry)
+      entry = ir_opt_build_entry_map(ir, NULL, NULL);
+    enum { CIA_MAX_READERS = 8 };
+    int readers[CIA_MAX_READERS];
+    int nreaders = cis_collect_readers(ir, i, entry, readers, CIA_MAX_READERS);
+    if (nreaders <= 0)
+      continue;
+
+    int adj[CIA_MAX_READERS];
+    int ok = 1;
+    for (int r = 0; r < nreaders && ok; r++)
+    {
+      IROperand cnd = cis_reader_cond(ir, &ir->compact_instructions[readers[r]]);
+      int tok = irop_is_immediate(cnd) ? (int)irop_get_imm64_ex(ir, cnd) : -1;
+      adj[r] = tok < 0 ? -1 : cia_adjacent(tok, dir);
+      ok = adj[r] >= 0 && cia_no_wrap(tok, c, dir);
+    }
+    if (!ok)
+      continue;
+
+    for (int r = 0; r < nreaders; r++)
+    {
+      IROperand cnd = cis_reader_cond(ir, &ir->compact_instructions[readers[r]]);
+      cis_set_reader_cond(ir, readers[r], irop_make_imm32(-1, adj[r], irop_get_btype(cnd)));
+    }
+    IROperand nc = src2;
+    nc.u.imm32 = (int32_t)(c + (uint32_t)dir);
+    tcc_ir_set_src2(ir, i, nc);
     changes++;
   }
 

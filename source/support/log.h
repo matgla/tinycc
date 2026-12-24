@@ -49,11 +49,6 @@
 #define TCC_LOG_COPY_PROP TCC_LOG_ALL
 #endif
 
-/* Store-load forwarding pass diagnostics (ir/opt.c, tcc_ir_opt_sl_forward) */
-#ifndef TCC_LOG_SL_FWD
-#define TCC_LOG_SL_FWD TCC_LOG_ALL
-#endif
-
 /* Loop optimization: induction variables, unrolling (ir/opt.c) */
 #ifndef TCC_LOG_LOOP_OPT
 #define TCC_LOG_LOOP_OPT TCC_LOG_ALL
@@ -171,7 +166,6 @@
 
 #define LOG_IR_GEN(fmt, ...) TCC_LOG(IR_GEN, fmt, ##__VA_ARGS__)
 #define LOG_COPY_PROP(fmt, ...) TCC_LOG(COPY_PROP, fmt, ##__VA_ARGS__)
-#define LOG_SL_FWD(fmt, ...) TCC_LOG(SL_FWD, fmt, ##__VA_ARGS__)
 #define LOG_LOOP_OPT(fmt, ...) TCC_LOG(LOOP_OPT, fmt, ##__VA_ARGS__)
 #define LOG_IV_SR(fmt, ...) TCC_LOG(IV_SR, fmt, ##__VA_ARGS__)
 #define LOG_LICM(fmt, ...) TCC_LOG(LICM, fmt, ##__VA_ARGS__)

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -79,6 +89,55 @@ int tcc_ir_opt_pack64(TCCIRState *ir)
 
       IROperand src_hi = tcc_ir_op_get_src1(ir, zh_q);
       IROperand src_lo = tcc_ir_op_get_src1(ir, zl_q);
+
+      /* src_lo and src_hi move from their ZEXTs to the OR: accept immediates,
+       * single-def TEMPs defined before the ZEXT, or plain PARAM/VAR reads
+       * that are not rewritten (nor crossed by control flow, nor memory-clobbered
+       * when address-taken) between the ZEXT and the OR. */
+      int ok = 1;
+      for (int s = 0; s < 2 && ok; s++)
+      {
+        IROperand op = s ? src_hi : src_lo;
+        int zdef = s ? zh_def : zl_def;
+        if (irop_is_immediate(op) && !op.is_lval)
+          continue;
+        int32_t svr = irop_get_vreg(op);
+        if (op.tag != IROP_TAG_VREG || op.is_lval || svr < 0)
+        {
+          ok = 0;
+          break;
+        }
+        int sty = TCCIR_DECODE_VREG_TYPE(svr);
+        if (sty == TCCIR_VREG_TYPE_TEMP && ir_opt_du_def_count(&du, svr) <= 1)
+        {
+          int sdef = ir_opt_du_def(&du, svr, n);
+          if (sdef >= zdef)
+            ok = 0;
+        }
+        else if (sty == TCCIR_VREG_TYPE_PARAM || sty == TCCIR_VREG_TYPE_VAR)
+        {
+          int addr = tcc_ir_vreg_flag_addrtaken_get(ir, svr);
+          for (int k = zdef + 1; k < i && ok; k++)
+          {
+            IRQuadCompact *kq = &ir->compact_instructions[k];
+            if (kq->op == TCCIR_OP_NOP)
+              continue;
+            if (kq->is_jump_target || kq->op == TCCIR_OP_JUMP || kq->op == TCCIR_OP_JUMPIF ||
+                kq->op == TCCIR_OP_IJUMP || kq->op == TCCIR_OP_SWITCH_TABLE)
+              ok = 0;
+            else if (addr && (kq->op == TCCIR_OP_FUNCCALLVAL || kq->op == TCCIR_OP_FUNCCALLVOID ||
+                              kq->op == TCCIR_OP_INLINE_ASM || kq->op == TCCIR_OP_STORE ||
+                              kq->op == TCCIR_OP_STORE_INDEXED || kq->op == TCCIR_OP_STORE_POSTINC))
+              ok = 0;
+            else if (irop_config[kq->op].has_dest && tcc_ir_op_dest_vreg(ir, kq) == svr)
+              ok = 0;
+          }
+        }
+        else
+          ok = 0;
+      }
+      if (!ok)
+        continue;
 
       LOG_IR_GEN("OPTIMIZE: PACK64 fold at i=%d (zh=%d, sh=%d, zl=%d)", i,
                  zh_def, shl_def, zl_def);
@@ -192,6 +251,14 @@ int tcc_ir_opt_pack64_from_stack_stores(TCCIRState *ir)
             if (lo_idx >= 0) break;
             continue;
           }
+          /* A store overlapping part of the 8 bytes read but sitting at
+           * neither half (a packed member at offset 1, 2 or 5 of the slot):
+           * the PACK64 rewrite would lose it.  Here joff == addr_lo/addr_hi
+           * can only mean an older store to the half already found, which
+           * the newer store overwrites before the LOAD. */
+          if (joff != addr_lo && joff != addr_hi &&
+              joff < addr_lo + 8 && joff + 4 > addr_lo)
+            break;
           /* STORE to some unrelated stack slot — fine to look past. */
           continue;
         }
@@ -211,13 +278,13 @@ int tcc_ir_opt_pack64_from_stack_stores(TCCIRState *ir)
 
     /* A vreg half must not be redefined between its STORE and the LOAD, so
      * the value stored is still the one the LOAD observes. */
-    int latest_store = lo_idx > hi_idx ? lo_idx : hi_idx;
+    int earliest_store = lo_idx < hi_idx ? lo_idx : hi_idx;
     int redef = 0;
     int32_t lo_vr = irop_has_vreg(lo_val) ? irop_get_vreg(lo_val) : -1;
     int32_t hi_vr = irop_has_vreg(hi_val) ? irop_get_vreg(hi_val) : -1;
     if (lo_vr >= 0 || hi_vr >= 0)
     {
-      for (int k = latest_store + 1; k < i; k++)
+      for (int k = earliest_store + 1; k < i; k++)
       {
         IRQuadCompact *kq = &ir->compact_instructions[k];
         if (kq->op == TCCIR_OP_NOP)
@@ -235,7 +302,8 @@ int tcc_ir_opt_pack64_from_stack_stores(TCCIRState *ir)
         int32_t kdvr = irop_get_vreg(kd);
         if (kdvr < 0)
           continue;
-        if (kdvr == lo_vr || kdvr == hi_vr)
+        /* each half is live from its own store only */
+        if ((kdvr == lo_vr && k > lo_idx) || (kdvr == hi_vr && k > hi_idx))
         {
           redef = 1;
           break;

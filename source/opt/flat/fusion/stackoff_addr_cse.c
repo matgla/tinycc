@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -16,6 +26,15 @@
 #include "opt_loop_utils.h"
 #include "opt_alias.h"
 #include "opt_utils.h"
+
+/* A frame address is a pointer: 64-bit on LP64.  ARM keeps the btype the
+ * operand already had, so its output does not change. */
+#define SAC_ADDR_BT(bt) (PTR_SIZE == 8 ? IROP_BTYPE_PTR : (bt))
+static void sac_mark_ptr(TCCIRState *ir, int32_t vr)
+{
+  if (PTR_SIZE == 8 && vr >= 0)
+    tcc_ir_vreg_type_set_64bit(ir, vr);
+}
 
 extern int gsym_cse_insert_before(TCCIRState *ir, int before_idx, IRQuadCompact *new_q);
 
@@ -99,7 +118,8 @@ int tcc_ir_opt_stackoff_addr_cse(TCCIRState *ir)
       continue;
 
     /* Mirror the sample operand's btype/sign to keep the IR consistent. */
-    IROperand new_dest = irop_make_vreg(t_anon, slots[s].sample.btype);
+    IROperand new_dest = irop_make_vreg(t_anon, SAC_ADDR_BT(slots[s].sample.btype));
+    sac_mark_ptr(ir, t_anon);
     new_dest.is_unsigned = slots[s].sample.is_unsigned;
     IROperand new_src = slots[s].sample;
     IRQuadCompact assign_q = {0};
@@ -137,7 +157,7 @@ int tcc_ir_opt_stackoff_addr_cse(TCCIRState *ir)
           if (slots[s].offset == off) { slot = s; break; }
         if (slot < 0 || slots[slot].hoisted_vreg < 0)
           continue;
-        IROperand replacement = irop_make_vreg(slots[slot].hoisted_vreg, op.btype);
+        IROperand replacement = irop_make_vreg(slots[slot].hoisted_vreg, SAC_ADDR_BT(op.btype));
         replacement.is_unsigned = op.is_unsigned;
         if (sl == 0)
           tcc_ir_set_src1(ir, i, replacement);
@@ -200,16 +220,8 @@ static int32_t sib_find_prologue_addr_temp(TCCIRState *ir, int prologue_end, int
       IRQuadCompact *dq = &ir->compact_instructions[j];
       if (dq->op == TCCIR_OP_NOP || !irop_config[dq->op].has_dest)
         continue;
-      /* A store's dest slot holds the ADDRESS it writes through, not a vreg it
-       * defines -- counting it as a def is what made the base temp look
-       * multiply-defined and blocked every reuse (`arr[i] = v` in the same
-       * function is enough). */
-      if (dq->op == TCCIR_OP_STORE || dq->op == TCCIR_OP_STORE_INDEXED ||
-          dq->op == TCCIR_OP_STORE_POSTINC)
-        continue;
-      if (tcc_ir_op_dest_is_lval(ir, dq))
-        continue;
-      if (tcc_ir_op_dest_vreg(ir, dq) == vr)
+      IROperand dd = tcc_ir_op_get_dest(ir, dq);
+      if (irop_dest_defines_vreg(dd) && irop_get_vreg(dd) == vr)
         defs++;
     }
     if (defs == 1)
@@ -338,7 +350,7 @@ int tcc_ir_opt_stackoff_indexed_base_cse(TCCIRState *ir)
      * in r4). */
     if (slots[slot].existing_vreg >= 0 && i < slots[slot].existing_def)
       continue;
-    IROperand rep = irop_make_vreg(slots[slot].hoisted_vreg, base.btype);
+    IROperand rep = irop_make_vreg(slots[slot].hoisted_vreg, SAC_ADDR_BT(base.btype));
     rep.is_unsigned = base.is_unsigned;
     /* Keep the packed-access mark: the 64-bit indexed lowering reads it to
      * decide LDRD/STRD vs a split pair. */
@@ -358,7 +370,8 @@ int tcc_ir_opt_stackoff_indexed_base_cse(TCCIRState *ir)
     {
       if (slots[s].hoisted_vreg < 0 || slots[s].existing_vreg >= 0)
         continue;   /* reused temp: the prologue already materializes it */
-      IROperand dst = irop_make_vreg(slots[s].hoisted_vreg, IROP_BTYPE_INT32);
+      IROperand dst = irop_make_vreg(slots[s].hoisted_vreg, SAC_ADDR_BT(IROP_BTYPE_INT32));
+      sac_mark_ptr(ir, slots[s].hoisted_vreg);
       IROperand src = slots[s].sample;
       src.is_lval = 0;
       if (insert_instr_at(ir, pos, TCCIR_OP_ASSIGN, dst, src, irop_make_none()) == 0)

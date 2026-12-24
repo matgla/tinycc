@@ -1,0 +1,5 @@
+[PAIR_NO_FREE]bug_asm_int64_no_reg_pair_errors.c:25: error: asm constraint 0 ('=r'): no register pair free for its 64-bit operand
+bug_asm_int64_no_reg_pair_errors.c:46: error: expression expected before ';'
+
+[PAIR_FIXED_REG]bug_asm_int64_no_reg_pair_errors.c:38: error: asm constraint 0 ('=r'): no register pair free for its 64-bit operand
+bug_asm_int64_no_reg_pair_errors.c:46: error: expression expected before ';'

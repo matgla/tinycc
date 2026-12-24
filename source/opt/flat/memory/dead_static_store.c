@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -233,7 +243,7 @@ int tcc_ir_opt_dead_static_store_elim(TCCIRState *ir)
     {
       Sym *callee = tcc_ir_op_src1_sym(ir, q);
       IROperand dst;
-      if (!callee || !tu_is_block_copy_helper(get_tok_str(callee->v, NULL)) ||
+      if (!callee || !tu_is_block_copy_helper(ir_opt_helper_table_name(callee)) ||
           !ir_opt_get_call_param_operand(ir, i, 0, &dst))
         continue;
       MemLoc dl = memloc_of_pointer(ir, dst, i);

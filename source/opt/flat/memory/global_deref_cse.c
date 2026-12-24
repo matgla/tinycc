@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -59,48 +69,12 @@ typedef struct {
   int num_uses;
 } GDCseEntry;
 
-/* Value-read positions only.  Ops whose src operands are addresses, block
- * descriptors, call-sequence bookkeeping or jump targets are excluded: an
- * lvalue SYMREF there does not denote "load this word". */
-static int gdcse_op_reads_values(TccIrOp op)
-{
-  switch (op)
-  {
-    case TCCIR_OP_ADD:
-    case TCCIR_OP_SUB:
-    case TCCIR_OP_MUL:
-    case TCCIR_OP_DIV:
-    case TCCIR_OP_UDIV:
-    case TCCIR_OP_PDIV:
-    case TCCIR_OP_UMOD:
-    case TCCIR_OP_IMOD:
-    case TCCIR_OP_AND:
-    case TCCIR_OP_OR:
-    case TCCIR_OP_XOR:
-    case TCCIR_OP_SHL:
-    case TCCIR_OP_SAR:
-    case TCCIR_OP_SHR:
-    case TCCIR_OP_ROR:
-    case TCCIR_OP_CMP:
-    case TCCIR_OP_TEST_ZERO:
-    case TCCIR_OP_SETIF:
-      return 1;
-    default:
-      return 0;
-  }
-}
-
 /* A global (non-stack) memory read: SYMREF, lvalue, not local. */
 static int gdcse_is_global_read(TCCIRState *ir, IROperand op, IRPoolSymref **out)
 {
   if (irop_get_tag(op) != IROP_TAG_SYMREF || !op.is_lval || irop_is_local(op))
     return 0;
-  /* Integer reads only.  INT64 is admitted as a pair TEMP (the plain
-   * `unsigned long long x = g` load shape) — it is the storage-unit read of
-   * every 64-bit bitfield extract, where each expression otherwise reloads
-   * the same unit.  FLOAT operands stay excluded: FLOAT32 can be half of a
-   * complex pair, and substituting a single TEMP would drop the other half.
-   * STRUCT operands describe more than one value behind one operand. */
+  /* Integer reads only (see docse/gdcse comments); FLOAT32 can be half of a complex pair. */
   if (op.btype != IROP_BTYPE_INT32 && op.btype != IROP_BTYPE_INT16 && op.btype != IROP_BTYPE_INT8 &&
       op.btype != IROP_BTYPE_INT64)
     return 0;
@@ -109,9 +83,6 @@ static int gdcse_is_global_read(TCCIRState *ir, IROperand op, IRPoolSymref **out
   IRPoolSymref *sr = irop_get_symref_ex(ir, op);
   if (!sr || !sr->sym)
     return 0;
-  /* The Sym only knows about a wholly-volatile object; `volatile int a[4]`
-   * carries the qualifier on the element type and a volatile struct member
-   * carries it on the member, so the access mark on the operand decides. */
   if ((sr->sym->type.t & VT_VOLATILE) || tcc_ir_access_is_volatile(ir, op))
     return 0;
   *out = sr;
@@ -121,38 +92,14 @@ static int gdcse_is_global_read(TCCIRState *ir, IROperand op, IRPoolSymref **out
 /* Does this instruction potentially write memory that a global read aliases? */
 static int gdcse_clobbers(TCCIRState *ir, IRQuadCompact *q)
 {
-  switch (q->op)
+  if (ir_opt_op_clobbers_non_store(q->op))
+    return 1;
+  if (q->op == TCCIR_OP_STORE)
   {
-    case TCCIR_OP_FUNCCALLVAL:
-    case TCCIR_OP_FUNCCALLVOID:
-    case TCCIR_OP_STORE_INDEXED:
-    case TCCIR_OP_STORE_POSTINC:
-    case TCCIR_OP_BLOCK_COPY:
-    case TCCIR_OP_TRAP:
-    case TCCIR_OP_INLINE_ASM:
-    case TCCIR_OP_ASM_INPUT:
-    case TCCIR_OP_ASM_OUTPUT:
-    case TCCIR_OP_SETJMP:
-    case TCCIR_OP_LONGJMP:
-    case TCCIR_OP_NL_SETJMP:
-    case TCCIR_OP_NL_LONGJMP:
-    case TCCIR_OP_BUILTIN_APPLY:
-    case TCCIR_OP_BUILTIN_APPLY_ARGS:
-    case TCCIR_OP_BUILTIN_RETURN:
-    case TCCIR_OP_VLA_ALLOC:
-      return 1;
-    case TCCIR_OP_STORE:
-    {
-      /* Any store can alias a global unless it targets a stack local.  A
-       * direct store to a *different* global would be provably disjoint, but
-       * the bitfield RMW shape ends its region at its own store anyway, so
-       * the extra precision buys nothing here. */
-      IROperand dest = tcc_ir_op_get_dest(ir, q);
-      return !irop_is_local(dest) || irop_is_llocal(dest);
-    }
-    default:
-      return 0;
+    IROperand dest = tcc_ir_op_get_dest(ir, q);
+    return !irop_is_local(dest) || irop_is_llocal(dest);
   }
+  return 0;
 }
 
 /* Region boundary: control flow leaves for good.  A JUMPIF does NOT end the
@@ -306,7 +253,7 @@ int tcc_ir_opt_global_deref_cse(TCCIRState *ir)
       q = &ir->compact_instructions[i];
     }
 
-    if (gdcse_op_reads_values(q->op))
+    if (ir_opt_op_reads_alu_values(q->op))
     {
       if (irop_config[q->op].has_src1)
         gdcse_record(ir, entries, &num_entries, tcc_ir_op_get_src1(ir, q), i, 0);

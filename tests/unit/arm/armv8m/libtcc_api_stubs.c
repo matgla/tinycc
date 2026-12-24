@@ -106,6 +106,7 @@ int tcc_load_yaff(TCCState *s1, int fd, const char *filename, int level)
 void tcc_yaff_libs_free(TCCState *s1) { (void)s1; }
 void tcc_yaff_import_set_free(TCCState *s1) { (void)s1; }
 int tcc_assemble(TCCState *s1, int do_preprocess) { (void)s1; (void)do_preprocess; return -1; }
+void tcc_asm_end_file(void) {}
 void ld_script_cleanup(LDScript *ld) { (void)ld; }
 void arm_deinit(struct TCCState *s) { (void)s; }
 void tcc_ir_free_switch_func_cache(struct TCCState *s) { (void)s; }
@@ -226,10 +227,11 @@ int cstr_printf(CString *cstr, const char *fmt, ...)
 }
 
 /* -fstack-usage / -fcallgraph-info (backend/generators/stack_usage.c) */
-void tcc_stack_usage_write(TCCState *s1, const char *object)
+int tcc_stack_usage_write(TCCState *s1, const char *object)
 {
   (void)s1;
   (void)object;
+  return 0;
 }
 
 /* -Wcross-tu's link table (obj/tccelf_load.c) */
@@ -263,4 +265,10 @@ void tcc_stack_usage_unit_end(TCCState *s1)
 void unused_options_changed(TCCState *s1)
 {
   (void)s1;
+}
+
+/* arm-thumb-gen.c: -mfpu= from an option pragma */
+void arm_fpu_option_changed(struct TCCState *s)
+{
+  (void)s;
 }

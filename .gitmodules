@@ -20,3 +20,8 @@
 	# (also `make download-gcc-tests`). shallow keeps any explicit clone shallow.
 	shallow = true
 	update = none
+[submodule "llmutils"]
+	path = scripts/llmutils
+	url = git@github.com:matgla/llmutils.git
+	update = none
+	shallow = true

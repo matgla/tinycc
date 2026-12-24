@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -35,7 +45,7 @@ int tcc_ir_opt_small_global_memset_to_store(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int is_aeabi = strcmp(name, "__aeabi_memset") == 0;
@@ -56,6 +66,14 @@ int tcc_ir_opt_small_global_memset_to_store(TCCIRState *ir)
           IRQuadCompact *sq = &ir->compact_instructions[j];
           if (sq->op == TCCIR_OP_NOP)
             continue;
+          /* a store through it carries it as the destination */
+          if (irop_config[sq->op].has_dest)
+          {
+            IROperand d = tcc_ir_op_get_dest(ir, sq);
+            if (irop_get_vreg(d) == ret_vr &&
+                (d.is_lval || sq->op == TCCIR_OP_STORE_INDEXED || sq->op == TCCIR_OP_STORE_POSTINC))
+              has_reader = 1;
+          }
           if (irop_config[sq->op].has_src1)
           {
             if (tcc_ir_op_src1_has_vreg(ir, sq) && tcc_ir_op_src1_vreg(ir, sq) == ret_vr)

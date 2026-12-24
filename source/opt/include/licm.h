@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #pragma once
@@ -36,6 +46,7 @@ typedef struct IRLoops
 {
   IRLoop *loops; /* Array of loops */
   int num_loops; /* Number of loops found */
+  int incomplete; /* the cap was reached: not every back edge has its loop */
   int capacity;  /* Capacity of loops array */
   int *ramp;     /* ramp[k] == k for every instruction; each loop's body_instrs is a
                     window of it.  One array per detection instead of one copy of every

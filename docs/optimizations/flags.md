@@ -22,13 +22,16 @@ at runtime via the `FLAG()` macro in `opt_pipeline.c`.
 | `opt_disp_fusion` | `-fdisp-fusion` / `-fno-disp-fusion` | O1+ | Legacy | ADD+LOAD/STORE → displacement addressing |
 | `opt_lea_fold` | `-flea-fold` / `-fno-lea-fold` | O1+ | Legacy | LEA Addr[StackLoc]+deref → direct stack slot |
 | `opt_mla_fusion` | `-fmla-fusion` / `-fno-mla-fusion` | O1+ | Legacy | Multiply-accumulate fusion |
+| `fp_contract` | `-ffp-contract=off\|on\|fast` (default `on`), `#pragma STDC FP_CONTRACT` | O1+ | RA (`ra:fma`) | Float product + add/sub -> `vfma`/`vfms`/`vfnms.f32`, one rounding; `on`: within one expression only; FPv4/FPv5 FPU, not `-mfloat-abi=soft`; defines `__ARM_FEATURE_FMA` |
 | `opt_stack_addr_cse` | `-fstack-addr-cse` / `-fno-stack-addr-cse` | O1+ | Legacy | Stack address CSE |
 | `opt_licm` | `-flicm` / `-fno-licm` | O2 | Legacy + Flat-IR | Loop-invariant code motion |
 | `opt_strength_red` | `-fstrength-reduce` / `-fno-strength-reduce` | O1+ | Legacy | Strength reduction for multiply |
 | `opt_iv_strength_red` | `-fiv-strength-red` / `-fno-iv-strength-red` | O1+ | Flat-IR | IV strength reduction for array access |
-| `opt_loop_unroll` | `-floop-unroll` / `-fno-loop-unroll` | O2 | Flat-IR | Full unroll small constant-trip loops |
+| `opt_loop_unroll` | `-floop-unroll` / `-fno-loop-unroll` | O2 | Flat-IR | Full unroll small constant-trip loops (innermost nested loops too, up to 8 trips, not at -Os) |
 | `opt_reroll` | `-freroll-blocks` / `-fno-reroll-blocks` | O2 | Flat-IR | Re-roll identical consecutive blocks |
+| `opt_unroll_loops` | `-funroll-loops` / `-fno-unroll-loops` | O2 (x86_64) | Flat-IR | Partial unroll of small runtime-trip loops ([loop_unroll_partial.md](loop_unroll_partial.md)); needs `opt_loop_unroll` |
 | `opt_vrp` | `-fvrp` / `-fno-vrp` | O1+ | Legacy + SSA | Value range propagation |
+| `opt_wrapv` | `-fwrapv` / `-fno-strict-overflow` | off | SSA | Signed overflow wraps: ssa:vrp assumes nothing about it ([value_range_analysis.md](value_range_analysis.md)) |
 | `opt_float_narrow` | `-ffloat-narrow` / `-fno-float-narrow` | O1+ | Legacy | Narrow double→float when safe |
 | `opt_jump_threading` | `-fjump-threading` / `-fno-jump-threading` | O1+ | Legacy + Flat-IR | Jump threading optimization |
 | `opt_inline_functions` | `-finline-functions` / `-fno-inline-functions` | O2 | Frontend | Auto-inline small functions |
@@ -69,7 +72,6 @@ late_cleanup: ~20 passes (dead_store, branch_cleanup, etc.)
 ### Os
 ```
 propagation: same as O1
-memory: sl_forward + const_cascade + branch cleanup
 late_cleanup: same as O1
 (fusion skipped — keeps code size smaller)
 ```
@@ -77,7 +79,6 @@ late_cleanup: same as O1
 ### O2
 ```
 propagation: same as O1
-memory: same as Os
 fusion: MLA, indexed memory, disp fusion, bool simplify
 late_cleanup: same as O1
 ```
@@ -99,14 +100,11 @@ if (pass->flag_offset && !*((unsigned char *)tcc_state + pass->flag_offset))
 Groups with `trigger_idx >= 0` use the trigger pass as a go/no-go gate:
 - If trigger returns 0 changes, the group exits immediately
 - The trigger runs first, before other passes in the group
-- Examples: `sl_forward` (memory group), `kb_cascade` (memory group)
+- No group has a trigger since `sl_forward` was retired (2026-12-20)
 
 ### Fixpoint Termination
 - Groups without triggers: terminate when a round produces 0 changes
 - Groups with triggers: terminate when trigger returns 0 OR max_iterations hit
-- Cascade wrappers: embed internal fixpoint loops (e.g. kb_cascade runs
-  known_bits → const_prop → branch_fold → DCE → elim_fallthru → sl_forward
-  up to 8 times internally)
 
 ## Pass Dependency Graph
 
@@ -125,10 +123,6 @@ Groups with `trigger_idx >= 0` use the trigger pass as a go/no-go gate:
                            │ invalidates DU                             │
                     ┌──────▼──────┐                                     │
                     │  vrp        │                                     │
-                    └──────┬──────┘                                     │
-                           │ invalidates ALL                            │
-                    ┌──────▼──────┐                                     │
-                    │ sl_forward  │◄── trigger for memory group         │
                     └──────┬──────┘                                     │
                            │ invalidates ALL                            │
                     ┌──────▼──────┐                                     │

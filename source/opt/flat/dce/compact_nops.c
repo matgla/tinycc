@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -206,7 +216,7 @@ int tcc_ir_opt_compact_nops(TCCIRState *ir)
 
   ir->next_instruction_index = write_pos;
   tcc_ir_frame_scope_remap(ir, old_to_new, n, write_pos);
-  tcc_ir_asm_mark_targets(ir);
+  tcc_ir_mark_hidden_targets(ir);
 
   tcc_free(old_to_new);
 

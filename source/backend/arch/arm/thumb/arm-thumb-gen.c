@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -258,7 +259,7 @@ int g_debug_current_op = -1;
 int resolve_chain_base(TCCIRState *ir, int ci, uint32_t exclude_regs, ScratchRegAlloc *out_scratch,
                               int *used_scratch)
 {
-  int depth = ir->captured_chain_depths[ci];
+  int depth = ir->captures[ci].chain_depth;
   if (depth <= 1)
   {
     *used_scratch = 0;
@@ -325,6 +326,43 @@ thumb_opcode thumb_call_imm_handler(thumb_imm_handler_t fn, uint32_t rd, uint32_
     return th_orn_imm(rd, rn, imm, flags, encoding);
   /* Unreachable for known handlers — fallback to direct call. */
   return fn(rd, rn, imm, flags, encoding);
+}
+
+/* The same operation through its complementary immediate, for a constant the
+ * handler's own encodings cannot take: ADD #k is SUB #-k, CMP #k is CMN #-k,
+ * ADC #k is SBC #~k, ORR #k is ORN #~k, AND #k is BIC #~k.  Without it the
+ * constant came from the literal pool: gsm's saturating `x - MIN_WORD`
+ * (SUB #0xffff8000 = ADD #32768) loaded it 27 million times.
+ *
+ * Flags: ADD/SUB and CMP/CMN of k and -k set N, Z, C and V alike for every k
+ * but 0 and INT_MIN (x - k and x + (2^32 - k) carry out exactly when x >= k),
+ * and ADC/SBC compute the same sum, so those may set flags.  ORN and BIC take
+ * C from the other immediate's expansion, so they are used only when the flags
+ * are not wanted.  Returns size 0 when there is no such form. */
+thumb_opcode thumb_call_imm_handler_alt(thumb_imm_handler_t fn, uint32_t rd, uint32_t rn, uint32_t imm,
+                                        thumb_flags_behaviour flags, thumb_enforce_encoding encoding)
+{
+  const thumb_opcode none = {0};
+  if (imm != 0 && imm != 0x80000000u)
+  {
+    if (fn == th_add_imm)
+      return th_sub_imm(rd, rn, -imm, flags, encoding);
+    if (fn == th_sub_imm)
+      return th_add_imm(rd, rn, -imm, flags, encoding);
+    if (fn == th_cmp_imm_handler)
+      return th_cmn_imm(rn, -imm, flags, encoding);
+  }
+  if (fn == th_adc_imm)
+    return th_sbc_imm(rd, rn, ~imm, flags, encoding);
+  if (fn == th_sbc_imm)
+    return th_adc_imm(rd, rn, ~imm, flags, encoding);
+  if (flags == FLAGS_BEHAVIOUR_SET)
+    return none;
+  if (fn == th_orr_imm)
+    return th_orn_imm(rd, rn, ~imm, flags, encoding);
+  if (fn == th_and_imm)
+    return th_bic_imm(rd, rn, ~imm, flags, encoding);
+  return none;
 }
 
 /* Phase-3 per-instruction scratch constraint counters.
@@ -511,6 +549,37 @@ static void mach_store_slot(int src_reg, const MachineOperand *op)
   else
     th_store16_imm_or_reg(src_reg, base, abs_off, sign);
 }
+
+/* REG = the address of captured variable OP (MACH_OP_CHAIN_REL).  The chain is
+ * chased through REG itself: a scratch could be another inline-asm input. */
+void mach_chain_addr(int reg, const MachineOperand *op)
+{
+  int base = architecture_config.static_chain_reg;
+  const int depth = tcc_state->ir->captures[op->u.chain.chain_index].chain_depth;
+  const int off = op->u.chain.offset, sign = off < 0, abs_off = sign ? -off : off;
+  for (int hop = 1; hop < depth; hop++, base = reg)
+    load_from_base(reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 1, (uint32_t)base);
+  if (!abs_off)
+  {
+    if (reg != base)
+      ot_check_mov_reg((uint32_t)reg, (uint32_t)base, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE,
+                       false);
+    return;
+  }
+  thumb_opcode ins = sign ? th_sub_imm(reg, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE)
+                          : th_add_imm(reg, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE);
+  if (ins.size)
+  {
+    ot_check(ins);
+    return;
+  }
+  ScratchRegAlloc sc = get_scratch_reg_with_save((1u << (uint32_t)reg) | (1u << (uint32_t)base));
+  load_full_const(sc.reg, PREG_NONE, LFC_SPLIT(abs_off));
+  ot_check(sign ? th_sub_reg(reg, base, sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE)
+                : th_add_reg(reg, base, sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+  restore_scratch_reg(&sc);
+}
+
 int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uint32_t excl)
 {
   switch (op->kind)
@@ -619,6 +688,11 @@ int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uin
      * for 64-bit split operands), but the load is still required — needs_deref=false
      * in this context means "not a pointer-to-follow", not "compute address". */
     int r = mach_alloc_scratch(ctx, excl);
+    if (op->is_addr)
+    {
+      tcc_machine_addr_of_stack_slot(r, op->u.param.offset, 1);
+      return r;
+    }
     const int adjusted = param_frame_offset(op->u.param.offset);
     const int base_reg = tcc_state->need_frame_pointer ? R_FP : R_SP;
     const int sign = (adjusted < 0);
@@ -629,6 +703,12 @@ int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uin
 
   case MACH_OP_CHAIN_REL:
   {
+    if (op->is_addr)
+    {
+      int r = mach_alloc_scratch(ctx, excl);
+      mach_chain_addr(r, op);
+      return r;
+    }
     /* Captured variable: load from parent frame via static chain. */
     ScratchRegAlloc chain_scratch = {0};
     int chain_used = 0;
@@ -680,7 +760,9 @@ int mach_ensure_imm_or_reg(MachineCodegenContext *ctx, const MachineOperand *op,
   {
     const uint32_t imm_val = (uint32_t)op->u.imm.val;
     if (ot(thumb_call_imm_handler(imm_handler, (uint32_t)dest_reg, (uint32_t)src1_reg, imm_val, flags,
-                                  ENFORCE_ENCODING_NONE)))
+                                  ENFORCE_ENCODING_NONE)) ||
+        ot(thumb_call_imm_handler_alt(imm_handler, (uint32_t)dest_reg, (uint32_t)src1_reg, imm_val, flags,
+                                      ENFORCE_ENCODING_NONE)))
     {
       *imm_emitted = true;
       return PREG_REG_NONE;
@@ -884,23 +966,27 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
       tcc_machine_load_constant(dest_reg, PREG_REG_NONE, op->u.sym.addend, 0, sym);
       return;
     }
-    /* Symbol deref: load address into dest_reg as scratch, then dereference.
-     * Use get_scratch_reg_for_sym_addr for the base so it won't clobber
-     * dest_reg (and reuses a register already holding the address). */
-    {
-      uint32_t excl = (1u << (uint32_t)dest_reg);
-      ScratchRegAlloc base_alloc = get_scratch_reg_for_sym_addr(sym, 0, excl);
-      tcc_machine_load_constant(base_alloc.reg, PREG_REG_NONE, 0, 0, sym);
-      const int32_t addend = op->u.sym.addend;
-      load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned,
-                     addend < 0 ? (int)(-addend) : (int)addend, addend < 0 ? 1 : 0, (uint32_t)base_alloc.reg);
-      restore_scratch_reg(&base_alloc);
-    }
+    /* Symbol deref: load the address into dest_reg itself, then read through
+     * it.  dest_reg is dead until that load, so the address needs no scratch
+     * register — and a scratch here could hold another inline-asm input that
+     * asm_gen_code's loads[] loop already loaded or is still waiting to read
+     * (IR liveness does not track those).  An addend that does not fit the
+     * ldr immediate is handled by load_from_base's own offset-to-register
+     * fallback, whose scratch honours the caller's exclusions. */
+    tcc_machine_load_constant(dest_reg, PREG_REG_NONE, 0, 0, sym);
+    const int32_t addend = op->u.sym.addend;
+    load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned,
+                   addend < 0 ? (int)(-addend) : (int)addend, addend < 0 ? 1 : 0, (uint32_t)dest_reg);
     return;
   }
 
   case MACH_OP_PARAM_STACK:
   {
+    if (op->is_addr)
+    {
+      tcc_machine_addr_of_stack_slot(dest_reg, op->u.param.offset, 1);
+      return;
+    }
     const int adjusted = param_frame_offset(op->u.param.offset);
     const int base_reg = tcc_state->need_frame_pointer ? R_FP : R_SP;
     const int sign = (adjusted < 0);
@@ -911,18 +997,39 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
 
   case MACH_OP_CHAIN_REL:
   {
-    ScratchRegAlloc chain_scratch = {0};
-    int chain_used = 0;
-    uint32_t excl = (1u << (uint32_t)dest_reg);
-    int base = resolve_chain_base(tcc_state->ir, op->u.chain.chain_index, excl, &chain_scratch, &chain_used);
+    if (op->is_addr)
+    {
+      mach_chain_addr(dest_reg, op);
+      return;
+    }
+    int depth = tcc_state->ir->captures[op->u.chain.chain_index].chain_depth;
     int32_t off = op->u.chain.offset;
     int sign = (off < 0);
     int abs_off = sign ? (int)(-off) : (int)off;
-    load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, abs_off, sign, (uint32_t)base);
-    if (chain_used)
-      restore_scratch_reg(&chain_scratch);
+    if (depth <= 1)
+    {
+      load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, abs_off, sign,
+                     (uint32_t)architecture_config.static_chain_reg);
+      return;
+    }
+    /* Multi-hop: chase the static chain through dest_reg itself.
+     * resolve_chain_base would take a separate scratch register, which could
+     * hold another inline-asm input that asm_gen_code's loads[] loop already
+     * loaded or is still waiting to read. */
+    ot_check_mov_reg((uint32_t)dest_reg, (uint32_t)architecture_config.static_chain_reg, flags_safe(),
+                     THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    for (int hop = 1; hop < depth; hop++)
+      load_from_base(dest_reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4 /* abs */, 1 /* sign: negative */,
+                     (uint32_t)dest_reg);
+    load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, abs_off, sign, (uint32_t)dest_reg);
     return;
   }
+
+  case MACH_OP_VFP_REG:
+    ot_check(th_vmov_gp_sp((uint16_t)dest_reg, (uint16_t)op->u.reg.r0, 1));
+    if (op->needs_deref)
+      load_from_base(dest_reg, PREG_REG_NONE, op->btype, (int)op->is_unsigned, 0, 0, (uint32_t)dest_reg);
+    return;
 
   default:
   {
@@ -1475,15 +1582,20 @@ void literal_pool_lookup_cache_insert(LiteralPoolLookupCache *cache, uint32_t fu
   entry->hash = full_hash;
   entry->valid = 1;
 }
+/* Find an existing entry that a load of `data_size` bytes may share.  A shared
+ * load reads the entry's literal in place, so the original must be at least as
+ * wide: a 64-bit LDRD sharing a 4-byte entry would read the following word as
+ * its high half (docs/bugs/literal-pool-ldrld-width-dedup.md).  A narrower load
+ * may still share a wider entry -- it reads the low half, which is the value. */
 int literal_pool_hash_find(TCCChainedHash *hash, ThumbLiteralPoolEntry *pool, uint32_t full_hash,
-                                         Sym *sym, int64_t imm)
+                                         Sym *sym, int64_t imm, int data_size)
 {
   uint32_t slot = tcc_chained_hash_bucket_head(hash, full_hash);
   while (slot)
   {
     int pool_index = (int)tcc_chained_hash_slot_to_index(slot);
     if (tcc_chained_hash_entry_hash(hash, (uint32_t)pool_index) == full_hash && pool[pool_index].sym == sym &&
-        pool[pool_index].imm == imm)
+        pool[pool_index].imm == imm && pool[pool_index].data_size >= data_size)
       return pool_index;
     slot = tcc_chained_hash_next_slot(hash, slot);
   }
@@ -3156,6 +3268,8 @@ int decode_strd_ldrd_imm(thumb_opcode op, int *is_str_out, int *rn_out, int *imm
   uint16_t hi = (uint16_t)((op.opcode >> 16) & 0xFFFF);
   if ((hi & 0xFE40) != 0xE840)
     return 0;
+  if (!(hi & 0x0120))
+    return 0; /* P = W = 0: the exclusives and TBB, not LDRD/STRD */
   int rn = hi & 0xF;
   if (rn == 0xF)
     return 0; /* PC-relative literal form. */
@@ -3424,10 +3538,23 @@ ST_FUNC void arm_get_eabi_attrs(struct TCCState *s, ArmEabiAttrs *out)
     out->vfp_args = 1; /* FP arguments/results in VFP registers */
 }
 
+/* -mfpu= from `#pragma comment(option)`: arm_init resolved the target before
+ * the file was read, so the assembler would refuse the unit's instructions.
+ * As the .fpu directive: its encodings are added, the code generator keeps the
+ * unit and the float ABI the file started with. */
+ST_FUNC void arm_fpu_option_changed(struct TCCState *s)
+{
+  const char *mfpu = arm_fpu_type_to_mfpu_str(s->fpu_type);
+  if (mfpu)
+    tcc_asm_set_fpu(mfpu);
+  float_abi = s->float_abi;
+  architecture_config.fpu = arm_determine_fpu_config(s);
+}
+
 ST_FUNC void arm_init(struct TCCState *s)
 {
   tcc_ir_ssa_opt_arm_register();
-  arm_target_init(s->march_str, arm_fpu_type_to_mfpu_str(s->fpu_type), NULL, 0);
+  arm_target_init(s->march_str, arm_fpu_type_to_mfpu_str(s->fpu_type), s->mcpu_str, 0);
 
   float_type.t = VT_FLOAT;
   double_type.t = VT_DOUBLE;

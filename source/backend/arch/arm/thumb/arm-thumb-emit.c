@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -109,7 +110,7 @@ static int th_su_sp_delta(thumb_opcode op, int *reset, int *dyn)
   if (h1 == 0xE8BD) /* POP.W (LDMIA SP!) */
     return -4 * __builtin_popcount(h2 & 0xDFFF);
   /* STR/LDR{,B,H} Rt, [SP, #+-imm]! / [SP], #+-imm */
-  if ((h1 & 0xFE0F) == 0xF80D && (h2 & 0x0900) == 0x0900)
+  if ((h1 & 0xFE8F) == 0xF80D && (h2 & 0x0900) == 0x0900)
     return (h2 & 0x0200) ? -(int)(h2 & 0xFF) : (int)(h2 & 0xFF);
   /* STRD/LDRD with write-back to SP */
   if ((h1 & 0xFE4F) == 0xE84D && (h1 & 0x0020))
@@ -347,7 +348,7 @@ int ot(thumb_opcode op)
           imm_cache_invalidate_reg(mv_rd);
         }
         else if (op.size == 4 &&
-                 (((op.opcode >> 16) & 0xFE40) == 0xE840))
+                 (((op.opcode >> 16) & 0xFE40) == 0xE840) && ((op.opcode >> 16) & 0x0120))
         {
           /* LDRD/STRD (Thumb-2): encoded as 1110 100P U1W0 nnnn (STRD) or
            * 1110 100P U1W1 nnnn (LDRD).  Bit 20 (high-halfword bit 4)
@@ -635,6 +636,26 @@ thumb_opcode th_generic_mov_imm(uint32_t r, int imm)
 ST_FUNC int tcc_gen_machine_const_needs_pool(int32_t value)
 {
   return th_generic_mov_imm(0, value).size == 0;
+}
+
+ST_FUNC int tcc_gen_machine_alu_takes_imm(int op, int32_t value)
+{
+  thumb_imm_handler_t fn;
+  switch (op)
+  {
+  case TCCIR_OP_ADD: fn = th_add_imm; break;
+  case TCCIR_OP_SUB: fn = th_sub_imm; break;
+  case TCCIR_OP_CMP: fn = th_cmp_imm_handler; break;
+  case TCCIR_OP_AND: fn = th_and_imm; break;
+  case TCCIR_OP_OR: fn = th_orr_imm; break;
+  case TCCIR_OP_XOR: fn = th_eor_imm; break;
+  default: return 0;
+  }
+  /* r1, not r0: some 16-bit forms want rd == rn, which a value operand of an
+   * allocated instruction rarely gets; the 32-bit forms decide the same for
+   * every low and high register. */
+  return thumb_call_imm_handler(fn, 1, 2, (uint32_t)value, flags_safe(), ENFORCE_ENCODING_NONE).size != 0 ||
+         thumb_call_imm_handler_alt(fn, 1, 2, (uint32_t)value, flags_safe(), ENFORCE_ENCODING_NONE).size != 0;
 }
 ScratchRegAlloc th_offset_to_reg_ex(int off, int sign, int base, uint32_t exclude_regs)
 {
@@ -1444,9 +1465,10 @@ ST_FUNC void tcc_machine_load_spill_slot(int dest_reg, int frame_offset)
 
   /* Peephole: if the previous emit was a STR or LDR of the same register to/from
    * the same slot AND no other instruction has been emitted since, the value is
-   * already in dest_reg — skip the redundant load. */
+   * already in dest_reg — skip the redundant load.  Never inside an IT block,
+   * which counts its instructions: the next one would become conditional. */
   TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
-  if (ir && ir->spill_cache.last_emit_kind != 0 &&
+  if (ir && pool_flush_it_pending == 0 && ir->spill_cache.last_emit_kind != 0 &&
       ir->spill_cache.last_emit_ind == ind &&
       ir->spill_cache.last_emit_reg == dest_reg &&
       ir->spill_cache.last_emit_offset == frame_offset)
@@ -1465,7 +1487,7 @@ ST_FUNC void tcc_machine_load_spill_slot(int dest_reg, int frame_offset)
     restore_scratch_reg(&rr_alloc);
   }
 
-  if (ir)
+  if (ir && !th_ot_last_in_it) /* a conditional load may not have run */
   {
     ir->spill_cache.last_emit_kind = 2; /* LDR */
     ir->spill_cache.last_emit_ind = ind;
@@ -1507,7 +1529,7 @@ ST_FUNC void tcc_machine_store_spill_slot(int src_reg, int frame_offset)
   }
 
   TCCIRState *ir = tcc_state ? tcc_state->ir : NULL;
-  if (ir)
+  if (ir && !th_ot_last_in_it)
   {
     ir->spill_cache.last_emit_kind = 1; /* STR */
     ir->spill_cache.last_emit_ind = ind;
@@ -1574,6 +1596,12 @@ static int hfa_scan(const CType *type, int *base)
         return 0;
       count += n;
       if (count > 4)
+        return 0;
+    }
+    if (count > 0)
+    {
+      int align, bsz = *base == VT_DOUBLE ? 8 : 4;
+      if (type_size(type, &align) != count * bsz)
         return 0;
     }
     return count;
@@ -1840,8 +1868,13 @@ static ThumbLiteralPoolEntry *th_literal_pool_allocate()
 
 /* Find existing literal pool entry with same sym and imm, and allocate new
    entry that shares its literal value.
-   Uses hash table for O(1) lookup instead of O(n) linear search. */
-static ThumbLiteralPoolEntry *th_literal_pool_find_or_allocate(Sym *sym, int64_t imm)
+   Uses hash table for O(1) lookup instead of O(n) linear search.
+   `data_size` is the width of the load that will reference the entry.  An
+   entry may only be shared by loads at least as narrow as it: a wider load
+   (LDRD) pointed at a narrower entry reads the following word as its high
+   half (docs/bugs/literal-pool-ldrld-width-dedup.md).  The caller sets
+   entry->data_size after this returns, so the width must be passed in. */
+static ThumbLiteralPoolEntry *th_literal_pool_find_or_allocate(Sym *sym, int64_t imm, int data_size)
 {
   int found_index;
   uint32_t full_hash;
@@ -1867,9 +1900,13 @@ static ThumbLiteralPoolEntry *th_literal_pool_find_or_allocate(Sym *sym, int64_t
 
   full_hash = literal_pool_hash_func(sym, imm);
   found_index = literal_pool_lookup_cache_find(cache, full_hash, sym, imm);
+  /* The cached entry may be narrower than this load: reject it and fall
+     through to the hash chain, which only returns entries wide enough. */
+  if (found_index >= 0 && pool[found_index].data_size < data_size)
+    found_index = -1;
   if (found_index < 0)
   {
-    found_index = literal_pool_hash_find(hash, pool, full_hash, sym, imm);
+    found_index = literal_pool_hash_find(hash, pool, full_hash, sym, imm, data_size);
   }
 
   /* Allocate new entry */
@@ -2013,10 +2050,11 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
    * redundant literal-pool load.  Uses the same per-register imm_cache that
    * is invalidated on every clobbering emit and at IR boundaries, so the
    * decision is deterministic across the dry-run and real passes.  Only the
-   * single-register (non-LDRD) form participates. */
+   * single-register (non-LDRD) form participates, and an IT block gets the one
+   * instruction it counts on (a conditional load is not recorded either). */
   if (reuse_sym && thumb_gen_state.generating_function && r1 == PREG_NONE && r >= 0 && r < 16)
   {
-    if (imm_cache[r].valid && imm_cache[r].sym == reuse_sym && imm_cache[r].value == imm)
+    if (pool_flush_it_pending == 0 && imm_cache[r].valid && imm_cache[r].sym == reuse_sym && imm_cache[r].value == imm)
       return; /* r already holds &sym+imm */
     for (int rr = 0; rr < 16; rr++)
     {
@@ -2027,7 +2065,7 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
         ot_check_mov_reg((uint32_t)r, (uint32_t)rr, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
         imm_cache[r].value = imm;
         imm_cache[r].sym = reuse_sym;
-        imm_cache[r].valid = 1;
+        imm_cache[r].valid = !th_ot_last_in_it;
         return;
       }
     }
@@ -2100,14 +2138,14 @@ void load_full_const(int r, int r1, uint32_t imm_lo, uint32_t imm_hi)
   {
     imm_cache[r].value = imm;
     imm_cache[r].sym = reuse_sym;
-    imm_cache[r].valid = 1;
+    imm_cache[r].valid = !th_ot_last_in_it;
   }
 
   /* During dry-run, we still need to create the literal pool entry to ensure
    * the literal pool behavior (threshold checks, sharing, etc.) matches the real pass.
    * We still set sym so that find_or_allocate can match entries correctly.
    * We just skip symbol registration and relocation setup. */
-  entry = th_literal_pool_find_or_allocate(sym, imm);
+  entry = th_literal_pool_find_or_allocate(sym, imm, (r1 == PREG_NONE) ? 4 : 8);
   entry->sym = sym;
   entry->patch_position = patch_pos;
   entry->relocation = -1; /* No relocation by default */
@@ -2319,26 +2357,11 @@ ST_FUNC void tcc_machine_addr_of_stack_slot(int dest_reg, int frame_offset, int 
   }
 
   /* Check FP offset cache for existing computation
-   * Only use cache for callee-saved registers (r4-r11) since scratch registers
-   * like ip (r12) can be overwritten at any time without invalidating the cache. */
+   * Disabled: the cache is never invalidated on register writes, at CFG joins
+   * / labels, or inside IT blocks, so a hit can reuse a stale register or
+   * elide an instruction inside an IT block. */
   TCCIRState *ir = tcc_state->ir;
-  int cached_reg = -1;
   int is_callee_saved = (dest_reg >= R4 && dest_reg <= R11);
-
-  if (ir && is_callee_saved && tcc_ir_opt_fp_cache_lookup(ir, frame_offset, &cached_reg))
-  {
-    /* Cache hit! Verify the cached register is also callee-saved */
-    if (cached_reg >= R4 && cached_reg <= R11)
-    {
-      if (cached_reg != dest_reg)
-      {
-        ot_check_mov_reg(dest_reg, cached_reg, flags_safe(), THUMB_SHIFT_DEFAULT,
-                         ENFORCE_ENCODING_NONE, false);
-      }
-      return;
-    }
-    /* Cached in scratch register - don't use it */
-  }
 
   const int neg = (frame_offset < 0);
   int abs_off = neg ? -frame_offset : frame_offset;
@@ -2432,7 +2455,7 @@ ST_FUNC void tcc_machine_load_constant(int dest_reg, int dest_reg_high, int64_t 
     /* Invalid or missing sym - fall through to treat as plain constant */
   }
 
-  if (!sym && !is_64bit && dest_reg >= 0 && dest_reg < 16 &&
+  if (pool_flush_it_pending == 0 && !sym && !is_64bit && dest_reg >= 0 && dest_reg < 16 &&
       imm_cache[dest_reg].valid && imm_cache[dest_reg].sym == NULL &&
       imm_cache[dest_reg].value == value)
     return;
@@ -2469,7 +2492,7 @@ ST_FUNC void tcc_machine_load_constant(int dest_reg, int dest_reg_high, int64_t 
   {
     imm_cache[dest_reg].value = value;
     imm_cache[dest_reg].sym = NULL;
-    imm_cache[dest_reg].valid = 1;
+    imm_cache[dest_reg].valid = !th_ot_last_in_it;
   }
 }
 
@@ -2535,6 +2558,8 @@ void load_from_base(int r, int r1, int irop_btype, int is_unsigned, int fc, int 
        * registers (ip:lr pair) before the handler. */
       ir_high_alloc = get_scratch_reg_with_save((1u << r) | (1u << base));
       ir_high = ir_high_alloc.reg;
+      if (ir_high_alloc.saved && base == R_SP) /* pushed: fc is from the sp before */
+        fc += sign ? -4 : 4;
     }
 
     /* If base overlaps with destination, preserve it */

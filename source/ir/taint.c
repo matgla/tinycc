@@ -61,16 +61,21 @@
  *
  * Not followed: memory through pointers of unknown origin, struct copies
  * made by a helper call (`s = *p` of a large struct), what a summary writes
- * through a parameter past the first TM_NPARAM.
+ * through a parameter past the first TM_NPARAM apart from that
+ * of the other such ones.
  */
 
 #define USING_GLOBALS
 #include "ir.h"
 #include "cfg.h"
 
+typedef uint16_t Tm; /* a mask: untrusted, or what a parameter pointed to */
+
 #define TM_SRC 1u
-#define TM_NPARAM 7
-#define TM_PARAM(j) ((uint8_t)(1u << ((j) + 1)))
+#define TM_NPARAM 15
+#define TM_PARAM(j) ((Tm)(1u << ((j) + 1)))
+/* parameter J's bit: the ones past the last share it (more reported, none lost) */
+#define TM_IDX(j) ((j) < TM_NPARAM ? (j) : TM_NPARAM - 1)
 
 #define TU_MAX_BYTES (16u << 20)
 #define TF_MAX_LOCS 256
@@ -95,7 +100,7 @@ struct IRTaintCall
 struct IRTaintInl
 {
   int callee, end, ret_vreg, nparams, line;
-  int32_t pvreg[TM_NPARAM], pfo[TM_NPARAM]; /* the parameter's vreg, else its frame offset (1: none) */
+  int32_t pvreg[TF_MAX_ARGS], pfo[TF_MAX_ARGS]; /* the parameter's vreg, else its frame offset (1: none) */
 };
 
 static int taint_shape(Sym *ftype);
@@ -132,6 +137,9 @@ static const struct
     {"stpcpy", 0, -1, 0, 0, 1},      {"strcat", 0, -1, 0, 0, 1},          {"strncat", 0, -1, 0, 0, 1},
     {"strlcpy", 0, -1, 0, 0, 1},     {"strlcat", 0, -1, 0, 0, 1},         {"strdup", 0, -1, 0, -1, 0},
     {"strndup", 0, -1, 0, -1, 0},
+    {"__tcc_memmove", 0, -1, 0, 0, 1}, {"__tcc_strcpy", 0, -1, 0, 0, 1},  {"__tcc_strncpy", 0, -1, 0, 0, 1},
+    {"__tcc_stpcpy", 0, -1, 0, 0, 1},  {"__tcc_strncat", 0, -1, 0, 0, 1},
+    {"__tcc_strcpy_count", 0, -1, 0, 0, 1},
     {"scanf", 0, -1, 0, -1, -1, 1, -1},  {"fscanf", 0, -1, 0, -1, -1, 2, -1}, {"sscanf", 0, -1, 0, -1, -1, 2, 0},
 };
 
@@ -204,7 +212,7 @@ void tcc_ir_taint_add_local(TCCIRState *ir, Sym *sym)
 static struct
 {
   int n;
-  int32_t vreg[TM_NPARAM], fo[TM_NPARAM];
+  int32_t vreg[TF_MAX_ARGS], fo[TF_MAX_ARGS];
 } taint_pend;
 
 void tcc_ir_taint_inline_param(TCCIRState *ir, int index, Sym *psym)
@@ -212,7 +220,7 @@ void tcc_ir_taint_inline_param(TCCIRState *ir, int index, Sym *psym)
   (void)ir;
   if (index == 0)
     taint_pend.n = 0;
-  if (index != taint_pend.n || index >= TM_NPARAM)
+  if (index != taint_pend.n || index >= TF_MAX_ARGS)
     return;
   taint_pend.vreg[index] = psym->vreg;
   taint_pend.fo[index] = psym->vreg >= 0 ? 1 : (int32_t)psym->c;
@@ -267,8 +275,9 @@ enum
   TK_IMM,
   TK_TEMP,
   TK_SLOT,
-  TK_FRAME, /* id: frame object (nfobj: the rest of the frame), off in it */
-  TK_GLOBAL /* id: index in the function's globals, off from the symbol */
+  TK_FRAME,  /* id: frame object (nfobj: the rest of the frame), off in it */
+  TK_GLOBAL, /* id: index in the function's globals, off from the symbol */
+  TK_ADDR    /* id: the variable or parameter slot whose address this is */
 };
 
 typedef struct TOp
@@ -283,7 +292,9 @@ enum
   TI_DEF,   /* d (a temp or variable) = a op b */
   TI_STORE, /* memory d = a */
   TI_CALL,  /* d = call aux */
-  TI_RET    /* return a */
+  TI_RET,   /* return a */
+  TI_EXIT,  /* a conditional jump past the end: the function returns here too */
+  TI_NOKILL /* exits the walk cannot see (a switch table): no kill entries */
 };
 
 enum
@@ -321,7 +332,9 @@ typedef struct TCall
 /* a summary entry: what a call leaves in memory */
 typedef struct TEnt
 {
-  uint8_t fill, m; /* fill: from off on (else the path at off) */
+  uint8_t fill;    /* from off on (else the path at off) */
+  uint8_t kill;    /* stored on every path: replaces what the caller had */
+  Tm m;
   int8_t param;    /* the parameter whose pointee it is, -1: the global */
   const void *g; /* the global: its Sym, at the link its name (interned) */
   int32_t off;
@@ -330,8 +343,8 @@ typedef struct TEnt
 typedef struct TaintSum
 {
   int tok, unit;
-  uint8_t ret, sinkp;
-  uint8_t pw[TM_NPARAM];
+  Tm ret, sinkp;
+  Tm pw[TM_NPARAM];
   int sink_line[TM_NPARAM], sink_tok[TM_NPARAM];
   const char *sink_file[TM_NPARAM];
   int nent;
@@ -352,6 +365,7 @@ enum
   BK_SLOT,   /* what variable slot id points to */
   BK_FRAME,  /* frame object id */
   BK_GLOBAL, /* the global g */
+  BK_VAR,    /* variable slot id itself (through its address) */
   BK_MULTI   /* several (an alias's join) */
 };
 
@@ -467,15 +481,51 @@ static int shape_intern(const char *str)
   return tu.nshapes;
 }
 
+/* T writes a block's own struct like the file's of that tag: say which
+   scope's, so the two shapes differ */
+static void shape_scopes(char *buf, size_t n, const CType *t, int depth)
+{
+  const int bt = t->t & VT_BTYPE;
+  if (depth > 8 || !t->ref)
+    return;
+  if (bt == VT_STRUCT)
+  {
+    if (t->ref->sym_scope > 0)
+    {
+      char mark[16];
+      snprintf(mark, sizeof mark, "@%d", (int)t->ref->sym_scope);
+      pstrcat(buf, n, mark);
+    }
+  }
+  else if (bt == VT_PTR)
+    shape_scopes(buf, n, &t->ref->type, depth + 1);
+  else if (bt == VT_FUNC)
+  {
+    shape_scopes(buf, n, &t->ref->type, depth + 1);
+    for (Sym *pa = sym_first(t->ref); pa; pa = pa->next)
+      shape_scopes(buf, n, &pa->type, depth + 1);
+  }
+}
+
 static int taint_shape(Sym *ftype)
 {
-  char buf[512];
+  char buf[2048], *w = buf;
   CType t;
   if (!ftype)
     return 0;
   t.t = VT_FUNC;
   t.ref = ftype;
   tcc_typesig_type(buf, sizeof buf, &t);
+  /* `int (*)[]` and `int (*)[3]` are compatible: no dimensions */
+  for (const char *r = buf; *r; r++)
+  {
+    *w++ = *r;
+    if (*r == '[')
+      while (r[1] && r[1] != ']')
+        r++;
+  }
+  *w = 0;
+  shape_scopes(buf, sizeof buf, &t, 0);
   return shape_intern(buf);
 }
 
@@ -726,7 +776,14 @@ static TOp tf_op(TEnc *e, IROperand op)
       return tf_vreg(e, vreg, op.is_lval);
     if (irop_is_llocal(op))
       return tf_vreg(e, vreg, 1);
-    return op.is_lval ? tf_vreg(e, vreg, 0) : o;
+    if (op.is_lval)
+      return tf_vreg(e, vreg, 0);
+    o = tf_vreg(e, vreg, 0);
+    if (o.kind == TK_SLOT)
+      o.kind = TK_ADDR;
+    else
+      o.kind = TK_NONE;
+    return o;
   }
   if (irop_get_tag(op) == IROP_TAG_STACKOFF && irop_is_local(op) && !irop_is_llocal(op) && !op.is_param)
     return tf_frame(e, irop_get_stack_offset(op), op.is_lval);
@@ -780,7 +837,8 @@ static const char *tf_literal(TEnc *e, TOp op, int *len)
   if (es->st_shndx == SHN_UNDEF || es->st_shndx >= SHN_LORESERVE || es->st_shndx >= tcc_state->nb_sections)
     return NULL;
   sec = tcc_state->sections[es->st_shndx];
-  if (!sec || !sec->data || sec->sh_type == SHT_NOBITS || es->st_value + op.off >= sec->data_offset)
+  if (!sec || !sec->data || sec->sh_type == SHT_NOBITS || (sec->sh_flags & SHF_WRITE) ||
+      es->st_value + op.off >= sec->data_offset)
     return NULL;
   *len = (int)(sec->data_offset - (es->st_value + op.off));
   return (const char *)sec->data + es->st_value + op.off;
@@ -839,6 +897,48 @@ static uint32_t scan_text_args(TEnc *e, TOp fmt, int first)
 }
 
 /* the function's raw IR in compact form; NULL when there is nothing to keep */
+/* A frame slot no object is declared at, stored once with a parameter and
+   read back: the compiler's own copy of it (the hidden result pointer at -O0,
+   a spilled parameter).  Its reads are the parameter's. */
+static void tf_spilled_params(TaintFn *f, int nargs)
+{
+  const int rest = f->nfobj;
+#define IS_REST(o) ((o).kind == TK_FRAME && (o).id == rest)
+  for (int i = 0; i < f->n; i++)
+  {
+    const TIns *st = &f->ins[i];
+    int32_t off = st->d.off;
+    TOp param = st->a;
+    int uses = 0;
+    if (st->op != TI_STORE || !IS_REST(st->d) || param.kind != TK_SLOT || param.lval || param.id < f->nvar)
+      continue;
+    /* no other store to it, and its address is nowhere */
+    for (int k = 0; k < f->n && !uses; k++)
+    {
+      const TIns *t = &f->ins[k];
+      uses = (k != i && t->op == TI_STORE && IS_REST(t->d) && t->d.off == off) ||
+             (IS_REST(t->a) && t->a.off == off && !t->a.lval) || (IS_REST(t->b) && t->b.off == off && !t->b.lval) ||
+             (t->op != TI_STORE && IS_REST(t->d) && t->d.off == off);
+    }
+    for (int k = 0; k < nargs && !uses; k++)
+      uses = IS_REST(f->args[k].op) && f->args[k].op.off == off && !f->args[k].op.lval;
+    if (uses)
+      continue;
+    for (int k = 0; k < f->n; k++)
+    {
+      TIns *t = &f->ins[k];
+      if (IS_REST(t->a) && t->a.off == off)
+        t->a = param;
+      if (IS_REST(t->b) && t->b.off == off)
+        t->b = param;
+    }
+    for (int k = 0; k < nargs; k++)
+      if (IS_REST(f->args[k].op) && f->args[k].op.off == off)
+        f->args[k].op = param;
+  }
+#undef IS_REST
+}
+
 static TaintFn *tf_encode(TCCIRState *ir, Sym *func, size_t *bytes)
 {
   TEnc e;
@@ -897,8 +997,15 @@ static TaintFn *tf_encode(TCCIRState *ir, Sym *func, size_t *bytes)
     if (p && p->next && (p->next->type.t & VT_BTYPE) == VT_PTR && f->nparam > 1)
       f->argv_slot = f->nvar + 1; /* main(int argc, char **argv): the second parameter */
   }
-  /* nothing goes in or out: no call, no parameter */
-  if (maxid < 0 && !ir->taint_nb_inl && !f->nparam)
+  /* nothing goes in or out: no call, no parameter, and no global written
+     (a clean store takes what a caller had there) */
+  int global_store = 0;
+  for (int i = 0; i < n && !global_store; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    global_store = q->op == TCCIR_OP_STORE && irop_get_tag(tcc_ir_op_get_dest(ir, q)) == IROP_TAG_SYMREF;
+  }
+  if (maxid < 0 && !ir->taint_nb_inl && !f->nparam && !global_store)
   {
     tcc_free(f);
     return NULL;
@@ -1025,6 +1132,17 @@ static TaintFn *tf_encode(TCCIRState *ir, Sym *func, size_t *bytes)
         t->d = tf_op(&e, dest);
       continue;
     }
+    if (q->op == TCCIR_OP_JUMPIF)
+    {
+      if ((int)tcc_ir_op_dest_imm(ir, q) >= n)
+        t->op = TI_EXIT;
+      continue;
+    }
+    if (q->op == TCCIR_OP_SWITCH_TABLE || tcc_ir_asm_goto_target(ir, q, 0) >= 0)
+    {
+      t->op = TI_NOKILL;
+      continue;
+    }
     if (q->op == TCCIR_OP_RETURNVALUE)
     {
       t->op = TI_RET;
@@ -1055,6 +1173,8 @@ static TaintFn *tf_encode(TCCIRState *ir, Sym *func, size_t *bytes)
     {
     case TCCIR_OP_LEA:
       t->a.lval = 0; /* &x */
+      if (t->a.kind == TK_SLOT)
+        t->a.kind = TK_ADDR;
       /* fall through */
     case TCCIR_OP_ASSIGN:
     case TCCIR_OP_LOAD:
@@ -1073,6 +1193,7 @@ static TaintFn *tf_encode(TCCIRState *ir, Sym *func, size_t *bytes)
     }
   }
   tcc_free(cmap);
+  tf_spilled_params(f, nargs);
   /* scanf & co: what the format fills with text */
   for (int x = 0; x < ncalls; x++)
     if (f->calls[x].scan)
@@ -1180,6 +1301,8 @@ static TLoc tl_of(TaintFn *f, TOp op)
     return tl_make(BK_FRAME, op.id, op.off, NULL);
   case TK_GLOBAL:
     return tl_make(BK_GLOBAL, 0, op.off, f->glob[op.id]);
+  case TK_ADDR:
+    return tl_make(BK_VAR, op.id, op.off, NULL);
   }
   return l;
 }
@@ -1196,7 +1319,7 @@ static TLoc tl_add(TLoc l, TOp k, int sub)
   else if (sub)
     l.off = TF_OFF_ANY;
   else
-    l.lb = 1; /* an index added: from l.off on */
+    l.off = TF_OFF_ANY; /* variable index may be negative */
   return l;
 }
 
@@ -1280,7 +1403,14 @@ typedef struct TCtx
 {
   TaintFn *f;
   int nslots, width, nloc;
-  uint8_t *cur, *tt;
+  /* the columns of the state: the slots, what was written through each
+     parameter, then the locations */
+  int lbase;
+  Tm *cur, *tt;
+  uint8_t *must; /* per location: stored on every path so far */
+  uint8_t kill[TF_MAX_LOCS];
+  Tm killm[TF_MAX_LOCS];
+  int nret, nokill;
   TLocKey locs[TF_MAX_LOCS];
   int changed, report, final;
   TaintSum ns;
@@ -1300,33 +1430,35 @@ static int loc_find(TCtx *c, int kind, TLoc l, int create)
 {
   for (int k = 0; k < c->nloc; k++)
     if (c->locs[k].kind == kind && same_base(c->locs[k].l, l) && (kind == LK_WHOLE || c->locs[k].l.off == l.off))
-      return c->nslots + k;
-  if (!create || c->nloc >= TF_MAX_LOCS || c->nslots + c->nloc >= c->width)
+      return c->lbase + k;
+  if (!create || c->nloc >= TF_MAX_LOCS || c->lbase + c->nloc >= c->width)
     return -1;
   c->locs[c->nloc].kind = (uint8_t)kind;
   c->locs[c->nloc].l = l;
   c->locs[c->nloc].l.lb = 0;
   if (kind == LK_WHOLE)
     c->locs[c->nloc].l.off = 0;
-  return c->nslots + c->nloc++;
+  return c->lbase + c->nloc++;
 }
 
-static uint8_t loc_whole(TCtx *c, TLoc l)
+static Tm loc_whole(TCtx *c, TLoc l)
 {
   int k;
-  if (l.bk == BK_SLOT)
+  if (l.bk == BK_SLOT || l.bk == BK_VAR)
     return c->cur[l.id];
   k = loc_find(c, LK_WHOLE, l, 0);
   return k >= 0 ? c->cur[k] : 0;
 }
 
 /* what reading at l (load), or the bytes from l on (string), may give */
-static uint8_t mem_read(TCtx *c, TLoc l, int string)
+static Tm mem_read(TCtx *c, TLoc l, int string)
 {
-  uint8_t m;
+  Tm m;
   int exact;
   if (!tl_valid(l))
     return 0;
+  if (l.bk == BK_VAR)
+    return c->cur[l.id];
   m = loc_whole(c, l);
   exact = tl_exact(l);
   for (int k = 0; k < c->nloc; k++)
@@ -1338,23 +1470,33 @@ static uint8_t mem_read(TCtx *c, TLoc l, int string)
        from l: every place after l) */
     if (x->kind == LK_FILL ? (!exact || x->l.off <= l.off)
                            : exact && !string ? x->l.off == l.off : l.off == TF_OFF_ANY || x->l.off >= l.off)
-      m |= c->cur[c->nslots + k];
+      m |= c->cur[c->lbase + k];
   }
   return m;
 }
 
 /* memory at l gets m: a store at a constant offset replaces that path's */
-static void mem_write(TCtx *c, TLoc l, uint8_t m, int fill)
+static void mem_write(TCtx *c, TLoc l, Tm m, int fill)
 {
   int k;
   if (!tl_valid(l))
     return;
+  if (l.bk == BK_VAR)
+  {
+    c->cur[l.id] |= m;
+    return;
+  }
   if (tl_exact(l))
   {
-    k = loc_find(c, fill ? LK_FILL : LK_STORE, l, m != 0);
+    /* a store that leaves a caller's memory is remembered when clean too:
+       on every path, it takes what the caller had there */
+    const int kept = !fill && (l.bk == BK_GLOBAL || (l.bk == BK_SLOT && l.id >= c->f->nvar));
+    k = loc_find(c, fill ? LK_FILL : LK_STORE, l, m != 0 || kept);
     if (k >= 0)
     {
       c->cur[k] = fill ? c->cur[k] | m : m;
+      if (kept)
+        c->must[k - c->lbase] = 1;
       return;
     }
     if (!m)
@@ -1369,23 +1511,28 @@ static void mem_write(TCtx *c, TLoc l, uint8_t m, int fill)
     return;
   }
   if (l.bk == BK_SLOT)
+  {
     c->cur[l.id] |= m;
+    /* what went through a parameter (not what was assigned to it) */
+    if (l.id >= c->f->nvar)
+      c->cur[c->nslots + l.id - c->f->nvar] |= m;
+  }
   else if ((k = loc_find(c, LK_WHOLE, l, 1)) >= 0)
     c->cur[k] |= m;
 }
 
-static void tt_or(TCtx *c, int t, uint8_t m)
+static void tt_or(TCtx *c, int t, Tm m)
 {
   if ((c->tt[t] | m) != c->tt[t])
     c->tt[t] |= m, c->changed = 1;
 }
 
 /* OP's value: its mask, and the object it points into */
-static uint8_t op_val(TCtx *c, TOp op, TLoc *pl)
+static Tm op_val(TCtx *c, TOp op, TLoc *pl)
 {
   TaintFn *f = c->f;
   TLoc l = tl_none();
-  uint8_t m = 0;
+  Tm m = 0;
   if (op.kind == TK_NONE || op.kind == TK_IMM)
     goto out;
   if (!op.lval)
@@ -1412,15 +1559,15 @@ out:
 }
 
 /* the value or what it points to */
-static uint8_t op_any(TCtx *c, TOp op)
+static Tm op_any(TCtx *c, TOp op)
 {
   TLoc l;
-  uint8_t m = op_val(c, op, &l);
+  Tm m = op_val(c, op, &l);
   return m | (tl_valid(l) ? mem_read(c, l, 1) : 0);
 }
 
 /* what OP points to gets m from off on (a buffer filled) */
-static void op_fill(TCtx *c, TOp op, uint8_t m, int32_t off, int fill)
+static void op_fill(TCtx *c, TOp op, Tm m, int32_t off, int fill)
 {
   TLoc l;
   if (!m || op.lval)
@@ -1439,16 +1586,16 @@ static void op_fill(TCtx *c, TOp op, uint8_t m, int32_t off, int fill)
     tt_or(c, op.id, m);
 }
 
-static void slot_def(TCtx *c, int s, uint8_t m)
+static void slot_def(TCtx *c, int s, Tm m)
 {
   c->cur[s] = m;
   /* a new pointer: what the old one pointed to is not its */
   for (int k = 0; k < c->nloc; k++)
     if (c->locs[k].l.bk == BK_SLOT && c->locs[k].l.id == s)
-      c->cur[c->nslots + k] = 0;
+      c->cur[c->lbase + k] = 0, c->must[k] = 0;
 }
 
-static void def(TCtx *c, TOp d, uint8_t m, TLoc l)
+static void def(TCtx *c, TOp d, Tm m, TLoc l)
 {
   if (d.kind == TK_TEMP)
     tt_or(c, d.id, m);
@@ -1507,7 +1654,7 @@ static void taint_report(TCtx *c, const char *file, int line, int sink, int via,
 }
 
 /* a format argument with mask m */
-static void sink_hit(TCtx *c, uint8_t m, const char *file, int line, int sink, int via, int call_line, int indirect)
+static void sink_hit(TCtx *c, Tm m, const char *file, int line, int sink, int via, int call_line, int indirect)
 {
   if ((m & TM_SRC) && c->report)
     taint_report(c, file, line, sink, via, call_line, indirect);
@@ -1516,7 +1663,7 @@ static void sink_hit(TCtx *c, uint8_t m, const char *file, int line, int sink, i
   for (int j = 0; j < TM_NPARAM; j++)
     if ((m & TM_PARAM(j)) && !(c->ns.sinkp & (1u << j)))
     {
-      c->ns.sinkp |= (uint8_t)(1u << j);
+      c->ns.sinkp |= (Tm)(1u << j);
       c->ns.sink_line[j] = line;
       c->ns.sink_tok[j] = sink;
       c->ns.sink_file[j] = file;
@@ -1524,32 +1671,52 @@ static void sink_hit(TCtx *c, uint8_t m, const char *file, int line, int sink, i
 }
 
 /* a callee's mask in the caller's terms */
-static uint8_t sum_map(uint8_t m, const uint8_t *argm, int nargs)
+static Tm sum_map(Tm m, const Tm *argm, int nargs)
 {
-  uint8_t r = m & TM_SRC;
-  for (int j = 0; j < TM_NPARAM && j < nargs; j++)
-    if (m & TM_PARAM(j))
+  Tm r = m & TM_SRC;
+  for (int j = 0; j < nargs; j++)
+    if (m & TM_PARAM(TM_IDX(j)))
       r |= argm[j];
   return r;
 }
 
 /* a callee's summary S applied at the call K (arguments' masks ARGM):
    what it leaves in memory, its sinks; its result's mask */
-static uint8_t apply_sum(TCtx *c, const TCall *k, const TaintSum *s, const uint8_t *argm, int indirect)
+static Tm apply_sum(TCtx *c, const TCall *k, const TaintSum *s, const Tm *argm, int indirect)
 {
   const TArg *args = c->f->args + k->arg0;
   int nargs = k->nargs < TF_MAX_ARGS ? k->nargs : TF_MAX_ARGS;
-  for (int j = 0; j < TM_NPARAM && j < nargs; j++)
+  for (int j = 0; j < nargs; j++)
   {
-    if (s->pw[j])
-      op_fill(c, args[j].op, sum_map(s->pw[j], argm, nargs), 0, 1);
-    if (s->sinkp & (1u << j))
-      sink_hit(c, argm[j], s->sink_file[j], s->sink_line[j], s->sink_tok[j], s->tok, k->line, indirect);
+    const int x = TM_IDX(j);
+    if (s->pw[x])
+      op_fill(c, args[j].op, sum_map(s->pw[x], argm, nargs), 0, 1);
+    if (s->sinkp & (1u << x))
+      sink_hit(c, argm[j], s->sink_file[x], s->sink_line[x], s->sink_tok[x], s->tok, k->line, indirect);
   }
   for (int e = 0; e < s->nent; e++)
   {
     const TEnt *x = &s->ent[e];
-    uint8_t m = sum_map(x->m, argm, nargs);
+    Tm m = sum_map(x->m, argm, nargs);
+    /* a callee's own store, made on all its paths, replaces: not through a
+       pointer (one of several may run), nor where its body is here */
+    if (x->kill && !indirect && k->pos < 0)
+    {
+      TLoc l = tl_none();
+      if (x->param < 0)
+        l = tl_make(BK_GLOBAL, 0, x->off, x->g);
+      else if (x->param < nargs && !args[x->param].op.lval)
+      {
+        l = tl_of(c->f, args[x->param].op);
+        if (tl_valid(l) && l.off != TF_OFF_ANY)
+          l.off += x->off;
+      }
+      if (tl_valid(l) && tl_exact(l) && l.bk != BK_VAR)
+      {
+        mem_write(c, l, m, 0);
+        continue;
+      }
+    }
     if (!m)
       continue;
     if (x->param >= 0)
@@ -1567,7 +1734,7 @@ static void do_call(TCtx *c, const TCall *k, TOp d)
 {
   TaintFn *f = c->f;
   const TArg *args = f->args + k->arg0;
-  uint8_t argm[TF_MAX_ARGS], ret = 0;
+  Tm argm[TF_MAX_ARGS], ret = 0;
   TaintSum *s;
   TLoc none = tl_none();
   for (int j = 0; j < k->nargs; j++)
@@ -1611,54 +1778,75 @@ static void do_call(TCtx *c, const TCall *k, TOp d)
   def(c, d, ret, none);
 }
 
-static void sum_ent(TaintSum *s, int param, const void *g, int32_t off, int fill, uint8_t m)
+static void sum_ent(TaintSum *s, int param, const void *g, int32_t off, int fill, int kill, Tm m)
 {
-  if (!m)
+  if (!m && !kill)
     return;
   for (int e = 0; e < s->nent; e++)
     if (s->ent[e].param == param && s->ent[e].g == g && s->ent[e].off == off && s->ent[e].fill == fill)
     {
       s->ent[e].m |= m;
+      s->ent[e].kill |= kill;
       return;
     }
   if (s->nent < TS_MAX_ENT)
   {
     TEnt *x = &s->ent[s->nent++];
-    x->param = (int8_t)param, x->g = g, x->off = off, x->fill = (uint8_t)fill, x->m = m;
+    x->param = (int8_t)param, x->g = g, x->off = off, x->fill = (uint8_t)fill, x->kill = (uint8_t)kill, x->m = m;
   }
   else if (param >= 0)
-    s->pw[param] |= m;
+    s->pw[TM_IDX(param)] |= m;
 }
 
 /* the function returns here: what its parameters point to, the globals */
 static void at_exit(TCtx *c)
 {
   TaintFn *f = c->f;
-  for (int j = 0; j < TM_NPARAM && j < f->nparam; j++)
-    c->ns.pw[j] |= c->cur[f->nvar + j] & ~TM_PARAM(j);
+  for (int j = 0; j < f->nparam; j++)
+    c->ns.pw[TM_IDX(j)] |= c->cur[c->nslots + j] & ~TM_PARAM(TM_IDX(j));
   for (int k = 0; k < c->nloc; k++)
   {
     TLocKey *x = &c->locs[k];
-    uint8_t m = c->cur[c->nslots + k];
+    Tm m = c->cur[c->lbase + k];
+    c->kill[k] = (c->nret ? c->kill[k] : 1) & c->must[k];
+    if (c->must[k])
+      c->killm[k] |= m;
     if (!m)
       continue;
-    if (x->l.bk == BK_SLOT && x->l.id >= f->nvar && x->l.id - f->nvar < TM_NPARAM)
+    if (x->l.bk == BK_SLOT && x->l.id >= f->nvar && x->l.id - f->nvar < TF_MAX_ARGS)
     {
       int j = x->l.id - f->nvar;
       if (x->kind == LK_WHOLE)
-        c->ns.pw[j] |= m;
+        c->ns.pw[TM_IDX(j)] |= m;
       else
-        sum_ent(&c->ns, j, NULL, x->l.off, x->kind == LK_FILL, m);
+        sum_ent(&c->ns, j, NULL, x->l.off, x->kind == LK_FILL, 0, m);
     }
     else if (x->l.bk == BK_GLOBAL)
-      sum_ent(&c->ns, -1, x->l.g, x->kind == LK_WHOLE ? 0 : x->l.off, x->kind != LK_STORE, m);
+      sum_ent(&c->ns, -1, x->l.g, x->kind == LK_WHOLE ? 0 : x->l.off, x->kind != LK_STORE, 0, m);
+  }
+  c->nret++;
+}
+
+/* the locations stored on every path to every return */
+static void sum_kills(TCtx *c)
+{
+  TaintFn *f = c->f;
+  for (int k = 0; c->nret && !c->nokill && k < c->nloc; k++)
+  {
+    TLocKey *x = &c->locs[k];
+    if (!c->kill[k] || x->kind != LK_STORE)
+      continue;
+    if (x->l.bk == BK_GLOBAL)
+      sum_ent(&c->ns, -1, x->l.g, x->l.off, 0, 1, c->killm[k]);
+    else if (x->l.bk == BK_SLOT && x->l.id >= f->nvar && x->l.id - f->nvar < TF_MAX_ARGS)
+      sum_ent(&c->ns, x->l.id - f->nvar, NULL, x->l.off, 0, 1, c->killm[k]);
   }
 }
 
 static void walk_ins(TCtx *c, const TIns *t)
 {
   TLoc l;
-  uint8_t m;
+  Tm m;
   switch (t->op)
   {
   case TI_DEF:
@@ -1684,6 +1872,13 @@ static void walk_ins(TCtx *c, const TIns *t)
   case TI_RET:
     if (c->final)
       c->ns.ret |= op_any(c, t->a);
+    break;
+  case TI_EXIT:
+    if (c->final)
+      at_exit(c);
+    break;
+  case TI_NOKILL:
+    c->nokill = 1;
     break;
   }
 }
@@ -1719,34 +1914,39 @@ static int inl_first(TaintFn *f, int pos)
 static void tf_run(TaintFn *f, int report)
 {
   TCtx *c;
-  uint8_t *in, *reached;
+  Tm *in;
+  uint8_t *reached, *must_in;
   int nb = f->nb, again = 1;
-  size_t w;
+  size_t w, nm;
 
   if (!f->tl)
     tf_points_to(f);
   c = tcc_mallocz(sizeof *c);
   c->f = f;
   c->nslots = f->nvar + f->nparam;
+  c->lbase = c->nslots + f->nparam;
   {
     int want = 16 + f->nfobj + 2 * f->nglob + 4 * f->ncalls + 2 * f->n / 8;
-    c->width = c->nslots + (want < TF_MAX_LOCS ? want : TF_MAX_LOCS);
+    c->width = c->lbase + (want < TF_MAX_LOCS ? want : TF_MAX_LOCS);
   }
   w = (size_t)c->width;
-  if (!f->nrpo || (size_t)nb * w > TF_MAX_STATE)
+  nm = w - c->lbase;
+  if (!f->nrpo || (size_t)nb * w * sizeof(Tm) > TF_MAX_STATE)
   {
     tcc_free(c);
     return;
   }
-  in = tcc_mallocz((size_t)nb * w + 1);
+  in = tcc_mallocz(((size_t)nb * w + 1) * sizeof(Tm));
+  must_in = tcc_mallocz((size_t)nb * nm + 1);
   reached = tcc_mallocz(nb + 1);
-  c->cur = tcc_mallocz(w + 1);
-  c->tt = tcc_mallocz(f->ntemp + 1);
+  c->cur = tcc_mallocz((w + 1) * sizeof(Tm));
+  c->must = tcc_mallocz(nm + 1);
+  c->tt = tcc_mallocz((f->ntemp + 1) * sizeof(Tm));
   {
     /* the entry: each parameter is its own (main's argv: untrusted) */
-    uint8_t *e0 = in + (size_t)f->rpo[0] * w;
-    for (int j = 0; j < TM_NPARAM && j < f->nparam; j++)
-      e0[f->nvar + j] = TM_PARAM(j);
+    Tm *e0 = in + (size_t)f->rpo[0] * w;
+    for (int j = 0; j < f->nparam; j++)
+      e0[f->nvar + j] = TM_PARAM(TM_IDX(j));
     if (f->argv_slot >= 0)
       e0[f->argv_slot] |= TM_SRC;
     reached[f->rpo[0]] = 1;
@@ -1765,7 +1965,8 @@ static void tf_run(TaintFn *f, int report)
         int b = f->rpo[r], x;
         if (!reached[b])
           continue;
-        memcpy(c->cur, in + (size_t)b * w, w);
+        memcpy(c->cur, in + (size_t)b * w, w * sizeof(Tm));
+        memcpy(c->must, must_in + (size_t)b * nm, nm);
         x = inl_first(f, f->bstart[b]);
         for (int i = f->bstart[b]; i < f->bend[b]; i++)
         {
@@ -1783,9 +1984,14 @@ static void tf_run(TaintFn *f, int report)
         for (int k = f->bsucc0[b]; k < f->bsucc0[b + 1]; k++)
         {
           int t = f->bsucc[k];
-          uint8_t *ti = in + (size_t)t * w;
+          Tm *ti = in + (size_t)t * w;
+          uint8_t *mi = must_in + (size_t)t * nm;
           if (!reached[t])
-            reached[t] = 1, again = 1;
+            reached[t] = 1, again = 1, memcpy(mi, c->must, nm);
+          else
+            for (size_t s = 0; s < nm; s++)
+              if (mi[s] > c->must[s])
+                mi[s] = 0, again = 1;
           for (size_t s = 0; s < w; s++)
             if ((c->cur[s] | ti[s]) != ti[s])
               ti[s] |= c->cur[s], again = 1;
@@ -1797,6 +2003,7 @@ static void tf_run(TaintFn *f, int report)
         again = 1;
     }
   }
+  sum_kills(c);
   (tu.link ? tu.s1 : tcc_state)->diag_noabort--;
   /* the summary grows: a caller walked before sees it on the next round */
   if (!f->sum && (f->sum = tu_sum(f->tok, 1)) != NULL)
@@ -1810,17 +2017,19 @@ static void tf_run(TaintFn *f, int report)
       s->pw[j] |= n->pw[j];
       if ((n->sinkp & (1u << j)) && !(s->sinkp & (1u << j)))
       {
-        s->sinkp |= (uint8_t)(1u << j);
+        s->sinkp |= (Tm)(1u << j);
         s->sink_line[j] = n->sink_line[j];
         s->sink_tok[j] = n->sink_tok[j];
         s->sink_file[j] = n->sink_file[j];
       }
     }
     for (int e = 0; e < n->nent; e++)
-      sum_ent(s, n->ent[e].param, n->ent[e].g, n->ent[e].off, n->ent[e].fill, n->ent[e].m);
+      sum_ent(s, n->ent[e].param, n->ent[e].g, n->ent[e].off, n->ent[e].fill, n->ent[e].kill, n->ent[e].m);
   }
   tcc_free(in);
   tcc_free(reached);
+  tcc_free(must_in);
+  tcc_free(c->must);
   tcc_free(c->cur);
   tcc_free(c->tt);
   tcc_free(c);
@@ -1879,8 +2088,10 @@ static void tu_solve(void)
       TaintFn *t = v[b];
       v[b] = v[b - 1], v[b - 1] = t;
     }
-  for (int round = 0; changed && round < 64; round++)
+  for (int round = 0; changed; round++)
   {
+    if (round >= nf + 64)
+      break;
     changed = 0;
     for (int i = 0; i < nf; i++)
     {
@@ -2247,6 +2458,7 @@ static TOp rd_op(TRd *r, TaintFn *f, int *last)
     r->bad |= o.id < 0 || o.id >= f->ntemp;
     break;
   case TK_SLOT:
+  case TK_ADDR:
     r->bad |= o.id < 0 || o.id >= f->nvar + f->nparam;
     break;
   case TK_FRAME:
@@ -2269,8 +2481,14 @@ static TaintFn *rd_fun(TRd *r)
   f->tok = rd_name(r);
   f->file = lk_str(rd_name(r));
   f->line = rd_s(r);
-  f->n = rd_n(r, -1), f->nb = rd_n(r, -1), f->nvar = rd_n(r, 1 << 20), f->nparam = rd_n(r, 1 << 20);
-  f->ntemp = rd_n(r, 1 << 24), f->nfobj = rd_n(r, 1 << 20), f->nglob = rd_n(r, -1), f->ncalls = rd_n(r, -1);
+  f->n = rd_n(r, -1), f->nb = rd_n(r, -1);
+  {
+    uint32_t nv = rd_u(r), np = rd_u(r), nt = rd_u(r), nfo = rd_u(r);
+    if (nv > (1u << 20) || np > (1u << 20) || nt > (1u << 24) || nfo > (1u << 20))
+      r->bad = 1;
+    f->nvar = (int)nv, f->nparam = (int)np, f->ntemp = (int)nt, f->nfobj = (int)nfo;
+  }
+  f->nglob = rd_n(r, -1), f->ncalls = rd_n(r, -1);
   f->nargs = rd_n(r, -1), f->ninl = rd_n(r, -1), f->nrpo = rd_n(r, -1);
   f->argv_slot = rd_s(r);
   if (r->bad || f->ninl > f->ncalls || f->nrpo > f->nb || f->argv_slot < -1 || f->argv_slot >= f->nvar + f->nparam)
@@ -2288,7 +2506,7 @@ static TaintFn *rd_fun(TRd *r)
     uint32_t k = rd_u(r);
     t->op = k & 7, t->sub = (k >> 3) & 7;
     t->line = line += k & 64 ? rd_s(r) : 0;
-    if (t->op > TI_RET || t->sub > TS_OTHER)
+    if (t->op > TI_NOKILL || t->sub > TS_OTHER)
       r->bad = 1;
     if (t->op == TI_NOP)
       continue;
@@ -2503,7 +2721,7 @@ static void link_report(TCtx *c, const char *file, int line, const char *name, i
     {
       const TCall *k = &f->calls[i];
       const TaintSum *s;
-      uint8_t m;
+      Tm m;
       if (k->noted || k->line > line || (best && k->line < best->line) || !(s = tu_sum(k->callee, 0)) ||
           s->unit == f->unit)
         continue;

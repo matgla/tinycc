@@ -2,6 +2,7 @@
  *  ELF file handling for TCC
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -473,7 +474,14 @@ static struct sym_attr *put_got_entry(TCCState *s1, int dyn_reloc_type, int sym_
 
 /* build GOT and PLT entries */
 /* Two passes because R_JMP_SLOT should become first. Some targets
-   (arm, arm64) do not allow mixing R_JMP_SLOT and R_GLOB_DAT. */
+   (arm, arm64) do not allow mixing R_JMP_SLOT and R_GLOB_DAT.
+   With text/data separation the order is the other way round: the code
+   reads a global's slot with `ldr.w Rt, [r9, #imm12]` (-msb-relative-got),
+   so those slots must lie in the GOT's first 4096 bytes, while a PLT stub
+   (and a --hot-text import veneer) holds its slot's offset in a literal and
+   reaches any slot.  The YAFF loader binds imports by GOT index, in any
+   order.  PLT slots first put the native tcc's ~440 globals behind ~90
+   imports, past the reach of the ldr. */
 ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
 {
   Section *s;
@@ -482,6 +490,7 @@ ST_FUNC void build_got_entries(TCCState *s1, int got_sym)
   int i, type, gotplt_entry, reloc_type, sym_index;
   struct sym_attr *attr;
   int pass = 0;
+  const int jmp_slot_pass = s1->text_and_data_separation ? 1 : 0;
 redo:
   for (i = 1; i < s1->nb_sections; i++)
   {
@@ -544,6 +553,9 @@ redo:
             /* dynsym isn't set for -run :-/  */
             dynindex = get_sym_attr(s1, sym_index, 0)->dyn_index;
             esym = (ElfW(Sym) *)s1->dynsym->data + dynindex;
+            if ((s1->output_type & TCC_OUTPUT_EXE) && s1->output_format == TCC_OUTPUT_FORMAT_ELF &&
+                ELFW(ST_BIND)(sym->st_info) == STB_WEAK && (!dynindex || esym->st_shndx == SHN_UNDEF))
+              continue;
             if (dynindex && (ELFW(ST_TYPE)(esym->st_info) == STT_FUNC ||
                              (ELFW(ST_TYPE)(esym->st_info) == STT_NOTYPE && ELFW(ST_TYPE)(sym->st_info) == STT_FUNC)))
               goto jmp_slot;
@@ -552,6 +564,9 @@ redo:
         else if (sym->st_shndx == SHN_ABS)
         {
           if (sym->st_value == 0) /* from tcc_add_btstub() */
+            continue;
+          /* a branch to a local absolute address goes there: no PLT slot */
+          if (gotplt_entry == AUTO_GOTPLT_ENTRY && ELFW(ST_BIND)(sym->st_info) == STB_LOCAL)
             continue;
 #ifndef TCC_TARGET_ARM
           if (PTR_SIZE != 8)
@@ -585,13 +600,13 @@ redo:
       if (reloc_type != 0)
       {
       jmp_slot:
-        if (pass != 0)
+        if (pass != jmp_slot_pass)
           continue;
         reloc_type = R_JMP_SLOT;
       }
       else
       {
-        if (pass != 1)
+        if (pass == jmp_slot_pass)
           continue;
         reloc_type = R_GLOB_DAT;
       }
@@ -631,8 +646,9 @@ ST_FUNC int set_global_sym(TCCState *s1, const char *name, Section *sec, addr_t 
  * "'__fini_array_start' defined twice" against PROVIDE_HIDDEN(... = .).
  * They are hidden: each module's bounds are its own, so a shared library must
  * neither export them nor bind its references to another module's (GNU ld's
- * scripts PROVIDE_HIDDEN them).  A definition from an input keeps its own
- * visibility -- the merge in set_elf_sym would otherwise hide it. */
+ * scripts PROVIDE_HIDDEN them).  A definition from an input stays as it is:
+ * merged through set_elf_sym it lost its visibility, and one made by `.set`
+ * its value. */
 static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec, addr_t offs)
 {
   int shn, sym_index;
@@ -640,35 +656,28 @@ static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec,
     return;
   sym_index = find_elf_sym(symtab_section, name);
   if (sym_index && ((ElfW(Sym) *)symtab_section->data)[sym_index].st_shndx != SHN_UNDEF)
-  {
-    set_global_sym(s1, name, sec, offs);
     return;
-  }
   shn = sec ? sec->sh_num : offs ? SHN_ABS : SHN_UNDEF;
   if (sec && offs == -1)
     offs = sec->data_offset;
   set_elf_sym(symtab_section, offs, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), STV_HIDDEN, shn, name);
+  ld_script_adopt_symbol(s1, name);
 }
 
 static void add_init_array_defines(TCCState *s1, const char *section_name)
 {
-  Section *s;
-  addr_t end_offset;
+  Section *first, *last;
+  addr_t end_offset = 0;
   char buf[1024];
-  s = have_section(s1, section_name);
-  if (!s || !(s->sh_flags & SHF_ALLOC))
-  {
-    end_offset = 0;
-    s = text_section;
-  }
+
+  if (tcc_array_bounds(s1, section_name, &first, &last))
+    end_offset = last->data_offset;
   else
-  {
-    end_offset = s->data_offset;
-  }
+    first = last = text_section;
   snprintf(buf, sizeof(buf), "__%s_start", section_name + 1);
-  set_default_linker_sym(s1, buf, s, 0);
+  set_default_linker_sym(s1, buf, first, 0);
   snprintf(buf, sizeof(buf), "__%s_end", section_name + 1);
-  set_default_linker_sym(s1, buf, s, end_offset);
+  set_default_linker_sym(s1, buf, last, end_offset);
 }
 
 ST_FUNC void add_array(TCCState *s1, const char *sec, int c)
@@ -1212,6 +1221,30 @@ static void tcc_add_linker_symbols(TCCState *s1)
   set_default_linker_sym(s1, "_etext", text_section, -1);
   set_default_linker_sym(s1, "_edata", data_section, -1);
   set_default_linker_sym(s1, "_end", bss_section, -1);
+  {
+    /* Define undefined boundary symbols with their section-relative addresses
+     * before bind_exe_dynsyms checks undefined symbols; never override a
+     * definition supplied by an input object (such as `int end = 5;`). */
+    static const struct { const char *name; int sec_kind; addr_t offs; } boundary_syms[] = {
+        {"__bss_start__", 0, 0}, {"__bss_start", 0, 0},
+        {"__bss_end__", 0, -1},  {"_bss_end__", 0, -1},
+        {"__data_start__", 1, 0}, {"__data_end__", 1, -1},
+        {"__text_start__", 2, 0}, {"_stext", 2, 0}, {"__text_end__", 2, -1},
+        {"__end__", 0, -1},      {"end", 0, -1},    {"__heap_start__", 0, -1},
+    };
+    size_t bi;
+    for (bi = 0; bi < sizeof boundary_syms / sizeof boundary_syms[0]; bi++)
+    {
+      int idx = find_elf_sym(symtab_section, boundary_syms[bi].name);
+      if (idx && ((ElfW(Sym) *)symtab_section->data)[idx].st_shndx == SHN_UNDEF)
+      {
+        Section *bsec = boundary_syms[bi].sec_kind == 0 ? bss_section
+                        : boundary_syms[bi].sec_kind == 1 ? data_section
+                                                          : text_section;
+        set_default_linker_sym(s1, boundary_syms[bi].name, bsec, boundary_syms[bi].offs);
+      }
+    }
+  }
 #if TARGETOS_OpenBSD
   set_global_sym(s1, "__executable_start", NULL, ELF_START_ADDR);
 #endif
@@ -1246,6 +1279,9 @@ static void tcc_add_linker_symbols(TCCState *s1)
           goto next_sec;
         p++;
       }
+      /* `.data` gives way to a section of the input named `data` */
+      if (p0 != s->name && have_section(s1, p0))
+        goto next_sec;
       snprintf(buf, sizeof(buf), "__start_%s", p0);
       set_default_linker_sym(s1, buf, s, 0);
       snprintf(buf, sizeof(buf), "__stop_%s", p0);
@@ -1258,6 +1294,39 @@ static void tcc_add_linker_symbols(TCCState *s1)
 ST_FUNC void resolve_common_syms(TCCState *s1)
 {
   ElfW(Sym) * sym;
+
+#ifdef TCC_TARGET_ARM
+  /* Place SHN_COMMON symbols referenced by R_ARM_RODATA_OFF (const tentative
+     objects reached by __rodata_relative pointers) in zero-filled .rodata
+     instead of .bss so the relocation check accepts them. */
+  {
+    int i;
+    for (i = 1; i < s1->nb_sections; i++)
+    {
+      Section *sr = s1->sections[i];
+      ElfW(Rel) * rel;
+      if (sr->sh_type != SHT_RELX)
+        continue;
+      for_each_elem(sr, 0, rel, ElfW(Rel))
+      {
+        if (ELFW(R_TYPE)(rel->r_info) == R_ARM_RODATA_OFF)
+        {
+          int sym_index = ELFW(R_SYM)(rel->r_info);
+          ElfW(Sym) *rsym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
+          if (rsym->st_shndx == SHN_COMMON)
+          {
+            unsigned long align = rsym->st_value ? rsym->st_value : 1;
+            unsigned long off = section_add(rodata_section, rsym->st_size, align);
+            if (rsym->st_size)
+              memset(rodata_section->data + off, 0, rsym->st_size);
+            rsym->st_value = off;
+            rsym->st_shndx = rodata_section->sh_num;
+          }
+        }
+      }
+    }
+  }
+#endif
 
   /* Allocate common symbols in BSS.  */
   for_each_elem(symtab_section, 1, sym, ElfW(Sym))

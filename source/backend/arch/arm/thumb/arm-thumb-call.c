@@ -17,6 +17,7 @@
  *  Copyright (c) 2012 Thomas Preud'homme
  *
  *  Based on i386-gen.c by Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -67,6 +68,8 @@ static int find_call_scratch_free(uint32_t extra_exclude, uint32_t arg_move_dst_
  * check is written out rather than assumed. */
 static bool struct_src_addr_aligned4(const ThumbArgMove *m)
 {
+  if (m->mop.underalign_hint)
+    return false; /* packed member: the type's alignment says nothing */
   if (m->struct_src_align >= 4)
     return true;
   if (m->mop.needs_deref)
@@ -395,6 +398,12 @@ static void thumb_emit_arg_move(const ThumbArgMove *m)
 
       case MACH_OP_PARAM_STACK:
       {
+        if (mop->is_addr)
+        {
+          tcc_machine_addr_of_stack_slot(dst, mop->u.param.offset, 1);
+          handled = 1;
+          break;
+        }
         const int adjusted = param_frame_offset(mop->u.param.offset);
         const int base_reg = tcc_state->need_frame_pointer ? R_FP : R_SP;
         const int sign = (adjusted < 0);
@@ -977,7 +986,13 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
    * argument registers, IP and LR rather than a word per load/store pair.
    * They may hold values the rest of the call setup still needs, so they are
    * saved around the copy; the 24 bytes pushed enter every SP-relative address
-   * computed meanwhile. */
+   * computed meanwhile.
+   *
+   * The inline word copy below uses LDRD/LDM/STRD pairs and needs a 4-byte
+   * aligned source ADDRESS: the struct type's alignment says nothing for a
+   * packed member (underalign_hint -- the address can be odd), so there the
+   * copy goes through memcpy, which saves all six registers it clobbers. */
+  const bool big_src_aligned = (src_align >= 4) && !mop->underalign_hint;
   if (words >= STACK_ARG_MEMCPY_MIN_WORDS)
   {
     /* Only the registers that hold something the rest of the call setup still
@@ -986,7 +1001,7 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
      * free, and the push/pop pair around the copy (6 registers, 24 bytes of
      * SP bias) vanishes.  The memcpy call clobbers all six, so it keeps them. */
     const uint16_t all6 = (uint16_t)((1u << R0) | (1u << R1) | (1u << R2) | (1u << R3) | (1u << R12) | (1u << ARM_LR));
-    const uint16_t saved = (src_align >= 4) ? (uint16_t)(all6 & live_mask) : all6;
+    const uint16_t saved = big_src_aligned ? (uint16_t)(all6 & live_mask) : all6;
     const int nsaved = __builtin_popcount(saved);
     if (saved)
       ot_check(th_push(saved));
@@ -1016,7 +1031,7 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
       load_immediate(R0, dst_off, NULL, false);
       ot_check(th_add_reg(R0, R0, ARM_SP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
     }
-    if (src_align >= 4)
+    if (big_src_aligned)
     {
       /* A word-aligned source copies inline: the saved registers are all free
        * now.  A memcpy call cost ~75 instructions for the 48-256 byte structs
@@ -1126,7 +1141,10 @@ static void place_stack_arg_struct(const MachineOperand *mop, const TCCAbiArgLoc
   int data2 = find_call_scratch_free((1u << ARM_LR) | (1u << (uint32_t)data1) | (1u << (uint32_t)base_addr_reg), 0);
   bool can_pair = (words >= 2 && data2 != data1 && data2 != base_addr_reg && data2 >= 0 &&
                    data2 <= R_LR && data2 != R_SP);
-  bool src_aligned = (src_align >= 4);
+  /* LDRD/LDM need an aligned source ADDRESS: the type's alignment says nothing
+   * for a packed member (underalign_hint), but a frame-resident source has its
+   * word offsets proven multiples of 4 above, aligned or not. */
+  bool src_aligned = src_is_frame || ((src_align >= 4) && !mop->underalign_hint);
 
   int w = 0;
 
@@ -1667,7 +1685,7 @@ static void emit_vfp_composite_arg(CallGenContext *ctx, int i)
   irop_type_size_align(ctx->args[i], &align);
   const int scratch = find_call_scratch(0, ctx->arg_move_dst_mask);
   const int base = get_struct_base_addr_mop(m, scratch);
-  if (align >= 4)
+  if (align >= 4 && !m->underalign_hint)
   {
     for (int w = 0; w < words; ++w)
       ot_check(th_vldr((uint32_t)(sbase + w), (uint32_t)base, 4 * w, 0));
@@ -1705,16 +1723,18 @@ static void emit_vfp_double_arg(CallGenContext *ctx, int i, uint32_t gpr_excl_al
  * two phases around the GPR argument moves.
  *
  * Phase 0 runs before them, while every source register is still intact: the
- * single-precision arguments that are VFP-resident form a permutation among
- * the s-registers, resolved as a parallel move with VFP_SCRATCH0 (s14)
- * breaking any cycle; then the composite arguments (HFA, _Complex) are loaded
- * -- after the permutation, which may still read the s-registers they fill,
- * and before the GPR moves, which may overwrite the address they load from.
+ * single-precision arguments that are VFP-resident or held in a core register
+ * (value or address, which the GPR moves may overwrite) are moved into the
+ * s-registers as a parallel move, VFP_SCRATCH0 (s14) breaking any cycle; then
+ * the composite arguments (HFA, _Complex) are loaded -- after that move, which
+ * may still read the s-registers they fill, and before the GPR moves, which
+ * may overwrite the address they load from; then the doubles held in a core
+ * pair or at an address in a core register.
  *
  * Phase 1 runs after them, so r0-r3 already hold their final values: the
  * single-precision arguments materialized through a GPR scratch (imm/memory)
- * that excludes the GPR argument registers, then the doubles, packed from GPR
- * pairs. */
+ * that excludes the GPR argument registers, then the other doubles, packed
+ * from GPR pairs. */
 static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
 {
   int dst[16], src[16];
@@ -1736,13 +1756,16 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
      * GPRs/memory, and float destinations never overlap a double's pair. */
     if (loc->reg_count == 2)
     {
-      if (phase == 1 && ndbl < 16)
+      const MachineOperand *dm = &ctx->mops[i];
+      const int in_core = dm->kind == MACH_OP_REG && (dm->needs_deref || dm->u.reg.r1 >= 0);
+      if (in_core == (phase == 0) && ndbl < 16)
         dbl_arg[ndbl++] = i;
       continue;
     }
     const MachineOperand *m = &ctx->mops[i];
     const int vfp_src = (m->kind == MACH_OP_VFP_REG) ? m->u.reg.r0 : -1; /* -1 = materialize */
-    if ((vfp_src >= 0) != (phase == 0))
+    const int gpr_src = (m->kind == MACH_OP_REG) ? m->u.reg.r0 : -1;
+    if ((vfp_src >= 0 || gpr_src >= 0) != (phase == 0))
       continue;
     dst[n] = loc->reg_base;
     src[n] = vfp_src;
@@ -1773,6 +1796,14 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
         if (src[i] != dst[i])
           ot_check(th_vmov_register((uint16_t)dst[i], (uint16_t)src[i], 0)); /* vmov.f32 sd, ss */
       }
+      else if (mop[i]->kind == MACH_OP_REG)
+      {
+        const uint32_t r = (uint32_t)mop[i]->u.reg.r0;
+        if (mop[i]->needs_deref)
+          ot_check(th_vldr((uint32_t)dst[i], r, 0, 0)); /* sd = [r] */
+        else
+          ot_check(th_vmov_gp_sp((uint16_t)r, (uint16_t)dst[i], 0)); /* sd = r */
+      }
       else
       {
         MachineCodegenContext mctx = {0};
@@ -1801,6 +1832,16 @@ static void emit_vfp_arg_moves(CallGenContext *ctx, int phase)
     for (int i = 0; i < ctx->argc; ++i)
       if (vfp_arg_is_composite(ctx, i))
         emit_vfp_composite_arg(ctx, i);
+    /* Doubles held in a core pair, or at an address in a core register. */
+    for (int k = 0; k < ndbl; ++k)
+    {
+      const MachineOperand *m = &ctx->mops[dbl_arg[k]];
+      const uint32_t d = (uint32_t)ctx->layout->locs[dbl_arg[k]].reg_base / 2;
+      if (m->needs_deref)
+        ot_check(th_vldr(d, (uint32_t)m->u.reg.r0, 0, 1)); /* dd = [r] */
+      else
+        ot_check(th_vmov_2gp_dp((uint16_t)m->u.reg.r0, (uint16_t)m->u.reg.r1, (uint16_t)d, 0));
+    }
     return;
   }
   for (int k = 0; k < ndbl; ++k)
@@ -2336,7 +2377,7 @@ int thumb_callee_noreturn(const MachineOperand *func_mop)
   Sym *sym;
   if (func_mop->kind != MACH_OP_SYMBOL || !(sym = func_mop->u.sym.sym) || (sym->v & SYM_FIELD))
     return 0;
-  return (sym->type.t & VT_BTYPE) == VT_FUNC && sym->type.ref && sym->type.ref->f.func_noreturn;
+  return (sym->type.t & VT_BTYPE) == VT_FUNC && sym_func_noreturn(sym);
 }
 
 ST_FUNC int tcc_gen_machine_callee_in_this_module(Sym *sym)
@@ -2704,8 +2745,14 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     tcc_ice("inline atomic '%s': bad operands", name);
   const MachineOperand *mops = ThumbMachineOperandSequence_data(&mops_owner);
   MachineCodegenContext mctx = {0};
+  /* No scratch may be the result's register: one saved around the sequence is
+   * restored over the result. */
+  const uint32_t keep = !drop_value && dest_mop.kind == MACH_OP_REG && !dest_mop.needs_deref &&
+                                dest_mop.u.reg.r0 >= 0 && dest_mop.u.reg.r0 <= R12
+                            ? 1u << dest_mop.u.reg.r0
+                            : 0;
   uint32_t used = 0;
-  int ptr = mach_ensure_in_reg(&mctx, &mops[0], used);
+  int ptr = mach_ensure_in_reg(&mctx, &mops[0], used | keep);
   used |= 1u << ptr;
   const int v8 = arm_target_dependent.feat.ldaex;
   if (op == AX_LDA)
@@ -2714,7 +2761,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     if (layout.locs)
       tcc_free(layout.locs);
     int rt = !drop_value && dest_mop.kind != MACH_OP_NONE ? mach_get_dest_reg(&mctx, &dest_mop, used)
-                                                          : mach_alloc_scratch(&mctx, used);
+                                                          : mach_alloc_scratch(&mctx, used | keep);
     if (v8)
       ot_check(size == 1 ? th_ldab(rt, ptr) : size == 2 ? th_ldah(rt, ptr) : th_lda(rt, ptr));
     else
@@ -2741,7 +2788,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     if (v <= 255)
       cas_imm = (int)v;
   }
-  int val = cas_imm >= 0 ? -1 : mach_ensure_in_reg(&mctx, &mops[1], used);
+  int val = cas_imm >= 0 ? -1 : mach_ensure_in_reg(&mctx, &mops[1], used | keep);
   if (val >= 0)
     used |= 1u << val;
   if (op == AX_STL)
@@ -2770,7 +2817,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
   int desired = -1;
   if (op == AX_CAS)
   {
-    desired = mach_ensure_in_reg(&mctx, &mops[2], used);
+    desired = mach_ensure_in_reg(&mctx, &mops[2], used | keep);
     used |= 1u << desired;
   }
   if (layout.locs)
@@ -2793,7 +2840,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
     /* The pointer or the desired value is in the result's register, which
      * the call frees: the loop reads it from a scratch copy and loads old
      * into the result's register, so no move follows the loop. */
-    const int copy = mach_alloc_scratch(&mctx, used);
+    const int copy = mach_alloc_scratch(&mctx, used | keep);
     used |= 1u << copy;
     ot_check_mov_reg(copy, rout, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
     if (ptr == rout)
@@ -2805,16 +2852,16 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
   if (rout >= 0 && !(used >> rout & 1))
     old = rout;
   else
-    old = mach_alloc_scratch(&mctx, used);
+    old = mach_alloc_scratch(&mctx, used | keep);
   used |= 1u << old;
-  const int status = mach_alloc_scratch(&mctx, used);
+  const int status = mach_alloc_scratch(&mctx, used | keep);
   used |= 1u << status;
   int value = val;
   const thumb_shift no_shift = {THUMB_SHIFT_NONE, 0, THUMB_SHIFT_IMMEDIATE};
   if (op == AX_CAS && size < 4 && cas_imm < 0)
   {
     /* The expected value compares with what LDREXB/H zero-extends. */
-    value = mach_alloc_scratch(&mctx, used);
+    value = mach_alloc_scratch(&mctx, used | keep);
     used |= 1u << value;
     if (size == 1)
       ot_check(th_uxtb(value, val, no_shift, ENFORCE_ENCODING_NONE));
@@ -2823,7 +2870,7 @@ static void thumb_inline_atomic_call(TCCIRState *ir, int call_idx, int call_id, 
   }
   else if (op != AX_CAS && op != AX_XCHG)
   {
-    value = mach_alloc_scratch(&mctx, used); /* the new value */
+    value = mach_alloc_scratch(&mctx, used | keep); /* the new value */
     used |= 1u << value;
   }
 
@@ -3136,6 +3183,8 @@ ST_FUNC void tcc_gen_machine_func_call_mop(MachineOperand func_mop, IROperand ca
   memset(&layout, 0, sizeof(layout));
 
   thumb_call_layout_abi_flags(&layout, func_mop.kind == MACH_OP_SYMBOL ? func_mop.u.sym.sym : NULL);
+  if (ir->compact_instructions[call_idx].is_variadic_call)
+    layout.is_variadic = 1;
 
   small_sequence(ThumbIROperandSequence) args_owner = {0};
   small_sequence(ThumbMachineOperandSequence) mops_owner = {0};
@@ -4035,13 +4084,16 @@ static void emit_chain_level(int reg, int level)
     load_from_base(reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4 /* abs */, 1 /* negative */, reg);
 }
 
-/* Write the pending chain to R10, just before the branch. */
+/* Write the pending chain to IP, just before the branch.  A nested function
+ * takes it there and moves it to R10 itself, after pushing the caller's: R10
+ * is callee-saved, and whoever calls through a trampoline may hold a value in
+ * it. */
 ST_FUNC void tcc_gen_machine_flush_chain(void)
 {
   const int level = pending_chain_level;
   pending_chain_level = -1;
   if (level >= 0)
-    emit_chain_level(architecture_config.static_chain_reg, level);
+    emit_chain_level(R_IP, level);
 }
 
 /* Reload static chain register from the chain save slot (frame offset -4).
@@ -4062,31 +4114,47 @@ ST_FUNC void tcc_gen_machine_restore_chain(void)
   }
 }
 
-/* Store this frame's top into chain slot in .data for nested function trampoline.
- * src1 carries the chain slot symbol via SYMREF so we can emit a relocation. */
-ST_FUNC void tcc_gen_machine_init_chain_slot(IROperand src1, int level)
+/* The trampoline a nested function's address names, written into a 16-byte
+ * block of the frame that takes the address (each activation has its own, so
+ * a recursive parent's pointers keep their frames):
+ *   +0:  ldr.w ip, [pc, #4]   ; the static chain, from +8
+ *   +4:  ldr.w pc, [pc, #4]   ; the nested function, from +12
+ *   +8:  .word chain          ; emit_chain_level(level)
+ *   +12: .word target         ; Thumb bit set
+ * dest = block | 1.  The block runs from the stack, so the stores complete
+ * (DSB) and the pipeline refetches (ISB) before it can be called.
+ * packed: the block's frame offset * 256 + the chain level. */
+ST_FUNC void tcc_gen_machine_init_trampoline_mop(MachineOperand dest, IROperand target, int64_t packed)
 {
-  /* Extract the chain slot Sym* from the IROperand */
-  Sym *chain_sym = irop_get_sym(src1);
-  if (!chain_sym)
-    tcc_error("internal error: INIT_CHAIN_SLOT without chain slot symbol");
+  Sym *func_sym = irop_get_sym(target);
+  if (!func_sym)
+    tcc_error("internal error: INIT_CHAIN_SLOT without a nested function symbol");
+  const int level = (int)(packed & 0xff);
+  const int frame_offset = (int)(packed >> 8);
+  const uint32_t chain_reg = R_IP;
+  /* ldr.w Rt, [pc, #4]: halfwords F8DF, (Rt << 12) | 4, stored little-endian */
+  const uint32_t ldr_chain = 0xF8DFu | ((chain_reg << 12 | 4u) << 16);
+  const uint32_t ldr_pc = 0xF8DFu | ((15u << 12 | 4u) << 16);
 
-  /* Get a scratch register to hold the chain slot address */
-  ScratchRegAlloc scratch = get_scratch_reg_with_save(0);
-
-  /* Load chain slot address into scratch register via literal pool. */
-  _lfc_sym = chain_sym;
-  load_full_const(scratch.reg, PREG_NONE, 0, 0);
-
-  /* STR chain, [scratch, #0] — store the static chain the trampoline hands
-   * the nested function (emit_chain_level) into the slot */
-  ScratchRegAlloc top = get_scratch_reg_with_save(1u << scratch.reg);
-  emit_chain_level(top.reg, level);
-  ot_check_str_imm(top.reg, scratch.reg, 0, 6, ENFORCE_ENCODING_NONE);
-
-  /* Restore scratch registers */
-  restore_scratch_reg(&top);
-  restore_scratch_reg(&scratch);
+  MachineCodegenContext ctx = {0};
+  const int block = mach_get_dest_reg(&ctx, &dest, 0);
+  tcc_machine_addr_of_stack_slot(block, frame_offset, 0 /* not param */);
+  ScratchRegAlloc word = get_scratch_reg_with_save(1u << block);
+  load_full_const(word.reg, PREG_NONE, LFC_SPLIT(ldr_chain));
+  ot_check_str_imm(word.reg, block, 0, 6, ENFORCE_ENCODING_NONE);
+  load_full_const(word.reg, PREG_NONE, LFC_SPLIT(ldr_pc));
+  ot_check_str_imm(word.reg, block, 4, 6, ENFORCE_ENCODING_NONE);
+  emit_chain_level(word.reg, level);
+  ot_check_str_imm(word.reg, block, 8, 6, ENFORCE_ENCODING_NONE);
+  _lfc_sym = func_sym;
+  load_full_const(word.reg, PREG_NONE, 0, 0);
+  ot_check_str_imm(word.reg, block, 12, 6, ENFORCE_ENCODING_NONE);
+  restore_scratch_reg(&word);
+  ot_check(th_dsb(0xf));
+  ot_check(th_isb(0xf));
+  ot_check(th_add_imm(block, block, 1, flags_safe(), ENFORCE_ENCODING_NONE));
+  mach_writeback_dest(&dest, block);
+  mach_release_all(&ctx);
 }
 
 /* Called at end of each IR instruction to clean up scratch register state.
@@ -5250,6 +5318,20 @@ ST_FUNC void tcc_gen_machine_prefetch_mop(MachineOperand addr, int rw)
     }
     break;
   }
+  case MACH_OP_PARAM_STACK:
+  {
+    /* The pointer is a parameter passed on the stack (-O0 keeps it there):
+     * load it, then PLD through the register. */
+    MachineCodegenContext mctx = {0};
+    MachineOperand ptr = addr;
+    ptr.needs_deref = false;
+    ptr.is_64bit = false;
+    ptr.btype = IROP_BTYPE_INT32;
+    const int reg = mach_ensure_in_reg(&mctx, &ptr, 0);
+    ot_check(th_pld_imm((uint32_t)reg, 0, 0));
+    mach_release_all(&mctx);
+    break;
+  }
   default:
     tcc_error("unsupported operand type for __builtin_prefetch");
   }
@@ -5623,58 +5705,136 @@ ST_FUNC void tcc_gen_machine_return_address_mop(MachineOperand dest)
   mach_release_all(&ctx);
 }
 
-ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand dest)
+ST_FUNC void tcc_gen_machine_builtin_apply_mop(MachineOperand fn, MachineOperand args, MachineOperand size, MachineOperand dest)
 {
   MachineCodegenContext ctx = {0};
+  TCCIRState *ir = tcc_state->ir;
+  /* The usual apply_args form needs no copy when the caller supplied no
+   * stack parameters.  Other argument blocks, and variadic/stack-parameter
+   * functions, need the outgoing copy window. */
+  const int has_stack_args = ir && (func_var || ir->named_arg_stack_bytes > 0);
+  const int dynamic = (has_stack_args || !tcc_state->func_save_apply_args) &&
+                      !(size.kind == MACH_OP_IMM && size.u.imm.val == 0);
+  int args_reg, fn_reg, save_base = 0;
 
-  /* Registers destroyed by the restore-and-call sequence below: r0-r3 are
-   * reloaded with the saved argument values, and ip(r12)+lr are clobbered by
-   * the BLX.  The args-block base pointer (used by all four restore loads) and
-   * the callee address must therefore live OUTSIDE this set until used. */
-  const uint32_t clobbered =
-      (1u << R0) | (1u << R1) | (1u << R2) | (1u << R3) | (1u << (uint32_t)R_IP);
-
-  /* Step 1: Materialize the args block pointer, then guarantee it is in a
-   * register the restore loads won't overwrite.  mach_ensure_in_reg returns an
-   * already-allocated operand register verbatim (ignoring the exclusion mask),
-   * so when the value already lives in r0-r3 / ip we must relocate it to a
-   * safe scratch — otherwise the very first load (r0 <- [base+4]) destroys the
-   * base pointer and the remaining loads read from garbage addresses. */
-  int args_reg = mach_ensure_in_reg(&ctx, &args, clobbered);
-  if (clobbered & (1u << (uint32_t)args_reg))
+  if (!dynamic)
   {
-    int safe = mach_alloc_scratch(&ctx, clobbered);
-    ot_check_mov_reg(safe, args_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
-    args_reg = safe;
+    /* Keep the args block and callee outside r0-r3/IP while restoring them. */
+    const uint32_t clobbered =
+        (1u << R0) | (1u << R1) | (1u << R2) | (1u << R3) | (1u << (uint32_t)R_IP);
+    args_reg = mach_ensure_in_reg(&ctx, &args, clobbered);
+    if (clobbered & (1u << (uint32_t)args_reg))
+    {
+      int safe = mach_alloc_scratch(&ctx, clobbered);
+      ot_check_mov_reg(safe, args_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+      args_reg = safe;
+    }
+    fn_reg = mach_ensure_in_reg(&ctx, &fn, (1u << (uint32_t)args_reg));
+    if (fn_reg != R_IP)
+    {
+      ot_check_mov_reg(R_IP, fn_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+      fn_reg = R_IP;
+    }
+  }
+  else
+  {
+    /* Save args/fn/size in r4-r6 and their old values in reserved frame
+     * slots.  Open an 8-byte-aligned outgoing window, copy the requested
+     * bytes from args[0] to its new SP, then restore the saved arguments. */
+    if (size.kind == MACH_OP_IMM && (size.u.imm.val < 0 || size.u.imm.val > 0x7ffff000))
+      tcc_error("__builtin_apply size must be non-negative and representable");
+    if (!ir || ir->call_outgoing_size < 16)
+      tcc_ice("builtin apply has no register-save area");
+
+    save_base = ir->call_outgoing_base + ir->call_outgoing_size - 16;
+    tcc_ir_spill_cache_clear(&ir->spill_cache);
+    tcc_machine_store_spill_slot(R4, save_base);
+    tcc_machine_store_spill_slot(R5, save_base + 4);
+    tcc_machine_store_spill_slot(R6, save_base + 8);
+
+    MachineOperand args_adj = args, fn_adj = fn, size_adj = size;
+    MachineOperand *operands[3] = {&args_adj, &fn_adj, &size_adj};
+    for (int k = 0; k < 3; k++)
+    {
+      MachineOperand *op = operands[k];
+      if (op->kind == MACH_OP_REG && op->u.reg.r0 >= R4 && op->u.reg.r0 <= R6)
+      {
+        const int reg = op->u.reg.r0;
+        op->kind = MACH_OP_SPILL;
+        op->u.spill.offset = save_base + (reg - R4) * 4;
+        op->vreg = -1;
+      }
+    }
+
+    const uint32_t saved_exclude = scratch_global_exclude;
+    scratch_global_exclude |= (1u << R4) | (1u << R5) | (1u << R6);
+    tcc_gen_mach_load_to_reg(R4, &args_adj);
+    tcc_gen_mach_load_to_reg(R5, &fn_adj);
+    tcc_gen_mach_load_to_reg(R6, &size_adj);
+    scratch_global_exclude = saved_exclude;
+    tcc_ir_spill_cache_clear(&ir->spill_cache);
+
+    ot_check_mov_reg(R3, R6, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    if (!ot(th_add_imm(R6, R6, 7, flags_safe(), ENFORCE_ENCODING_NONE)))
+    {
+      load_immediate(R2, 7, NULL, false);
+      ot_check(th_add_reg(R6, R6, R2, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+    }
+    ot_check(th_lsr_imm(R6, R6, 3, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_lsl_imm(R6, R6, 3, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_sub_reg(R_SP, R_SP, R6, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+
+    ot_check_mov_reg(R0, R_SP, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    ot_check_ldr_imm(R1, R4, 0, 6, ENFORCE_ENCODING_NONE);
+    if (size.kind == MACH_OP_IMM)
+    {
+      thumb_emit_word_copy_r0_r1((int)size.u.imm.val);
+    }
+    else
+    {
+      th_literal_pool_reserve_upcoming_bytes(32);
+      ot_check(th_cmp_imm(R3, 0, FLAGS_BEHAVIOUR_SET, ENFORCE_ENCODING_NONE));
+      ot_check(th_b_t1(0 /* EQ */, 0));
+      const int exit_branch = ind - 2;
+      const int top = ind;
+      ot_check(th_ldrb_imm(R2, R1, 0, 6, ENFORCE_ENCODING_NONE));
+      ot_check(th_strb_imm(R2, R0, 0, 6, ENFORCE_ENCODING_NONE));
+      ot_check(th_add_imm(R1, R1, 1, flags_safe(), ENFORCE_ENCODING_NONE));
+      ot_check(th_add_imm(R0, R0, 1, flags_safe(), ENFORCE_ENCODING_NONE));
+      ot_check(th_sub_imm(R3, R3, 1, FLAGS_BEHAVIOUR_SET, ENFORCE_ENCODING_NONE));
+      const int off = top - (ind + 4);
+      if (off < -256)
+        tcc_ice("builtin apply copy loop out of branch range");
+      ot_check(th_b_t1(1 /* NE */, (uint32_t)(off >> 1)));
+      if (!dry_run_state.active)
+        th_patch_call(exit_branch, ind);
+    }
+    args_reg = R4;
+    fn_reg = R5;
   }
 
-  /* Step 2: Load the function pointer into R12 (IP), which survives the
-   * register loads below because IP is not one of r0-r3. */
-  int fn_reg = mach_ensure_in_reg(&ctx, &fn, (1u << (uint32_t)args_reg));
-  if (fn_reg != R_IP)
+  if (tcc_state->float_abi == ARM_HARD_FLOAT)
   {
-    ot_check_mov_reg(R_IP, fn_reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    ot_check(th_add_imm(R0, args_reg, 20, flags_safe(), ENFORCE_ENCODING_NONE));
+    ot_check(th_vldmstm(1 /* load */, 0 /* IA */, R0, 0, 0xFFFFu, 0));
   }
-
-  /* Step 3: Restore r0-r3 from the args block.
-   * Layout: [+0]=stack_args_ptr, [+4]=r0, [+8]=r1, [+12]=r2, [+16]=r3. */
   ot_check_ldr_imm(R0, args_reg, 4, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R1, args_reg, 8, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R2, args_reg, 12, 6, ENFORCE_ENCODING_NONE);
   ot_check_ldr_imm(R3, args_reg, 16, 6, ENFORCE_ENCODING_NONE);
+  ot_check(th_blx_reg(fn_reg));
 
-  /* Step 4: Call the function via BLX R12.
-   * This clobbers LR and r0-r3 (caller-saved). */
-  ot_check(th_blx_reg(R_IP));
-
-  /* Step 5: Move return value (r0) to dest register. */
-  int dest_reg = mach_get_dest_reg(&ctx, &dest, 0);
-  if (dest_reg != R0)
+  if (dynamic)
   {
-    ot_check_mov_reg(dest_reg, R0, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE, false);
+    /* The callee preserves r6, so it still holds the window size here. */
+    ot_check(th_add_reg(R_SP, R_SP, R6, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+    tcc_ir_spill_cache_clear(&ir->spill_cache);
+    tcc_machine_load_spill_slot(R4, save_base);
+    tcc_machine_load_spill_slot(R5, save_base + 4);
+    tcc_machine_load_spill_slot(R6, save_base + 8);
   }
 
-  mach_writeback_dest(&dest, dest_reg);
+  handle_return_value_mop(&dest, 0, 0);
   mach_release_all(&ctx);
 }
 
@@ -5797,36 +5957,9 @@ ST_FUNC const char *tcc_get_abi_softcall_name(SValue *src1, SValue *src2, SValue
   }
   break;
   case TCCIR_OP_FCMP:
-  {
-    /* Get comparison operation from src2.c.i (stored during IR generation) */
-    int cmp_op = src2->c.i;
-    int is_float = (src1_size == 4);
-
-    switch (cmp_op)
-    {
-    case TOK_EQ:
-      return is_float ? "__aeabi_fcmpeq" : "__aeabi_dcmpeq";
-    case TOK_NE:
-      /* NE uses cmpeq and inverts the result */
-      return is_float ? "__aeabi_fcmpeq" : "__aeabi_dcmpeq";
-    case TOK_LT:
-    case TOK_ULT:
-      return is_float ? "__aeabi_fcmplt" : "__aeabi_dcmplt";
-    case TOK_LE:
-    case TOK_ULE:
-      return is_float ? "__aeabi_fcmple" : "__aeabi_dcmple";
-    case TOK_GT:
-    case TOK_UGT:
-      return is_float ? "__aeabi_fcmpgt" : "__aeabi_dcmpgt";
-    case TOK_GE:
-    case TOK_UGE:
-      return is_float ? "__aeabi_fcmpge" : "__aeabi_dcmpge";
-    default:
-      /* Fallback to cfcmple/cdcmple which sets flags */
-      return is_float ? "__aeabi_cfcmple" : "__aeabi_cdcmple";
-    }
-  }
-  break;
+    /* The result is read as flags (VT_CMP), so only the flag-setting helpers
+     * serve: __aeabi_fcmp<rel> returns a value in r0. */
+    return src1_size == 4 ? "__aeabi_cfcmple" : "__aeabi_cdcmple";
   case TCCIR_OP_CVT_ITOF:
   {
     /* Integer to float/double conversion.
@@ -5912,142 +6045,4 @@ ST_FUNC void tcc_gen_machine_func_parameter_mop(MachineOperand src1, MachineOper
 
   /* Store parameter information - for now just mark as present */
   call_site->function_argument_list[param_index] = 1; /* Mark parameter as present */
-}
-/* Emit a nested-function trampoline into the current text section.
- * chain_slot_sym: TCC symbol for the chain slot in .data
- * func_sym:       TCC symbol for the nested function in .text
- *
- * The trampoline loads the parent frame pointer from the chain slot
- * into R10 (the static-chain register) and tail-calls the nested function.
- *
- * Two variants:
- *  - GOT-indirect (text_and_data_separation): uses R9-relative GOT loads,
- *    relocations are R_ARM_GOT32 (linker-resolved, no absolute addresses
- *    in the code section).
- *  - Direct: inline literal pool with R_ARM_ABS32 relocations.
- */
-ST_FUNC addr_t gen_nested_func_trampoline(Sym *chain_slot_sym, Sym *func_sym)
-{
-  Section *text_sec = cur_text_section;
-  int use_got = tcc_state->text_and_data_separation;
-
-  section_prealloc(text_sec, use_got ? 36 : 24);
-
-  /* Align ind to 4-byte boundary */
-  while (ind & 3)
-    text_sec->data[ind++] = 0x00;
-
-  addr_t tramp_start = ind;
-
-  if (use_got)
-  {
-    /* GOT-indirect trampoline (32 bytes):
-     *   +0:  LDR  r12, [pc, #20]  ; GOT offset of chain_slot (from +24)
-     *   +4:  LDR  r10, [r9, r12]  ; chain_slot address via GOT
-     *   +8:  LDR  r10, [r10, #0]  ; *chain_slot = parent FP
-     *   +12: LDR  r12, [pc, #12]  ; GOT offset of function (from +28)
-     *   +16: LDR  r12, [r9, r12]  ; function address via GOT
-     *   +20: BX   r12             ; tail-call
-     *   +22: NOP
-     *   +24: .word 0              ; R_ARM_GOT32 chain_slot
-     *   +28: .word 0              ; R_ARM_GOT32 function
-     */
-
-    /* +0: LDR R12, [PC, #20] - F8DF C014 */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x14;
-    text_sec->data[ind++] = 0xC0;
-
-    /* +4: LDR R10, [R9, R12] - F859 A00C */
-    text_sec->data[ind++] = 0x59;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x0C;
-    text_sec->data[ind++] = 0xA0;
-
-    /* +8: LDR R10, [R10, #0] - F8DA A000 */
-    text_sec->data[ind++] = 0xDA;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0xA0;
-
-    /* +12: LDR R12, [PC, #12] - F8DF C00C */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x0C;
-    text_sec->data[ind++] = 0xC0;
-
-    /* +16: LDR R12, [R9, R12] - F859 C00C */
-    text_sec->data[ind++] = 0x59;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x0C;
-    text_sec->data[ind++] = 0xC0;
-
-    /* +20: BX R12 - 4760 */
-    text_sec->data[ind++] = 0x60;
-    text_sec->data[ind++] = 0x47;
-
-    /* +22: NOP - BF00 */
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0xBF;
-
-    /* +24: chain slot GOT offset */
-    greloc(text_sec, chain_slot_sym, ind, R_ARM_GOT32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-
-    /* +28: function GOT offset */
-    greloc(text_sec, func_sym, ind, R_ARM_GOT32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-  }
-  else
-  {
-    /* Direct trampoline (20 bytes):
-     *   +0:  LDR  r10, [pc, #8]   ; chain_slot address (from +12)
-     *   +4:  LDR  r10, [r10, #0]  ; *chain_slot = parent FP
-     *   +8:  LDR  pc, [pc, #4]    ; function address (from +16), tail call
-     *   +12: .word chain_slot     ; R_ARM_ABS32
-     *   +16: .word function        ; R_ARM_ABS32
-     */
-
-    /* LDR R10, [PC, #8] - F8DF A008 */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x08;
-    text_sec->data[ind++] = 0xA0;
-
-    /* LDR R10, [R10, #0] - F8DA A000 */
-    text_sec->data[ind++] = 0xDA;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0xA0;
-
-    /* LDR PC, [PC, #4] - F8DF F004 */
-    text_sec->data[ind++] = 0xDF;
-    text_sec->data[ind++] = 0xF8;
-    text_sec->data[ind++] = 0x04;
-    text_sec->data[ind++] = 0xF0;
-
-    /* chain slot address */
-    greloc(text_sec, chain_slot_sym, ind, R_ARM_ABS32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-
-    /* function address */
-    greloc(text_sec, func_sym, ind, R_ARM_ABS32);
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-    text_sec->data[ind++] = 0x00;
-  }
-
-  text_sec->data_offset = ind;
-  return tramp_start + 1; /* +1 for Thumb interworking bit */
 }

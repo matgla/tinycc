@@ -1,4 +1,22 @@
 /*
+ *  Copyright (c) 2026 Mateusz Stadnik
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+/*
  * Soft-float Conversions - Double Precision and Float<->Double
  * Implements __aeabi_i2d, __aeabi_d2iz, __aeabi_f2d, __aeabi_d2f for ARM EABI
  * Pure software IEEE 754 implementation - no FPU required
@@ -243,7 +261,10 @@ float __aeabi_d2f(double a)
   if (exp == 0x7FF)
   {
     /* Inf or NaN */
-    ur.u = ((uint32_t)sign << 31) | 0x7F800000U | ((uint32_t)__aeabi_llsr(mant, 29) & FLOAT_MANT_MASK);
+    /* a NaN keeps a non-zero mantissa: its set bits may all lie below the 29 that
+     * fall off (the quiet bit does that, and quiets a signalling one) */
+    uint32_t fm = mant ? ((uint32_t)__aeabi_llsr(mant, 29) | 0x400000U) & FLOAT_MANT_MASK : 0;
+    ur.u = ((uint32_t)sign << 31) | 0x7F800000U | fm;
     return ur.f;
   }
   if (exp == 0 && mant == 0)

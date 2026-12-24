@@ -31,7 +31,8 @@
  *   tracker below for when a variable is followed;
  * - __builtin_dynamic_object_size also answers at run time: a VLA, and
  *   malloc(n) / calloc(n, k) through a variable whose n is a local variable
- *   not stored to since.
+ *   not stored to since.  For a label-marked allocation, the argument value
+ *   is captured so a back edge cannot change the answer.
  *
  * Not followed: a parameter (also in an inline expansion: the caller's
  * argument is not looked at, so -O2 says what -O0 does), a pointer loaded
@@ -164,7 +165,9 @@ static void heap_merge(ObjHeap *a, const ObjHeap *b)
   else if (b->dealloc)
     a->alloc_tok = b->alloc_tok, a->alloc_line = b->alloc_line;
   a->nsym = NULL; /* the dynamic size follows one allocation only */
+  a->nvalue_valid = 0;
   a->decl |= b->decl;
+  a->label_seen |= b->label_seen;
 }
 
 /* the result of the last conditional whose arms are both known (until a
@@ -208,7 +211,7 @@ int objsize_value_heap(SValue *sv, ObjHeap *h)
     h->lo = (unsigned)oi.min0;
     h->hi = (unsigned)oi.max0;
     if (oi.off || oi.off_unknown)
-      h->dealloc = -1, h->decl = 1, h->nsym = NULL; /* not its start */
+      h->dealloc = -1, h->decl = 1, h->nsym = NULL, h->nvalue_valid = 0; /* not its start */
     return 1;
   }
   if (oi.kind != OI_DECL || !oi.known0)
@@ -344,8 +347,22 @@ void objsize_label(void)
   if (NOEVAL_WANTED)
     return;
   for (s = local_stack; s; s = s->prev)
-    if (os_local_ptr(s) && !(s->type.t & VT_CONSTANT))
-      s->a.possibly_written = 1;
+    if (os_local_ptr(s))
+    {
+      if (!(s->type.t & VT_CONSTANT))
+        s->a.possibly_written = 1;
+      else
+      {
+        /* a const pointer is only stored to by its initializer, so the
+           followed allocation survives -- but, without a captured argument
+           value, a dynamic size read from nsym does not: a jump back to this
+           label may run a later store to nsym before the use.  A constant
+           size (no nsym) is unaffected. */
+        SymLocalFacts *f = sym_facts_peek(s);
+        if (f && f->os_state && f->os_heap.nsym)
+          f->os_heap.label_seen = 1;
+      }
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -763,16 +780,33 @@ int objsize_push_dynamic(const ObjInfo *oi, int type)
   }
   if (oi->kind == OI_HEAP && oi->h.nsym && !oi->off_unknown && oi->off == 0)
   {
-    Sym *n = oi->h.nsym;
-    const SymLocalFacts *f = sym_facts_peek(n);
-    if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken)
-      return 0;
-    int r = n->r;
-    if ((r & VT_VALMASK) < VT_CONST && !(r & VT_PARAM))
-      r = (r & ~VT_VALMASK) | VT_LOCAL;
-    vset(&n->type, r, n->c);
-    vtop->sym = n;
-    vtop->vr = n->vreg;
+    if (oi->h.nvalue_valid && oi->h.label_seen)
+    {
+      /* A label marked this record: the allocation argument was
+         materialized when the call was parsed.  Reuse that value even if
+         n was stored to afterwards or a back edge runs such a store before
+         this use.  Keep the structured-loop path unchanged. */
+      SValue snapshot = oi->h.nvalue;
+      vpushv(&snapshot);
+    }
+    else
+    {
+      /* Fallback for an argument parsed without code (or outside the goto
+         case): retain the old conservative check rather than reading a
+         possibly newer n. */
+      Sym *n = oi->h.nsym;
+      const SymLocalFacts *f = sym_facts_peek(n);
+      if (!f || f->os_stores != oi->h.nstores || n->a.addrtaken || oi->h.label_seen)
+        return 0;
+      if (loop_scope && !block_declared_in_loop(n))
+        return 0;
+      int r = n->r;
+      if ((r & VT_VALMASK) < VT_CONST && !(r & VT_PARAM))
+        r = (r & ~VT_VALMASK) | VT_LOCAL;
+      vset(&n->type, r, n->c);
+      vtop->sym = n;
+      vtop->vr = n->vreg;
+    }
     gen_cast_s(VT_SIZE_T);
     if (oi->h.factor > 1)
     {
@@ -851,6 +885,12 @@ static const ObjFn *obj_fn_named(const char *name)
   return NULL;
 }
 
+static const char *obj_sym_name(Sym *fsym)
+{
+  int plain = yasc_ns_plain_tok(fsym->v);
+  return get_tok_str(plain ? plain : fsym->v, NULL);
+}
+
 /* -Warray-bounds=2 (ir/bounds.c): the size arguments of a call of FSYM
    (from 1, *b 0 for one), as its alloc_size attribute or the C library's
    allocator of that name says; 0 when it is no allocator with a size */
@@ -868,7 +908,7 @@ int objsize_alloc_size_args(Sym *fsym, int *a, int *b)
   }
   if ((fsym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) || fsym->v >= SYM_FIRST_ANOM)
     return 0;
-  fn = obj_fn_named(get_tok_str(fsym->v, NULL));
+  fn = obj_fn_named(obj_sym_name(fsym));
   if (!fn || fn->kind != OF_ALLOC || !fn->size_a)
     return 0;
   *a = fn->size_a, *b = fn->size_b;
@@ -889,7 +929,7 @@ int objsize_dealloc_arg(Sym *fsym)
     return f->dealloc_arg;
   if ((fsym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) || fsym->v >= SYM_FIRST_ANOM)
     return 0;
-  fn = obj_fn_named(get_tok_str(fsym->v, NULL));
+  fn = obj_fn_named(obj_sym_name(fsym));
   return fn && fn->kind == OF_FREE ? fn->dealloc_arg : 0;
 }
 
@@ -939,6 +979,8 @@ struct ObjCall
   unsigned char fixit_done; /* its bound fix-it was given (objsize_bound_fixit) */
   unsigned char overflow_seen; /* check_stringop found a sure overflow */
   Sym *nsym[2];             /* size arguments that are local variables */
+  SValue nvalue[2];         /* their values at the allocation, for back edges */
+  unsigned char nvalue_valid[2];
   Sym *dep;                 /* deprecated: reported with the arguments in */
   int dep_line;
   struct ObjCall *live_outer; /* objsize_live */
@@ -1014,7 +1056,7 @@ ObjCall *objsize_call_begin(Sym *fsym)
     if (f && !f->alloc_size_a && !f->alloc_malloc && !f->alloc_dealloc && !f->dealloc_arg)
       f = NULL;
   }
-  name = get_tok_str(fsym->v, NULL);
+  name = obj_sym_name(fsym);
   if (!(fsym->type.t & VT_STATIC) && !(tcc_state->no_builtin_funcs & NO_BUILTIN_ALL))
     fn = obj_fn_named(name);
   if (!f && !fn)
@@ -1130,13 +1172,29 @@ void objsize_call_arg(ObjCall *oc, int i)
   {
     if (last_mul.on && sv_same(vtop, &last_mul.sv))
       oc->mul_risky = last_mul.risky;
-    /* malloc(n): n, for __builtin_dynamic_object_size */
+    /* malloc(n): n, for __builtin_dynamic_object_size.  Keep the value
+       produced for this argument, not a later load of n: a goto back edge
+       can run a store to n before the builtin is used. */
+    int ni = i + 1 == oc->size_a ? 0 : 1;
     Sym *n = vtop->sym;
     if (n && n->vreg >= 0 && vtop->vr == n->vreg && !(vtop->r & VT_SYM) && is_integer_btype(n->type.t & VT_BTYPE) &&
         !(n->type.t & (VT_ARRAY | VT_BITFIELD)) && (n->type.t & VT_BTYPE) == (vtop->type.t & VT_BTYPE) &&
         !n->a.addrtaken && !(n->v & (SYM_FIELD | SYM_STRUCT)) && (n->v & ~SYM_FIELD) < SYM_FIRST_ANOM &&
         ((n->r & VT_VALMASK) == VT_LOCAL || ((n->r & VT_VALMASK) < VT_CONST && (n->r & VT_PARAM))))
-      oc->nsym[i + 1 == oc->size_a ? 0 : 1] = n;
+    {
+      oc->nsym[ni] = n;
+      if (!NOEVAL_WANTED)
+      {
+        if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
+          gv(RC_TYPE(vtop->type.t));
+        if (!(vtop->r & VT_LVAL) &&
+            ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST || TCCIR_DECODE_VREG_TYPE(vtop->vr) > 0))
+        {
+          oc->nvalue[ni] = *vtop;
+          oc->nvalue_valid[ni] = 1;
+        }
+      }
+    }
   }
   last_mul.on = 0;
   if (i < OC_MAXARGS)
@@ -1418,7 +1476,8 @@ static void check_stringop(ObjCall *oc)
   int sl;
   const char *s;
 
-  if (!tcc_warn_wanted(warn_stringop_overflow))
+  /* the call's -ffortify check said it already (objsize_call_overflow_said) */
+  if (!tcc_warn_wanted(warn_stringop_overflow) || oc->overflow_seen)
     return;
   switch (oc->kind)
   {
@@ -1678,6 +1737,8 @@ void objsize_call_end(ObjCall *oc, int discarded)
       objsize_nb_watch = 1;
       h.nsym = oc->nsym[0];
       h.nstores = nf->os_stores;
+      h.nvalue = oc->nvalue[0];
+      h.nvalue_valid = oc->nvalue_valid[0];
       h.factor = (unsigned)b;
     }
     else if (oc->size_b && oc->nsym[1] && arg_uconst(oc, oc->size_a - 1, &a) && a < 0x10000)
@@ -1687,6 +1748,8 @@ void objsize_call_end(ObjCall *oc, int discarded)
       objsize_nb_watch = 1;
       h.nsym = oc->nsym[1];
       h.nstores = nf->os_stores;
+      h.nvalue = oc->nvalue[1];
+      h.nvalue_valid = oc->nvalue_valid[1];
       h.factor = (unsigned)a;
     }
     h.dealloc = oc->heap ? (oc->dealloc_tok ? oc->dealloc_tok : -1) : -1;
@@ -1708,6 +1771,20 @@ void objsize_call_end(ObjCall *oc, int discarded)
  * __builtin___memcpy_chk and kin (chk.c): a constant length over a known
  * object size is a sure overflow -- unless the plain function's check (OC,
  * objsize_call_begin_named) already said so */
+/* OC's call is of FSYM, a deprecated / yasc-unsafe function named at LINE:
+   reported with the arguments in (chk.c's implicit sprintf) */
+void objsize_call_dep(ObjCall *oc, Sym *fsym, int line)
+{
+  oc->dep = fsym;
+  oc->dep_line = line;
+}
+
+/* a sure overflow of OC's call was reported by its -ffortify check */
+void objsize_call_overflow_said(ObjCall *oc)
+{
+  oc->overflow_seen = 1;
+}
+
 void objsize_chk_overflow(ObjCall *oc, const char *name, unsigned long long n, unsigned long long size)
 {
   if (oc && oc->overflow_seen)
@@ -1746,13 +1823,13 @@ typedef struct AbPending
 typedef struct AbLoop
 {
   struct AbLoop *prev;
-  unsigned char phase, ok, branchy, step_ok;
+  unsigned char phase, ok, branchy, step_ok, step_branchy, nstep;
   int depth;          /* the inline expansion it is parsed in */
   int ivr;            /* i's vreg */
   Sym *isym;
   long long max;      /* the last value i takes */
   int nstores;        /* stores to i in the body */
-  int ninit;
+  int ninit;          /* variables the init stores to: the last store of each */
   int init_vr[4];
   long long init_val[4];
   unsigned char init_const[4];
@@ -1770,8 +1847,10 @@ static AbLoop *ab_top;
 static struct
 {
   SValue res, a, b;
+  int inc_vr;         /* `x++`: x's vreg, its loaded copy is an operand */
   unsigned char on;
 } ab_add;
+static int ab_inc_vr = -1; /* inc(): the '+' that follows is of x++ */
 
 static int ab_int_local(const SValue *sv)
 {
@@ -1790,17 +1869,73 @@ static int ab_const(const SValue *sv, long long *v)
   return !big;
 }
 
-void objsize_for_begin(void)
+/* V as an integer of type T holds it */
+static long long ab_in_type(long long v, int t)
+{
+  if (IS_BITINT(t))
+    return (long long)bitint_value((uint64_t)v, t);
+  int bt = t & VT_BTYPE, bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_LLONG ? 64 : 32;
+  if (bits == 64)
+    return v;
+  v &= (1LL << bits) - 1;
+  if (!(t & VT_UNSIGNED) && (v >> (bits - 1)))
+    v -= 1LL << bits;
+  return v;
+}
+
+/* the comparison of A and B is unsigned (the usual arithmetic conversions) */
+static int ab_cmp_unsigned(const SValue *a, const SValue *b)
+{
+  int ta = a->type.t, tb = b->type.t;
+  int wa = IS_BITINT(ta) ? BITINT_WIDTH(ta) : (ta & VT_BTYPE) == VT_LLONG ? 64 : 32;
+  int wb = IS_BITINT(tb) ? BITINT_WIDTH(tb) : (tb & VT_BTYPE) == VT_LLONG ? 64 : 32;
+  int ua = (ta & VT_UNSIGNED) && (IS_BITINT(ta) || (ta & VT_BTYPE) == VT_INT || (ta & VT_BTYPE) == VT_LLONG);
+  int ub = (tb & VT_UNSIGNED) && (IS_BITINT(tb) || (tb & VT_BTYPE) == VT_INT || (tb & VT_BTYPE) == VT_LLONG);
+  if (wa != wb)
+    return wa > wb ? ua : ub;
+  return ua || ub;
+}
+
+/* Maximum representable value of integer type T (capped at INT32_MAX). */
+static long long ab_type_max(int t)
+{
+  int bits;
+  if (IS_BITINT(t))
+    bits = BITINT_WIDTH(t);
+  else
+  {
+    int bt = t & VT_BTYPE;
+    bits = bt == VT_BYTE ? 8 : bt == VT_SHORT ? 16 : bt == VT_LLONG ? 64 : 32;
+  }
+  if (!(t & VT_UNSIGNED))
+    bits--;
+  if (bits >= 31)
+    return 0x7fffffff;
+  if (bits <= 0)
+    return 0;
+  return (1LL << bits) - 1;
+}
+
+/* inc(): LV++ is about to add 1 to LV's loaded copy */
+void objsize_ab_inc(const SValue *lv)
+{
+  if (nocode_wanted)
+    return;
+  ab_inc_vr = ab_int_local(lv) ? lv->vr : -1;
+}
+
+int objsize_for_begin(void)
 {
   AbLoop *l;
   if (!tcc_warn_wanted(warn_array_bounds) || NOEVAL_WANTED || pp_expr)
-    return;
+    return 0;
   l = tcc_mallocz(sizeof *l);
   l->prev = ab_top;
   l->phase = AB_INIT;
   l->depth = tcc_state->in_inline_expansion;
   ab_top = l;
   objsize_ab_watch++;
+  return 1;
 }
 
 /* the for statement's next part begins (AB_COND, AB_STEP, AB_BODY) */
@@ -1837,15 +1972,20 @@ void objsize_for_phase(int phase)
       goto out;
     l->ivr = iv->vr;
     l->isym = iv->sym;
-    /* the start: a constant stored to i in the init, at most the last value */
-    for (i = l->ninit - 1; i >= 0; i--)
+    /* the start: the last constant the init stores to i, as i holds it, at
+       most the last value -- compared as the condition does */
+    for (i = 0; i < l->ninit; i++)
       if (l->init_vr[i] == l->ivr)
         break;
-    if (i < 0 || !l->init_const[i] || (c0 = l->init_val[i]) > l->max || l->max > 0x7fffffff || c0 < -0x7fffffff)
+    if (i == l->ninit || !l->init_const[i] || (l->isym->type.t & VT_BTYPE) == VT_BOOL)
+      goto out;
+    c0 = ab_in_type(l->init_val[i], l->isym->type.t);
+    if (c0 > l->max || l->max > ab_type_max(l->isym->type.t) || c0 < -0x7fffffff ||
+        (c0 < 0 && (op == TOK_ULT || op == TOK_ULE || ab_cmp_unsigned(&l->cmp_a, &l->cmp_b))))
       goto out;
     l->ok = 1;
   }
-  else if (phase == AB_BODY && l->ok && !l->step_ok)
+  else if (phase == AB_BODY && l->ok && (!l->step_ok || l->step_branchy))
     l->ok = 0;
 out:
   l->phase = phase;
@@ -1877,8 +2017,12 @@ void objsize_for_end(void)
 void objsize_branch(void)
 {
   for (AbLoop *l = ab_top; l; l = l->prev)
+  {
     if (l->phase == AB_BODY && l->depth == tcc_state->in_inline_expansion)
       l->branchy = 1;
+    else if (l->phase == AB_STEP && l == ab_top && l->depth == tcc_state->in_inline_expansion)
+      l->step_branchy = 1;
+  }
 }
 
 void objsize_branch_stmt(int t)
@@ -1889,32 +2033,34 @@ void objsize_branch_stmt(int t)
 }
 
 /* gen_op is about to apply OP to vtop[-1], vtop (a loop is watched) */
-void objsize_ab_op(int op, int after)
+int objsize_ab_op_begin(AbOpHook *h, int op)
 {
   AbLoop *l = ab_top;
-  static SValue a, b;
-  static int pending_op;
-  if (!l)
-    return;
-  if (!after)
+  if (!l || nocode_wanted)
+    return 0;
+  h->op = 0;
+  if ((l->phase == AB_COND && TOK_ISCOND(op)) || op == '+')
   {
-    pending_op = 0;
-    if ((l->phase == AB_COND && TOK_ISCOND(op)) || op == '+')
-    {
-      a = vtop[-1], b = vtop[0];
-      pending_op = op;
-    }
-    return;
+    h->a = vtop[-1];
+    h->b = vtop[0];
+    h->op = op;
+    h->inc_vr = op == '+' ? ab_inc_vr : -1;
   }
-  if (!pending_op || pending_op != op)
+  ab_inc_vr = -1;
+  return h->op != 0;
+}
+
+void objsize_ab_op_end(const AbOpHook *h, int op)
+{
+  AbLoop *l = ab_top;
+  if (!l || !h->op || h->op != op)
     return;
-  pending_op = 0;
   if (op == '+')
   {
-    ab_add.res = *vtop, ab_add.a = a, ab_add.b = b, ab_add.on = 1;
+    ab_add.res = *vtop, ab_add.a = h->a, ab_add.b = h->b, ab_add.inc_vr = h->inc_vr, ab_add.on = 1;
     return;
   }
-  l->cmp_res = *vtop, l->cmp_a = a, l->cmp_b = b, l->cmp_op = op, l->have_cmp = 1;
+  l->cmp_res = *vtop, l->cmp_a = h->a, l->cmp_b = h->b, l->cmp_op = op, l->have_cmp = 1;
 }
 
 /* vstore: DST was given SRC (a loop is watched) */
@@ -1922,20 +2068,34 @@ void objsize_ab_store(SValue *dst, SValue *src)
 {
   AbLoop *l;
   long long v = 0;
-  if (dst->vr < 0)
+  if (nocode_wanted || dst->vr < 0)
     return;
   for (l = ab_top; l; l = l->prev)
   {
-    if (l->phase == AB_INIT && l == ab_top && l->ninit < 4)
+    if (l->phase == AB_INIT && l == ab_top)
     {
-      l->init_vr[l->ninit] = dst->vr;
-      l->init_const[l->ninit] = ab_const(src, &v);
-      l->init_val[l->ninit] = v;
-      l->ninit++;
+      /* a store to a fifth variable is not kept: that variable is then not
+         i, or i has no start */
+      int n;
+      for (n = 0; n < l->ninit && l->init_vr[n] != dst->vr; n++)
+        ;
+      if (n == 4)
+        continue;
+      l->init_vr[n] = dst->vr;
+      l->init_const[n] = ab_const(src, &v);
+      l->init_val[n] = v;
+      l->ninit += n == l->ninit;
+    }
+    else if (l->phase == AB_COND && l == ab_top)
+    {
+      for (int n = 0; n < l->ninit; n++)
+        if (l->init_vr[n] == dst->vr)
+          l->init_const[n] = 0;
     }
     else if (l->phase == AB_STEP && l == ab_top && dst->vr == l->ivr)
     {
-      /* i++, ++i, i += 1, i = i + 1 */
+      /* i++, ++i, i += 1, i = i + 1: one store, of 1 added to i or to the
+         copy i++ loaded */
       const SValue *o = NULL;
       long long k = 0;
       if (ab_add.on && sv_same(src, &ab_add.res))
@@ -1945,8 +2105,7 @@ void objsize_ab_store(SValue *dst, SValue *src)
         else if (ab_const(&ab_add.a, &k))
           o = &ab_add.b;
       }
-      l->step_ok = !l->step_ok && o && k == 1 &&
-                   (o->vr == l->ivr || TCCIR_DECODE_VREG_TYPE(o->vr) == TCCIR_VREG_TYPE_TEMP);
+      l->step_ok = !l->nstep++ && o && k == 1 && ((ab_int_local(o) && o->vr == l->ivr) || ab_add.inc_vr == l->ivr);
     }
     else if (l->phase == AB_BODY && dst->vr == l->ivr)
       l->nstores++;

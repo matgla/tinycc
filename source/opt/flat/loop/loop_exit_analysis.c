@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -19,38 +29,18 @@
 #include "opt_loop_utils.h"
 
 
-/* Convert signed comparison condition to unsigned equivalent; -1 if not a simple relational. */
-
-int signed_to_unsigned_cond(int cond_token)
+/* The JUMPIF at JI, going to TARGET, ends the loop: it jumps back and its
+ * fall-through leaves.  A forward branch inside the body -- `if (i < 100) goto
+ * x; continue; x: i++;` -- is no exit test. */
+static int loop_jumpif_is_bottom_test(TCCIRState *ir, const IRLoop *loop, int ji, int target)
 {
-  switch (cond_token)
-  {
-  case 0x9c: /* TOK_LT  → TOK_ULT */
-    return 0x92;
-  case 0x9d: /* TOK_GE  → TOK_UGE */
-    return 0x93;
-  case 0x9e: /* TOK_LE  → TOK_ULE */
-    return 0x96;
-  case 0x9f: /* TOK_GT  → TOK_UGT */
-    return 0x97;
-  case 0x94: /* TOK_EQ  - same for signed/unsigned */
-    return 0x94;
-  case 0x95: /* TOK_NE  - same for signed/unsigned */
-    return 0x95;
-  /* Already unsigned conditions — pass through */
-  case 0x92: /* TOK_ULT */
-    return 0x92;
-  case 0x93: /* TOK_UGE */
-    return 0x93;
-  case 0x96: /* TOK_ULE */
-    return 0x96;
-  case 0x97: /* TOK_UGT */
-    return 0x97;
-  default:
-    return -1;
-  }
+  if (target < loop->start_idx || target > ji)
+    return 0;
+  int next = ji + 1;
+  while (next < ir->next_instruction_index && ir->compact_instructions[next].op == TCCIR_OP_NOP)
+    next++;
+  return next > loop->end_idx;
 }
-
 
 int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out_cmp_idx, int *out_jmpif_idx,
                                     int *out_limit, int *out_cond, int *out_exit_target)
@@ -128,7 +118,7 @@ int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out
       }
 
       /* Bottom-tested (rotated): JUMPIF is the back-edge, exit is fall-through; invert cond. */
-      if (jmp_target >= loop->start_idx && jmp_target <= loop->end_idx)
+      if (loop_jumpif_is_bottom_test(ir, loop, ji, jmp_target))
       {
         int exit_target = ji + 1; /* fall-through past the JUMPIF */
         int inv_cond;
@@ -190,6 +180,25 @@ int find_loop_exit_condition(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *out
   return 0;
 }
 
+static int loop_skip_nops(const TCCIRState *ir, int i)
+{
+  while (i >= 0 && i < ir->next_instruction_index && ir->compact_instructions[i].op == TCCIR_OP_NOP)
+    i++;
+  return i;
+}
+
+int loop_is_zero_trip_guard(TCCIRState *ir, int g, int32_t iv_vr, int limit, int cond, int exit_target)
+{
+  if (g < 0 || g + 1 >= ir->next_instruction_index)
+    return 0;
+  IRQuadCompact *cq = &ir->compact_instructions[g];
+  IRQuadCompact *jq = &ir->compact_instructions[g + 1];
+  return cq->op == TCCIR_OP_CMP && jq->op == TCCIR_OP_JUMPIF && !tcc_ir_barrel_shift_at(ir, cq) &&
+         tcc_ir_op_src1_vreg(ir, cq) == iv_vr && tcc_ir_op_src2_is_imm(ir, cq) &&
+         (int)tcc_ir_op_src2_imm(ir, cq) == limit && (int)tcc_ir_op_src1_imm(ir, jq) == cond &&
+         loop_skip_nops(ir, (int)tcc_ir_op_dest_imm(ir, jq)) == loop_skip_nops(ir, exit_target);
+}
+
 /* Trip count for a loop; -1 if not computable. int64_t range avoids signed overflow. */
 int compute_trip_count(int init_val, int limit, int step, int cond_token)
 {
@@ -212,7 +221,16 @@ int compute_trip_count(int init_val, int limit, int step, int cond_token)
   case TOK_GE: /* exit if iv >= limit → loop while iv < limit */
     if (range <= 0)
       return 0;
-    return (int)((range + step - 1) / step);
+    {
+      int64_t trips = (range + step - 1) / step;
+      /* An unsigned counter wraps: when the value that ends the loop is above
+       * UINT32_MAX it lands back below the limit and the loop keeps going
+       * (docs/bugs/loop-trip-count-ignores-unsigned-wrap.md). A signed wrap is
+       * undefined in C, so only the unsigned cases need the check. */
+      if (is_uns && lo + trips * (int64_t)step > (int64_t)UINT32_MAX)
+        return -1;
+      return (int)trips;
+    }
 
   case TOK_UGT:
   case TOK_GT: /* exit if iv > limit → loop while iv <= limit */
@@ -220,7 +238,12 @@ int compute_trip_count(int init_val, int limit, int step, int cond_token)
       return -1; /* iv <= MAX never exits (wraps) */
     if (range < 0)
       return 0;
-    return (int)(range / step + 1);
+    {
+      int64_t trips = range / step + 1;
+      if (is_uns && lo + trips * (int64_t)step > (int64_t)UINT32_MAX)
+        return -1; /* the counted exit value wraps below the limit */
+      return (int)trips;
+    }
 
   case TOK_NE: /* exit if iv != limit: runs once or twice, never (limit - init) trips;
                 * the count depends on whether the test follows the increment */
@@ -252,9 +275,26 @@ int collect_body_instructions(TCCIRState *ir, IRLoop *loop, int iv_vreg, int cmp
     if (i == cmp_idx || i == jmpif_idx)
       continue;
 
-    /* Skip all unconditional jumps (loop structure) */
+    /* The back edge, and a jump to what follows anyway.  Any other one -- the
+     * front end's for loop keeps its step ahead of the body -- means that the
+     * instructions do not run in the order they are collected in. */
     if (q->op == TCCIR_OP_JUMP)
+    {
+      if (i != loop->end_idx)
+      {
+        int next = i + 1, to = (int)tcc_ir_op_dest_imm(ir, q);
+        while (next <= loop->end_idx && ir->compact_instructions[next].op == TCCIR_OP_NOP)
+          next++;
+        while (to >= 0 && to <= loop->end_idx && ir->compact_instructions[to].op == TCCIR_OP_NOP)
+          to++;
+        if (to != next)
+        {
+          LOG_LOOP_OPT("collect_body: REJECTED at [%d] jump out of order", i);
+          return -1;
+        }
+      }
       continue;
+    }
 
     /* Skip IV increment */
     if (i == iv_def_idx)
@@ -390,7 +430,7 @@ int find_loop_exit_condition_op(TCCIRState *ir, IRLoop *loop, int iv_vreg, int *
         *out_exit_target = jmp_target;
         return 1;
       }
-      if (jmp_target >= loop->start_idx && jmp_target <= loop->end_idx)
+      if (loop_jumpif_is_bottom_test(ir, loop, i + 1, jmp_target))
       {
         int exit_target = i + 2;
         int inv_cond;

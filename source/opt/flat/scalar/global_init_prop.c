@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 /* Relocated flat pass, Branch A [A*]; see docs/plan_legacy_flat_ir_ssa_retire.md */
 
@@ -37,6 +47,10 @@ int tcc_ir_opt_global_init_prop(TCCIRState *ir)
     {
       IROperand opnd = tcc_ir_op_get_src1_or_2(ir, q, slot != 0);
       if (!irop_is_sym(opnd) || !opnd.is_lval)
+        continue;
+      /* A _Complex operand names both parts (x86_64 keeps complex constants
+       * in .rodata): folding it to one scalar kept the real part only. */
+      if (opnd.is_complex || irop_is_ldouble(opnd))
         continue;
 
       IRPoolSymref *ref = irop_get_symref_ex(ir, opnd);
@@ -174,7 +188,9 @@ int tcc_ir_opt_global_init_prop(TCCIRState *ir)
               {
                 int tok = deferred ? (int)(tgt_esym->st_name & ~ELF_NAME_DEFERRED) : tok_alloc_const(tname);
                 Sym *tsym = sym_find(tok);
-                if (tsym)
+                /* Ensure the lookup resolved to the global symbol the reloc
+                 * names, not a shadowing parameter in function scope. */
+                if (tsym && tsym->c && elfsym(tsym) == tgt_esym)
                 {
                   /* REL format: addend lives in the data at the reloc offset. */
                   int32_t a32 = 0;
@@ -192,6 +208,8 @@ int tcc_ir_opt_global_init_prop(TCCIRState *ir)
       }
 
       if (reloc_overlap && !reloc_at_off)
+        continue;
+      if (label_diff_pending(sec, off, read_size))
         continue;
 
       IROperand new_opnd;

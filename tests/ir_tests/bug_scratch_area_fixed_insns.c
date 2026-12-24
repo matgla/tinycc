@@ -15,11 +15,19 @@
 
 #include <stdint.h>
 #include <stdio.h>
+
+/* Zig's usize on the 32-bit target this came from: the bitset words hold 32
+ * bits (`/ 32`, `& 31`).  uintptr_t is that on ILP32 only. */
+#if __SIZEOF_POINTER__ == 8
+typedef uint32_t usize32;
+#else
+typedef uintptr_t usize32;
+#endif
 #include <stdbool.h>
 
-struct bitset { uintptr_t bit_length; uintptr_t *masks; };
-struct pool { uintptr_t memory_size; uintptr_t page_count; struct bitset bitmap; uintptr_t used; };
-struct opt_usize { uintptr_t payload; bool is_null; };
+struct bitset { usize32 bit_length; usize32 *masks; };
+struct pool { usize32 memory_size; usize32 page_count; struct bitset bitmap; usize32 used; };
+struct opt_usize { usize32 payload; bool is_null; };
 
 /* No zero guard: the caller's `bits != 0` already decided it. */
 static uint8_t ctz32(uint32_t v)
@@ -29,18 +37,18 @@ static uint8_t ctz32(uint32_t v)
 
 /* TmpMemoryPool.next_bit: the first clear bit in [start, end).  At the first
  * `none` store r0 (result), r1 (pool), r2 (start) and r3 (end) are all live. */
-__attribute__((noinline)) struct opt_usize next_clear_bit(struct pool *p, uintptr_t start, uintptr_t end)
+__attribute__((noinline)) struct opt_usize next_clear_bit(struct pool *p, usize32 start, usize32 end)
 {
   if (start >= end)
     return (struct opt_usize){.is_null = true, .payload = 0xaaaaaaaaul};
-  uintptr_t *masks = p->bitmap.masks;
-  uintptr_t word = start / 32;
-  uintptr_t bits = ~masks[word] & ((uintptr_t)-1 << (start % 32));
+  usize32 *masks = p->bitmap.masks;
+  usize32 word = start / 32;
+  usize32 bits = ~masks[word] & ((usize32)-1 << (start % 32));
   for (;;)
   {
     if (bits != 0)
     {
-      uintptr_t index = word * 32 + ctz32(bits);
+      usize32 index = word * 32 + ctz32(bits);
       if (index < end)
         return (struct opt_usize){.is_null = false, .payload = index};
       return (struct opt_usize){.is_null = true, .payload = 0xaaaaaaaaul};
@@ -52,7 +60,7 @@ __attribute__((noinline)) struct opt_usize next_clear_bit(struct pool *p, uintpt
   }
 }
 
-static void show(struct pool *p, uintptr_t start, uintptr_t end)
+static void show(struct pool *p, usize32 start, usize32 end)
 {
   struct opt_usize r = next_clear_bit(p, start, end);
   if (r.is_null)
@@ -63,7 +71,7 @@ static void show(struct pool *p, uintptr_t start, uintptr_t end)
 
 int main(void)
 {
-  uintptr_t masks[4] = {0xffffffffu, 0x0000ffffu, 0xffffffffu, 0x7fffffffu};
+  usize32 masks[4] = {0xffffffffu, 0x0000ffffu, 0xffffffffu, 0x7fffffffu};
   struct pool p = {.memory_size = 4096, .page_count = 128, .bitmap = {128, masks}, .used = 0};
   show(&p, 0, 128);
   show(&p, 5, 128);

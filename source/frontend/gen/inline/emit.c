@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -30,14 +31,19 @@
 /* Where a symbol starts in its section.  Code symbols carry the Thumb bit in
  * st_value; code is halfword-aligned, so in an executable section bit 0 is
  * only ever that tag.  A data object has no tag and may start at an odd
- * offset (a packed .rodata string): masking it would put it one byte early. */
+ * offset (a packed .rodata string, but also an object merged into .text):
+ * masking its address would put it one byte early, and gc_unreferenced_statics
+ * erases from there — stealing the last byte of the object before it when the
+ * dead size is a multiple of the unit.  Only non-objects get the mask. */
 static addr_t sym_section_addr(TCCState *s, const ElfW(Sym) *e)
 {
   const int shndx = e->st_shndx;
-  const int code = ELFW(ST_TYPE)(e->st_info) == STT_FUNC ||
-                   (shndx > 0 && shndx < s->nb_sections && s->sections[shndx] &&
-                    (s->sections[shndx]->sh_flags & SHF_EXECINSTR));
-  return code ? e->st_value & ~(addr_t)1 : e->st_value;
+  const int type = ELFW(ST_TYPE)(e->st_info);
+  const int code = type != STT_OBJECT &&
+                   (type == STT_FUNC ||
+                    (shndx > 0 && shndx < s->nb_sections && s->sections[shndx] &&
+                     (s->sections[shndx]->sh_flags & SHF_EXECINSTR)));
+  return code ? e->st_value & TCC_CODE_ADDR_MASK : e->st_value;
 }
 
 /* Remove [start, start+size) bytes from `sec`, shifting trailing data
@@ -242,6 +248,31 @@ static void erase_text_range(TCCState *s, Section *sec, addr_t start, addr_t siz
   erase_section_range(s, sec, start, size, 4);
 }
 
+static int late_reopt_body_has_static(TokenString *body)
+{
+  const int *p = tok_str_buf(body);
+  while (*p)
+  {
+    int t;
+    CValue cv;
+    tok_get(&t, &p, &cv);
+    if (t == TOK_STATIC)
+      return 1;
+    if (t == TOK_EOF || t == 0)
+      break;
+  }
+  return 0;
+}
+
+static int late_reopt_has_vla_param(Sym *fn)
+{
+  for (Sym *p = sym_first(fn->type.ref); p; p = p->next)
+    for (CType *t = &p->type; (t->t & VT_BTYPE) == VT_PTR; t = &t->ref->type)
+      if (t->t & VT_VLA)
+        return 1;
+  return 0;
+}
+
 /* End-of-TU re-optimization pass.  Functions whose IR contained a
  * would-be fold of a non-const `static` global blocked by the
  * VT_CONSTANT gate at first compile are marked func_late_reopt.  Now
@@ -288,6 +319,10 @@ void gen_late_reopt_functions(TCCState *s)
      * preserves them when func_late_reopt is set). */
     if (!fn->func_str)
       continue;
+    /* A replay would allocate the block-scope statics again, and has lost
+     * the bound expressions of VLA parameters. */
+    if (late_reopt_body_has_static(fn->func_str) || late_reopt_has_vla_param(sym))
+      continue;
     /* nested functions: token-replay cannot reproduce closure/static-chain
      * semantics.  Skip. */
     if (sym->a.nested_func)
@@ -310,7 +345,7 @@ void gen_late_reopt_functions(TCCState *s)
       /* Erase the original code range so re-emit doesn't leave dead bytes. */
       if (do_compact && esym && esym->st_shndx == late_reopt_sec->sh_num)
       {
-        addr_t old_start = esym->st_value & ~(addr_t)1; /* drop thumb LSB tag */
+        addr_t old_start = esym->st_value & TCC_CODE_ADDR_MASK; /* drop thumb LSB tag */
         addr_t old_size = esym->st_size;
         /* Identical code folding may have pointed other statics at this body
          * (tcc_icf_try_fold): they alias it and follow it to where it is
@@ -323,7 +358,7 @@ void gen_late_reopt_functions(TCCState *s)
         const int nsyms = symtab_section->data_offset / sizeof(ElfW(Sym));
         for (int k = 1; k < nsyms; k++)
           if (k != sym->c && syms[k].st_shndx == late_reopt_sec->sh_num &&
-              ELFW(ST_TYPE)(syms[k].st_info) == STT_FUNC && (syms[k].st_value & ~(addr_t)1) == old_start)
+              ELFW(ST_TYPE)(syms[k].st_info) == STT_FUNC && (syms[k].st_value & TCC_CODE_ADDR_MASK) == old_start)
           {
             if (nalias == alias_cap)
             {
@@ -349,6 +384,8 @@ void gen_late_reopt_functions(TCCState *s)
     tok_str_sys_copy(fn->func_str, compile_ts);
 
     int saved_outer_tok = tok;
+
+    const int saved_outer_yasc = tcc_state->yasc; /* the replay sets its own dialect */
     CValue saved_outer_tokc = tokc;
     Section *saved_text = cur_text_section;
     cur_text_section = late_reopt_sec;
@@ -357,11 +394,14 @@ void gen_late_reopt_functions(TCCState *s)
     int saved_budget = called_once_budget_begin(body_len);
     tccpp_setfile_replay(fn->filename);
     pp_pack_enter(s, fn->pack, saved_pack);
+    OptSnap saved_snap;
+    opt_snap_enter(s, &fn->opts, &saved_snap);
     const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
     begin_macro_kept(compile_ts);
     next();
     gen_function(sym);
     end_macro();
+    opt_snap_leave(s, &saved_snap);
     s->diag_anchor = saved_anchor;
     pp_pack_leave(s, saved_pack);
     called_once_budget_end(saved_budget);
@@ -381,6 +421,8 @@ void gen_late_reopt_functions(TCCState *s)
     }
 
     tok = saved_outer_tok;
+
+    tcc_state->yasc = saved_outer_yasc;
     tokc = saved_outer_tokc;
     cur_text_section = saved_text;
 
@@ -428,8 +470,10 @@ Section *function_text_section(TCCState *s1, Sym *sym)
    * must keep 4-byte alignment. */
   sec->sh_flags = text_section->sh_flags;
   sec->per_function = 1;
-  if (sec->sh_addralign < 4)
-    sec->sh_addralign = 4;
+  /* Only this function's alignment: find_section's pointer-sized default
+   * would spread every function apart, and gen_function raises it to
+   * aligned(N) for a function that asks for more. */
+  sec->sh_addralign = 4;
   return sec;
 }
 
@@ -452,7 +496,7 @@ static void emit_inline_functions(TCCState *s, int owed_only)
       fn = s->inline_fns[i];
       sym = fn->sym;
       if (sym && (sym->type.t & VT_INLINE) && sym->type.ref && sym->type.ref->f.func_alwinl && !sym->a.addrtaken &&
-          !sym->type.ref->f.func_outofline_needed)
+          !sym->a.used && !sym->type.ref->f.func_outofline_needed && !sym->type.ref->f.func_ctor && !sym->type.ref->f.func_dtor)
         continue;
       if (sym && sym->type.ref && (sym->type.ref->f.func_auto_inline || sym->type.ref->f.func_eval_only_inline) &&
           !sym->type.ref->f.func_deferred_inline)
@@ -481,13 +525,14 @@ static void emit_inline_functions(TCCState *s, int owed_only)
         continue;
       if (s->verbose >= 2)
         fprintf(stderr, "[gen_inline] sym=%s sym->c=%d VT_INLINE=%d addrtaken=%d auto_inline=%d\n",
-                sym ? get_tok_str(sym->v & ~SYM_FIELD, NULL) : "<null>", sym ? sym->c : -1,
+                sym ? get_tok_str(sym->v & ~SYM_FIELD, NULL) : "<null>", sym ? (int)sym->c : -1,
                 sym ? !!(sym->type.t & VT_INLINE) : -1, (sym && sym->a.addrtaken) ? 1 : 0,
                 (sym && sym->type.ref && sym->type.ref->f.func_auto_inline) ? 1 : 0);
       if (owed_only && (!sym || !(sym->type.t & VT_INLINE) || !sym->c || !elfsym(sym) ||
                         elfsym(sym)->st_shndx != SHN_UNDEF))
         continue;
-      if (sym && (sym->c || !(sym->type.t & VT_INLINE)))
+      if (sym && (sym->c || sym->a.used || is_pending_alias_target(sym) || !(sym->type.t & VT_INLINE) ||
+                  (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor))))
       {
         /* Skip original va_arg_pack functions - only their clones get compiled */
         if (sym->type.ref && sym->type.ref->f.func_va_arg_pack)
@@ -499,12 +544,22 @@ static void emit_inline_functions(TCCState *s, int owed_only)
         int saved_budget = called_once_budget_begin(fn->func_str->len);
         tccpp_setfile_replay(fn->filename);
         pp_pack_enter(s, fn->pack, saved_pack);
+        OptSnap saved_snap;
+        opt_snap_enter(s, &fn->opts, &saved_snap);
         const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
         begin_macro_kept(fn->func_str);
         next();
-        cur_text_section = function_text_section(s, sym);
+        if (INLINE_RARE(fn, section))
+        {
+          cur_text_section = fn->rare->section;
+          if (cur_text_section->sh_num > bss_section->sh_num)
+            cur_text_section->sh_flags = text_section->sh_flags;
+        }
+        else
+          cur_text_section = function_text_section(s, sym);
         gen_function(sym);
         end_macro(); /* frees the tokens: the next body's ICF scan must not read them */
+        opt_snap_leave(s, &saved_snap);
         s->diag_anchor = saved_anchor;
         tok_str_release_spilled();
         sym_params_release();
@@ -763,7 +818,7 @@ InlineFunc *guard_head_lookup(TCCState *s, Sym *sym)
  * iteration of a loop around the call -- which is why gcc does not inline
  * such functions either.  The frame address would be the caller's.  Both
  * also force a frame pointer on the caller, which loses r7 to allocation. */
-static int body_uses_frame_builtins(TokenString *body)
+int body_uses_frame_builtins(TokenString *body)
 {
   const int *p = tok_str_buf(body), *end = p + body->len;
   while (p < end)
@@ -887,8 +942,11 @@ void free_deferred_functions(TCCState *s)
   }
   dynarray_reset(&s->deferred_fns, &s->nb_deferred_fns); /* frees the entries too */
   for (int i = 0; i < s->nb_deferred_data; i++)
+  {
     if (s->deferred_data[i]->init)
       tok_str_free(s->deferred_data[i]->init);
+    tcc_free(s->deferred_data[i]->pack);
+  }
   dynarray_reset(&s->deferred_data, &s->nb_deferred_data);
   for (int i = 0; i < nb_deferred_scratch; i++)
     tcc_free(deferred_scratch[i]);
@@ -985,7 +1043,8 @@ void prune_unused_statics(TCCState *s)
     node_toks[n] = fn->func_str;
     /* Already compiled (a body kept for re-optimization): what it refers
      * to stays referred to. */
-    root[n] = !(sym->type.t & VT_STATIC) || sym->a.used || (esym && esym->st_shndx != SHN_UNDEF);
+    root[n] = !(sym->type.t & VT_STATIC) || sym->a.used || (esym && esym->st_shndx != SHN_UNDEF) ||
+              (sym->type.ref && (sym->type.ref->f.func_ctor || sym->type.ref->f.func_dtor));
     n++;
   }
   const int tent_base = n;
@@ -1062,6 +1121,28 @@ void prune_unused_statics(TCCState *s)
     mhead[mk] = i;
   }
 
+  /* VLA parameter bounds are saved separately from function bodies
+   * (declarator.c), so statics named only inside them must be kept live. */
+  for (int v = 0; v < s->nb_vla_param_exprs + s->nb_vla_inner_exprs; v++)
+  {
+    const int *p = v < s->nb_vla_param_exprs ? s->vla_param_exprs[v].tokens
+                                             : s->vla_inner_exprs[v - s->nb_vla_param_exprs];
+    if (!p)
+      continue;
+    int prev = 0;
+    while (*p != TOK_EOF && *p != 0) /* a saved block ends with TOK_EOF alone */
+    {
+      int t;
+      CValue cv;
+      tok_get(&t, &p, &cv);
+      if (t >= TOK_IDENT && t - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW)
+        for (int j = head[t - TOK_IDENT]; j >= 0; j = next_same[j])
+          root[j] = 1;
+      if (t != TOK_LINENUM)
+        prev = t;
+    }
+  }
+
   /* Mentions, breadth first from the roots.  A name after '.' or '->' is a
    * member, not a reference -- or a yasc method call. */
   int *work = deferred_alloc(sizeof(int) * (n ? n : 1)), nw = 0;
@@ -1081,8 +1162,10 @@ void prune_unused_statics(TCCState *s)
       int t;
       CValue cv;
       tok_get(&t, &p, &cv);
-      if (t >= TOK_IDENT && t - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW)
-        for (int j = head[t - TOK_IDENT]; j >= 0; j = next_same[j])
+      /* a yasc alias stands for its target, which the body does not spell */
+      for (int u = t, depth = 0; u >= TOK_IDENT && u - TOK_IDENT < ntok && prev != '.' && prev != TOK_ARROW && depth < 16;
+           u = yasc_nb_tok_aliases ? yasc_alias_target_of(u) : 0, depth++)
+        for (int j = head[u - TOK_IDENT]; j >= 0; j = next_same[j])
           if (!live[j])
             live[j] = 1, work[nw++] = j;
       if (mhead && t >= TOK_IDENT && t - TOK_IDENT < ntok && (prev == '.' || prev == TOK_ARROW))
@@ -1341,6 +1424,10 @@ void gc_unreferenced_statics(TCCState *s)
     if (gc_n_ >= 0 && !live[gc_n_])                                                                                    \
       live[gc_n_] = 1, work[nw++] = gc_n_;                                                                             \
   } while (0)
+  for (int k = 0; k < s->nb_gc_keep; k++)
+    for (int i = 0; i < nn; i++)
+      if (nodes[i].sec == s->gc_keep[k].sec && nodes[i].start < s->gc_keep[k].hi && nodes[i].end > s->gc_keep[k].lo)
+        GC_MARK(i);
   for (int r = 0; r < nr; r++)
   {
     if (rel_from[r] < 0)
@@ -1361,6 +1448,12 @@ void gc_unreferenced_statics(TCCState *s)
   for (Sym *g = global_stack; g; g = g->prev)
     if (g->a.used && g->c > 0 && g->c < nsyms && syms[g->c].st_shndx < nsec)
       GC_MARK(gc_node_at(nodes, sec_first, sec_count, syms[g->c].st_shndx, sym_section_addr(s, &syms[g->c])));
+  for (int k = 0; k < s->nb_gc_used_syms; k++)
+  {
+    const int c = s->gc_used_syms[k];
+    if (c < nsyms && syms[c].st_shndx < nsec)
+      GC_MARK(gc_node_at(nodes, sec_first, sec_count, syms[c].st_shndx, sym_section_addr(s, &syms[c])));
+  }
   while (nw)
   {
     int n = work[--nw];
@@ -1485,11 +1578,14 @@ void check_uncompiled_inline_functions(TCCState *s)
     fn->sym = NULL;
     tccpp_setfile_replay(fn->filename);
     pp_pack_enter(s, fn->pack, saved_pack);
+    OptSnap saved_snap;
+    opt_snap_enter(s, &fn->opts, &saved_snap);
     const int saved_anchor = tcc_diag_anchor_enter(s, fn->anchor);
     begin_macro_kept(body);
     next();
     gen_function_check_only(sym);
     end_macro();
+    opt_snap_leave(s, &saved_snap);
     s->diag_anchor = saved_anchor;
     pp_pack_leave(s, saved_pack);
     s->diag_flow_only = 0;
@@ -1541,8 +1637,11 @@ void free_dropped_statics(TCCState *s)
   }
   dynarray_reset(&s->dropped_fns, &s->nb_dropped_fns);
   for (int i = 0; i < s->nb_dropped_data; i++)
+  {
     if (s->dropped_data[i]->init)
       tok_str_free(s->dropped_data[i]->init);
+    tcc_free(s->dropped_data[i]->pack);
+  }
   dynarray_reset(&s->dropped_data, &s->nb_dropped_data);
   if (s->check_scratch)
   {
@@ -1674,11 +1773,12 @@ void gen_deferred_function_bodies(TCCState *s)
      * it a few-callers inline (each site expands it; the copy goes with the
      * last reference). */
     if ((sym->type.t & VT_STATIC) && calls[j] >= 2 && !mentions[j] && !self_calls[j] && !sym->c &&
-        !sym->a.addrtaken && d->body && !is_pending_alias_target(sym) && called_once_body_ok(sym, d->body))
+        !sym->a.addrtaken && !sym->a.used && d->body && !is_pending_alias_target(sym) &&
+        called_once_body_ok(sym, d->body))
       d->call_sites = calls[j];
     int once_ok = TCC_OPT(s, opt_inline_called_once) && (sym->type.t & VT_STATIC) && calls[j] == 1 && !mentions[j] &&
-                  caller[j] != j && !sym->c && !sym->a.addrtaken && d->body && !is_pending_alias_target(sym) &&
-                  called_once_body_ok(sym, d->body);
+                  caller[j] != j && !sym->c && !sym->a.addrtaken && !sym->a.used && d->body &&
+                  !is_pending_alias_target(sym) && called_once_body_ok(sym, d->body);
     /* called_once_body_ok read the parameter list back: give it up before
      * the next one, or this scan holds every deferred function's at once (a
      * high-water mark the Sym pools keep for the rest of the TU). */
@@ -1696,6 +1796,7 @@ void gen_deferred_function_bodies(TCCState *s)
                 : caller[j] == j           ? "self"
                 : sym->c                   ? "emitted"
                 : sym->a.addrtaken         ? "addrtaken"
+                : sym->a.used              ? "used"
                 : is_pending_alias_target(sym) ? "alias-target"
                 : !d->body                 ? "no-body"
                                            : "body-rules",
@@ -1712,8 +1813,11 @@ void gen_deferred_function_bodies(TCCState *s)
     fn->filename = d->filename;
     fn->anchor = d->anchor;
     fn->sym = sym;
+    if (d->section)
+      inline_func_rare(fn)->section = d->section;
     fn->func_str = d->body;
     fn->pack = d->pack;
+    fn->opts = d->opts;
     d->body = NULL;
     d->pack = NULL;
     sym->type.t |= VT_INLINE;

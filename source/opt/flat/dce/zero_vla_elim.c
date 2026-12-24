@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -20,6 +30,25 @@
 #include "opt_loop_utils.h"
 #include "cfg.h"
 #include "licm.h"
+
+static int zve_btype_bytes(int bt)
+{
+  switch (bt)
+  {
+  case IROP_BTYPE_INT8:
+    return 1;
+  case IROP_BTYPE_INT16:
+    return 2;
+  case IROP_BTYPE_INT32:
+  case IROP_BTYPE_FLOAT32:
+    return 4;
+  case IROP_BTYPE_INT64:
+  case IROP_BTYPE_FLOAT64:
+    return 8;
+  default:
+    return 0;
+  }
+}
 
 /* Zero-Size VLA Elimination — drop VLA alloc/save/restore when the VLA is empty. */
 int tcc_ir_opt_zero_vla_elim(TCCIRState *ir)
@@ -60,12 +89,22 @@ int tcc_ir_opt_zero_vla_elim(TCCIRState *ir)
         if (jop == TCCIR_OP_STORE)
         {
           IROperand dest = tcc_ir_op_get_dest(ir, qj);
-          if (irop_get_tag(dest) == IROP_TAG_STACKOFF &&
-              irop_get_stack_offset(dest) == slot)
+          if (irop_get_tag(dest) == IROP_TAG_STACKOFF)
           {
-            if (tcc_ir_op_src1_is_imm(ir, qj) && tcc_ir_op_src1_imm(ir, qj) == 0)
-              size_is_zero = 1;
-            break;
+            int32_t d_off = irop_get_stack_offset(dest);
+            int dw = zve_btype_bytes(irop_get_btype(dest));
+            int sw = zve_btype_bytes(irop_get_btype(size_op));
+            if (d_off == slot)
+            {
+              /* A narrower store leaves upper bytes untouched, so it does not
+               * establish that the whole size slot is zero. */
+              if (dw > 0 && sw > 0 && dw >= sw &&
+                  tcc_ir_op_src1_is_imm(ir, qj) && tcc_ir_op_src1_imm(ir, qj) == 0)
+                size_is_zero = 1;
+              break;
+            }
+            if (dw > 0 && d_off < slot && d_off + dw > slot)
+              break;
           }
         }
 

@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 /* ssa:bounds_iv -- -fsanitize=bounds' check of a[i] (`i <u n`, a trap on the
@@ -147,21 +157,30 @@ static void biv_scan_temps(TCCIRState *ir)
 }
 
 /* VR through copies `T <- V` (ASSIGN or LOAD of a plain read), each T's
-   only definition, made in [from, to): the first register that is not such
-   a copy */
+   only definition, made in [from, to) with its source unchanged through TO:
+   the first register that is not such a copy */
 static int32_t biv_through_copy(TCCIRState *ir, int32_t vr, int from, int to)
 {
+  const int orig_to = to;
   for (int hop = 0; hop < 4; hop++)
   {
     int pos = TCCIR_DECODE_VREG_POSITION(vr);
     if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || pos >= biv_ntemps || biv_tdefs[pos] != 1 ||
         biv_tlast[pos] < from || biv_tlast[pos] >= to)
       return vr;
-    IRQuadCompact *q = &ir->compact_instructions[biv_tlast[pos]];
+    int copy = biv_tlast[pos];
+    IRQuadCompact *q = &ir->compact_instructions[copy];
     IROperand s = tcc_ir_op_get_src1(ir, q);
     if ((q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD) || !biv_plain_vreg(s))
       return vr;
-    vr = irop_get_vreg(s);
+    int32_t next_vr = irop_get_vreg(s);
+    if (biv_count_defs(ir, next_vr, copy + 1, orig_to - 1, NULL) != 0)
+      return vr;
+    for (int j = copy + 1; j <= orig_to; j++)
+      if (ir->compact_instructions[j].is_jump_target && j != from)
+        return vr;
+    vr = next_vr;
+    to = copy;
   }
   return vr;
 }
@@ -235,6 +254,12 @@ static int biv_jumped_to(TCCIRState *ir, int t, int skip)
       return 1;
     if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
       return 1;
+    if (ir->func_has_asm_goto && q->op == TCCIR_OP_INLINE_ASM)
+    {
+      for (int k = 0, tgt; (tgt = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (tgt == t)
+          return 1;
+    }
   }
   return 0;
 }
@@ -256,6 +281,12 @@ static int biv_entered_from_outside(TCCIRState *ir, int start, int end)
     }
     else if (q->op == TCCIR_OP_IJUMP || q->op == TCCIR_OP_SWITCH_TABLE)
       return 1;
+    else if (ir->func_has_asm_goto && q->op == TCCIR_OP_INLINE_ASM)
+    {
+      for (int k = 0, tgt; (tgt = tcc_ir_asm_goto_target(ir, q, k)) >= 0; k++)
+        if (tgt >= start && tgt <= end)
+          return 1;
+    }
   }
   return 0;
 }
@@ -267,6 +298,34 @@ static int biv_same(TCCIRState *ir, IROperand a, IROperand b)
   if (biv_plain_imm(ir, a, &x) && biv_plain_imm(ir, b, &y))
     return x == y;
   return biv_plain_vreg(a) && biv_plain_vreg(b) && irop_get_vreg(a) == irop_get_vreg(b);
+}
+
+/* K holds Y's value in the loop [START, END]: K is Y, or a copy of it -- K's
+ * one definition in the function is `K <- Y`, on the straight line into the
+ * loop (no join between), K's address is never taken, and Y does not change
+ * from the copy to the loop's end.  -fsanitize=bounds checks `a[i]` of
+ * `int a[n]` against such a copy of n made at the function's entry, while
+ * the loop tests n itself. */
+static int biv_holds(TCCIRState *ir, IROperand k, IROperand y, int start, int end)
+{
+  if (biv_same(ir, k, y))
+    return 1;
+  if (!biv_plain_vreg(k) || biv_plain_imm(ir, y, &(int64_t){0}) || !biv_plain_vreg(y))
+    return 0;
+  int32_t kv = irop_get_vreg(k);
+  if (biv_addrtaken(ir, kv))
+    return 0;
+  int d = -1;
+  if (biv_count_defs(ir, kv, 0, ir->next_instruction_index - 1, &d) != 1 || d < 0 || d >= start)
+    return 0;
+  IRQuadCompact *dq = &ir->compact_instructions[d];
+  if ((dq->op != TCCIR_OP_ASSIGN && dq->op != TCCIR_OP_LOAD) || tcc_ir_op_dest_is_lval(ir, dq) ||
+      !biv_same(ir, tcc_ir_op_get_src1(ir, dq), y))
+    return 0;
+  for (int i = d + 1; i <= start; i++)
+    if (ir->compact_instructions[i].is_jump_target && i != start)
+      return 0;
+  return biv_count_defs(ir, irop_get_vreg(y), d + 1, end, NULL) == 0;
 }
 
 /* The CMP before the JUMPIF at J, read as `v TOK y` for the counter V
@@ -397,7 +456,8 @@ static int biv_loop(TCCIRState *ir, IRLoop *loop)
     if (!biv_cmp_of(ir, j, v, start, &k, &tok, &c) || c < start)
       continue;
     int64_t kc;
-    if (!biv_same(ir, k, y) && !(y_const && biv_plain_imm(ir, k, &kc) && kc >= yc && (uint32_t)kc >= (uint32_t)yc))
+    if (!biv_holds(ir, k, y, start, end) &&
+        !(y_const && biv_plain_imm(ir, k, &kc) && kc >= yc && (uint32_t)kc >= (uint32_t)yc))
       continue;
     int verdict = -1;
     switch (tok)

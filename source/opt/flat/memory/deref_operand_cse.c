@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -76,39 +86,6 @@ typedef struct {
   int num_uses;
 } DOCseEntry;
 
-/* Value-read positions only — same set as the GlobalSym pass.  Ops whose src
- * operands are addresses, block descriptors, call bookkeeping or jump targets
- * are excluded: an lvalue there does not denote "load this word".  Note the
- * set deliberately contains nothing that also writes memory, so an entry can
- * never be recorded from an instruction that invalidates it. */
-static int docse_op_reads_values(TccIrOp op)
-{
-  switch (op)
-  {
-    case TCCIR_OP_ADD:
-    case TCCIR_OP_SUB:
-    case TCCIR_OP_MUL:
-    case TCCIR_OP_DIV:
-    case TCCIR_OP_UDIV:
-    case TCCIR_OP_PDIV:
-    case TCCIR_OP_UMOD:
-    case TCCIR_OP_IMOD:
-    case TCCIR_OP_AND:
-    case TCCIR_OP_OR:
-    case TCCIR_OP_XOR:
-    case TCCIR_OP_SHL:
-    case TCCIR_OP_SAR:
-    case TCCIR_OP_SHR:
-    case TCCIR_OP_ROR:
-    case TCCIR_OP_CMP:
-    case TCCIR_OP_TEST_ZERO:
-    case TCCIR_OP_SETIF:
-      return 1;
-    default:
-      return 0;
-  }
-}
-
 /* A read through an address held in a vreg: plain vreg tag, lvalue, and not
  * one of the stack-relative encodings (those name a frame slot, which the
  * stack forwarding passes already track precisely). */
@@ -140,37 +117,10 @@ static int docse_is_temp_deref(IROperand op, int32_t *out_vr)
  * local is a clobber too — it may be the very slot the pointer points at. */
 static int docse_clobbers(TCCIRState *ir, IRQuadCompact *q)
 {
-  switch (q->op)
-  {
-    case TCCIR_OP_FUNCCALLVAL:
-    case TCCIR_OP_FUNCCALLVOID:
-    case TCCIR_OP_STORE:
-    case TCCIR_OP_STORE_INDEXED:
-    case TCCIR_OP_STORE_POSTINC:
-    case TCCIR_OP_LOAD_POSTINC:
-    case TCCIR_OP_BLOCK_COPY:
-    case TCCIR_OP_TRAP:
-    case TCCIR_OP_INLINE_ASM:
-    case TCCIR_OP_ASM_INPUT:
-    case TCCIR_OP_ASM_OUTPUT:
-    case TCCIR_OP_SETJMP:
-    case TCCIR_OP_LONGJMP:
-    case TCCIR_OP_NL_SETJMP:
-    case TCCIR_OP_NL_LONGJMP:
-    case TCCIR_OP_BUILTIN_APPLY:
-    case TCCIR_OP_BUILTIN_APPLY_ARGS:
-    case TCCIR_OP_BUILTIN_RETURN:
-    case TCCIR_OP_VLA_ALLOC:
-      return 1;
-    default:
-      break;
-  }
-  /* Catch-all for any op not named above that writes through an lvalue dest. */
-  if (irop_config[q->op].has_dest)
-  {
-    if (tcc_ir_op_dest_is_lval(ir, q))
-      return 1;
-  }
+  if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_LOAD_POSTINC || ir_opt_op_clobbers_non_store(q->op))
+    return 1;
+  if (irop_config[q->op].has_dest && tcc_ir_op_dest_is_lval(ir, q))
+    return 1;
   return 0;
 }
 
@@ -392,7 +342,7 @@ int tcc_ir_opt_deref_operand_cse(TCCIRState *ir)
       continue; /* never record a read from an instruction that invalidates it */
     }
 
-    if (docse_op_reads_values(q->op))
+    if (ir_opt_op_reads_alu_values(q->op))
     {
       if (irop_config[q->op].has_src1)
         docse_record(ir, entries, &num_entries, tcc_ir_op_get_src1(ir, q), i, 0);

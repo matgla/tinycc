@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -40,4 +50,31 @@ int ir_xform_range_preserves_memory(TCCIRState *ir, int lo, int hi)
   return ir_range_safe(ir, lo, hi,
                        IR_HZ_ALL & ~(IR_HZ_MEM_READ | IR_HZ_SRC_LVAL | IR_HZ_FLAGS_SET | IR_HZ_FLAGS_READ |
                                      IR_HZ_CALL_PARAM | IR_HZ_CALL_SEQ | IR_HZ_UPDATES_SRC | IR_HZ_HINT));
+}
+
+int ir_xform_indexed_operands_hold(TCCIRState *ir, int from_idx, int to_idx,
+                                   int32_t vr1, int32_t vr2)
+{
+  if (!ir_xform_same_block(ir, from_idx, to_idx))
+    return 0;
+  int check_mem = ((vr1 >= 0 && tcc_ir_vreg_flag_addrtaken_get(ir, vr1)) ||
+                   (vr2 >= 0 && tcc_ir_vreg_flag_addrtaken_get(ir, vr2)));
+  for (int j = from_idx + 1; j < to_idx; j++) {
+    IRQuadCompact *bq = &ir->compact_instructions[j];
+    if (bq->op == TCCIR_OP_NOP)
+      continue;
+    if (bq->op != TCCIR_OP_STORE_INDEXED && bq->op != TCCIR_OP_STORE_POSTINC &&
+        !(bq->op == TCCIR_OP_STORE && tcc_ir_op_dest_is_lval(ir, bq) && !tcc_ir_op_dest_is_local(ir, bq)) &&
+        tcc_ir_op_dest_has_vreg(ir, bq)) {
+      int32_t dvr = tcc_ir_op_dest_vreg(ir, bq);
+      if ((vr1 >= 0 && dvr == vr1) || (vr2 >= 0 && dvr == vr2))
+        return 0;
+    }
+    if (check_mem &&
+        (ir_op_has(bq->op, IR_HZ_CALL | IR_HZ_ASM | IR_HZ_MEM_WRITE | IR_HZ_CHAIN | IR_HZ_NONLOCAL) ||
+         bq->op == TCCIR_OP_STORE_INDEXED || bq->op == TCCIR_OP_STORE_POSTINC ||
+         (bq->op == TCCIR_OP_STORE && !tcc_ir_op_dest_is_local(ir, bq))))
+      return 0;
+  }
+  return 1;
 }

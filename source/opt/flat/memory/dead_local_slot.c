@@ -5,7 +5,17 @@
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License as published by the Free Software Foundation.
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
 #define USING_GLOBALS
@@ -38,7 +48,7 @@ static int dls_writecall_is_volatile(TCCIRState *ir, int call_idx, IROperand p0)
     return 1;
   /* PARAM1 is an address only for memcpy/memmove (memset's is the fill value). */
   callee = tcc_ir_op_src1_sym(ir, &ir->compact_instructions[call_idx]);
-  return callee && ir_opt_is_memcpy_or_memmove_name(get_tok_str(callee->v, NULL)) &&
+  return callee && ir_opt_is_memcpy_or_memmove_name(ir_opt_helper_table_name(callee)) &&
          ir_opt_get_call_param_operand(ir, call_idx, 1, &p1) && tcc_ir_access_is_volatile(ir, p1);
 }
 
@@ -224,6 +234,22 @@ typedef struct DlsLive
   int n, cap;
 } DlsLive;
 
+static void dls_live_add(DlsLive *l, int off, int width, int pos);
+
+/* The bytes an address derived from `slot` may reach: the whole object around
+ * it, since `&a[3] - k` points below the slot the address was taken from.  Both
+ * ends are open when the frame records no object there. */
+static void dls_slot_object(TCCIRState *ir, int slot, int *lo, int *hi)
+{
+  if (!tcc_ir_frame_addr_extent(ir, slot, lo, hi))
+  {
+    *lo = -(1 << 28);
+    *hi = 1 << 28;
+  }
+  else if (*hi == INT_MAX)
+    *hi = 1 << 28;
+}
+
 static void dls_live_add(DlsLive *l, int off, int width, int pos)
 {
   if (l->n >= l->cap)
@@ -297,7 +323,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
     Sym *callee = tcc_ir_op_src1_sym(ir, q);
     if (!callee)
       continue;
-    const char *name = get_tok_str(callee->v, NULL);
+    const char *name = ir_opt_helper_table_name(callee);
     if (!name)
       continue;
     int sz_at_2 = -1;
@@ -512,7 +538,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
       if (sw <= 0)
         sw = irop_is_64bit(op) ? 8 : 4;
       if (op.is_complex)
-        sw *= 2;
+        sw *= irop_complex_mul(op);
       if (slr_count >= slr_cap)
       {
         slr_cap *= 2;
@@ -838,7 +864,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
             if (w <= 0)
               w = irop_is_64bit(op) ? 8 : 4;
             if (op.is_complex)
-              w *= 2;
+              w *= irop_complex_mul(op);
             dls_live_add(&lv, foff, w, i);
           }
         }
@@ -870,7 +896,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
           w = irop_is_64bit(op) ? 8 : 4;
         /* _Complex T touches 2 * sizeof(T) consecutive bytes (both halves). */
         if (op.is_complex)
-          w *= 2;
+          w *= irop_complex_mul(op);
         dls_live_add(&lv, off, w, i);
       }
     }
@@ -927,7 +953,11 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         if (TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP && dls_vreg_frame_off(ir, dls_tdefs, vr, i, &foff))
           dls_live_add(&lv, foff, sz, i);
         else if (slot != VR_SLOT_AMBIG)
-          dls_live_add(&lv, slot, 1 << 28, i);
+        {
+          int lo, hi;
+          dls_slot_object(ir, slot, &lo, &hi);
+          dls_live_add(&lv, lo, hi - lo, i);
+        }
         else
           dls_live_add(&lv, -(1 << 28), 1 << 29, i);
       }
@@ -943,8 +973,19 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
       if (call < 0)
         continue;
       IROperand a = tcc_ir_op_get_src1(ir, &ir->compact_instructions[i]);
+      /* An lval TEMP is a deref (its value, not an address), and an lval
+         * StackLoc operand is a read of that slot: neither is the address
+         * the use scan accepted as a tame no-escape use.  An lval VAR/PARAM
+         * is the address loaded from its home -- exactly the form the use
+         * scan marks tame -- so fall through to the vreg_slot lookup below
+         * and record the read; skipping it left the stores dead. */
       if (a.is_lval)
-        continue;
+      {
+        int avr = irop_get_vreg(a);
+        if (avr == -1 || (TCCIR_DECODE_VREG_TYPE(avr) != TCCIR_VREG_TYPE_VAR &&
+                          TCCIR_DECODE_VREG_TYPE(avr) != TCCIR_VREG_TYPE_PARAM))
+          continue;
+      }
       if (irop_get_tag(a) == IROP_TAG_STACKOFF && irop_is_local(a) && irop_get_vreg(a) == -1)
         foff = irop_get_stack_offset(a);
       else if ((vr = irop_get_vreg(a)) != -1 && TCCIR_DECODE_VREG_TYPE(vr) == TCCIR_VREG_TYPE_TEMP &&
@@ -958,11 +999,14 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         if (slot == VR_SLOT_AMBIG)
           dls_live_add(&lv, -(1 << 28), 1 << 29, call);
         else
-          dls_live_add(&lv, slot, 1 << 28, call);
+        {
+          dls_slot_object(ir, slot, &lo, &hi);
+          dls_live_add(&lv, lo, hi - lo, call);
+        }
         continue;
       }
-      if (tcc_ir_frame_object_at(ir, foff, &lo, &hi))
-        dls_live_add(&lv, lo, hi - lo, call);
+      if (tcc_ir_frame_addr_extent(ir, foff, &lo, &hi))
+        dls_live_add(&lv, lo, hi == INT_MAX ? 1 << 28 : hi - lo, call);
       else
         dls_live_add(&lv, foff, 1 << 28, call);
     }
@@ -1021,7 +1065,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
         continue;
     }
     if (dest.is_complex)
-      width *= 2;
+      width *= irop_complex_mul(dest);
     /* Position-aware liveness: only reads after this STORE make it live; with a back-edge any overlapping read keeps it (a read may execute after the store). */
     int alive = 0;
     for (int k = 0; k < lv.n; k++)
@@ -1063,7 +1107,7 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
     if (width <= 0)
       continue;
     if (dest.is_complex)
-      width *= 2;
+      width *= irop_complex_mul(dest);
     if (dls_nontame_overlaps(&ts, has_unknown_deref, foff, width))
       continue;
     int alive = 0;
@@ -1102,28 +1146,31 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
     int tidx = dls_tame_find(&ts, slot);
     if (tidx < 0 || !ts.ok[tidx])
       continue;
-    int slot_end = ts.end[tidx];
+    /* The index may be negative or reach past the next slot's address: the
+     * whole object counts. */
+    int lo, hi;
+    dls_slot_object(ir, slot, &lo, &hi);
     /* No non-tame deref through a different slot may reach into S's bytes. */
-    if (dls_nontame_overlaps(&ts, has_unknown_deref, slot, slot_end - slot))
+    if (dls_nontame_overlaps(&ts, has_unknown_deref, lo, hi - lo))
       continue;
-    /* Whole-slot liveness: any later read in [slot, slot_end)? */
+    /* Whole-object liveness: any later read in [lo, hi)? */
     int alive = 0;
     for (int k = 0; k < lv.n; k++)
       if ((dls_has_backedge || lv.r[k].pos > i) &&
-          lv.r[k].off < slot_end && lv.r[k].off + lv.r[k].width > slot)
+          lv.r[k].off < hi && lv.r[k].off + lv.r[k].width > lo)
       {
         alive = 1;
         break;
       }
     if (alive)
       continue;
-    LOG_IR_GEN("DEAD LOCAL SLOT: nop STORE_INDEXED via vreg at i=%d (slot=%d end=%d)", i, slot, slot_end);
+    LOG_IR_GEN("DEAD LOCAL SLOT: nop STORE_INDEXED via vreg at i=%d (slot=%d lo=%d hi=%d)", i, slot, lo, hi);
     q->op = TCCIR_OP_NOP;
     changes++;
   }
 
   /* BLOCK_COPY dead-store elim: the copy into [base, base+size) is dead if nothing reads those bytes (no later StackLoc read, no overlapping non-tame deref). */
-  if (!has_unknown_deref)
+  if (!any_nontame)
   for (int i = 0; i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
@@ -1240,10 +1287,14 @@ int tcc_ir_opt_dead_local_slot_elim(TCCIRState *ir)
       int tidx = dls_tame_find(&ts, slot);
       if (tidx < 0 || !ts.ok[tidx])
         continue;
-      /* Whole-slot check: any live range whose end exceeds slot, read after this call?  (Wide reads may start below slot and extend across it.) */
+      /* The call writes upward from PARAM0: from its offset when that is
+       * constant, else from anywhere in the object (`&a[3] - k`). */
+      int lo, hi;
+      if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_TEMP || !dls_vreg_frame_off(ir, dls_tdefs, vr, i, &lo))
+        dls_slot_object(ir, slot, &lo, &hi);
       int alive = 0;
       for (int k = 0; k < lv.n; k++)
-        if ((dls_has_backedge || lv.r[k].pos > i) && lv.r[k].off + lv.r[k].width > slot)
+        if ((dls_has_backedge || lv.r[k].pos > i) && lv.r[k].off + lv.r[k].width > lo)
         {
           alive = 1;
           break;

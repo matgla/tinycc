@@ -1,0 +1,1 @@
+[compile-error bit-field extends past the end of the register]

@@ -2,6 +2,7 @@
  *  TCC - Tiny C Compiler
  *
  *  Copyright (c) 2001-2004 Fabrice Bellard
+ *  Copyright (c) 2025-2026 Mateusz Stadnik (modified for YasCC)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -30,8 +31,34 @@
    i.e. "({)}" is accepted.  */
 int skip_save_stop_semicolon;
 
+/* Saved tokens nothing else holds yet, the newest first: a block being saved,
+   or one read before it is stored.  An error leaves them here, for
+   save_function_body or the end of the unit to take. */
+static TokenString *blocks_held;
+
+void saved_block_hold(TokenString *s)
+{
+  s->prev = blocks_held;
+  blocks_held = s;
+}
+
+TokenString *saved_block_take(void)
+{
+  TokenString *s = blocks_held;
+  if (s)
+    blocks_held = s->prev, s->prev = NULL;
+  return s;
+}
+
+void saved_blocks_drop(void)
+{
+  while (blocks_held)
+    tok_str_free(saved_block_take());
+}
+
 void skip_or_save_block(TokenString **str)
 {
+  TokenString *s = NULL;
   int braces = tok == '{';
   int level = 0;
   /* While recording (str != NULL), redirect #pragma pack directives consumed by
@@ -40,10 +67,22 @@ void skip_or_save_block(TokenString **str)
      during replay, so the pack state must travel with the tokens. */
   TokenString *saved_capture = pp_pragma_capture;
   if (str)
-    *str = tok_str_alloc();
-  pp_pragma_capture = str ? *str : saved_capture;
+  {
+    *str = NULL;
+    s = tok_str_alloc();
+    saved_block_hold(s);
+  }
+  pp_pragma_capture = str ? s : saved_capture;
+  if (str && tcc_state->fp_contract_pragma_seen)
+  {
+    /* #pragma STDC FP_CONTRACT: the state this block was saved under goes
+       with it -- it is parsed later, after the file may have changed it. */
+    CValue cv;
+    cv.i = ((unsigned)TCC_PCH_REPLAY_FP_CONTRACT << 16) | tcc_state->fp_contract_on;
+    tok_str_add2(s, TOK_PACK_REPLAY, &cv);
+  }
 
-  int recorded_len = 0, sys = 0;
+  int recorded_len = 0, sys = 0, prev = 0;
 
   while (1)
   {
@@ -57,8 +96,8 @@ void skip_or_save_block(TokenString **str)
          error at, which the declaration's parse then reads */
       if (str)
       {
-        tok_str_add_tok(*str);
-        recorded_len = (*str)->len;
+        tok_str_add_tok(s);
+        recorded_len = s->len;
       }
       break;
     }
@@ -74,12 +113,6 @@ void skip_or_save_block(TokenString **str)
       if (str || level > 0)
       {
         pp_pragma_capture = saved_capture;
-        if (str)
-        {
-          /* the error leaves the caller: nothing else holds the tokens */
-          tok_str_free(*str);
-          *str = NULL;
-        }
         tcc_error("unexpected end of file");
       }
       else
@@ -89,9 +122,18 @@ void skip_or_save_block(TokenString **str)
     {
       /* where a system header's macro put its tokens (tccpp.c) */
       if (sys || tok_macro_stack())
-        sys = tok_str_sys_save(*str, sys);
-      tok_str_add_tok(*str);
-      recorded_len = (*str)->len;
+        sys = tok_str_sys_save(s, sys);
+      tok_str_add_tok(s);
+      recorded_len = s->len;
+    }
+    if (str && braces && level == 1 && t == '}' && tcc_state->save_body_jmp)
+    {
+      /* A function body being saved: the option state at its closing brace,
+       * before next() reads the look-ahead token past '}' (and any
+       * #pragma comment(option) between it and the next token).  Pragmas
+       * inside the body have run by now, so this is the state its replay
+       * must start from. */
+      opt_snap_take(tcc_state, &tcc_state->save_body_opts);
     }
     next();
     /* A braced block counts its braces only: a stray ')' or ']' in a body
@@ -107,6 +149,18 @@ void skip_or_save_block(TokenString **str)
       if (level == 0 && braces && t == '}')
         break;
     }
+    /* @assert(EXPR), or an alias of it: EXPR as it is written here and the
+       NDEBUG here go with the tokens (builtin/misc.c yasc_assert_save) */
+    if (str && yasc_assert_call(t, prev))
+    {
+      tok_str_add_tok(s); /* '(' */
+      if (!braces)
+        level++;
+      yasc_assert_save(s);
+      recorded_len = s->len;
+      t = '(';
+    }
+    prev = t;
   }
   pp_pragma_capture = saved_capture;
   if (str)
@@ -116,31 +170,220 @@ void skip_or_save_block(TokenString **str)
        between with capture still on.  Those directives are outside the saved
        tokens: apply them now, in file order, and drop them from the stream.
        Left in, `f(){...} #pragma pack(1) struct S {...};` laid S out unpacked
-       and replayed pack(1) whenever f's body was. */
-    if ((*str)->len > recorded_len)
+       and replayed pack(1) whenever f's body was.
+       While a function body is being saved (save_body_jmp set), keep only
+       the pack markers in the stream instead (see below): applying a
+       directive such as #pragma pack(pop) now, before the body's own
+       captured directives, and then applying those on the immediate replay
+       (or in save_function_body when the body is not compiled now) leaves
+       the live pack stack in the body's state, not the state after the
+       directive.  In the stream they are applied after the body's
+       directives, in source order, and save_function_body's !compiled_now
+       flush (or the caller's replay) still reaches following declarations. */
+    if (s->len > recorded_len && !tcc_state->save_body_jmp)
     {
-      const int *buf = tok_str_buf(*str);
-      pp_apply_pack_replays(tcc_state, buf + recorded_len, buf + (*str)->len);
-      (*str)->len = recorded_len;
+      const int *buf = tok_str_buf(s);
+      pp_apply_pack_replays(tcc_state, buf + recorded_len, buf + s->len);
+      s->len = recorded_len;
     }
-    tok_str_add(*str, TOK_EOF);
+    else if (s->len > recorded_len)
+    {
+      /* A function body being saved (save_body_jmp set): keep only the
+         PACK_* markers in the stream, in place, and apply the other kinds
+         now, as above.  Pack markers must follow the body's own captured
+         directives -- applying a #pragma pack(pop) now, before the body's
+         push is applied on replay (or in save_function_body when the body
+         is not compiled now), leaves the live stack in the body's state,
+         not the state after the directive.  The other kinds keep the old
+         behaviour: their state is not ordered against the body's (an
+         FP_CONTRACT marker's effect on following functions depends on it
+         being applied at the save, and a c_begin/c_end marker was already
+         applied when read). */
+      int *buf = (int *)tok_str_buf(s);
+      const int *p = buf + recorded_len;
+      const int *end = buf + s->len;
+      int *dst = buf + recorded_len;
+      while (p < end)
+      {
+        const int *start = p;
+        int t;
+        CValue cv;
+        tok_get(&t, &p, &cv);
+        if (t == TOK_PACK_REPLAY && (cv.i >> 16) >= TCC_PCH_REPLAY_PACK_SET &&
+            (cv.i >> 16) <= TCC_PCH_REPLAY_PACK_PUSH_DUP)
+        {
+          for (const int *q = start; q < p; q++)
+            *dst++ = *q;
+        }
+        else if (t == TOK_PACK_REPLAY && (cv.i >> 16) != TCC_PCH_REPLAY_ERROR &&
+                 !((cv.i >> 16) == TCC_PCH_REPLAY_YASC && (cv.i & 2)))
+        {
+          pp_apply_pack_replay(tcc_state, cv.i);
+        }
+      }
+      s->len = dst - buf;
+    }
+    tok_str_add(s, TOK_EOF);
     /* A saved block is complete: give back the doubling slack.  At -O2 every
        function body of the TU waits here as tokens until the end of the TU,
        a quarter of it unused capacity on average. */
-    if ((*str)->allocated_len > (*str)->len)
+    if (s->allocated_len > s->len)
     {
-      (*str)->data.str = tcc_realloc((*str)->data.str, (*str)->len * sizeof(int));
-      (*str)->allocated_len = (*str)->len;
+      s->data.str = tcc_realloc(s->data.str, s->len * sizeof(int));
+      s->allocated_len = s->len;
     }
+    *str = saved_block_take();
   }
 }
 
 #define EXPR_CONST 1
 #define EXPR_ANY 2
 
+int init_self_lo, init_self_hi, init_self_tok, init_self_vreg = -1, init_self_on, init_self_depth;
+
+/* the enclosing initializers' states (a statement expression or a compound
+   literal inside one); past the last, nothing is checked */
+static struct
+{
+  int lo, hi, tok, vreg, on;
+} init_self_saved[16];
+
+void init_self_push(int addr, int size, int tok, int vreg)
+{
+  if (init_self_depth < (int)(sizeof init_self_saved / sizeof *init_self_saved))
+  {
+    init_self_saved[init_self_depth].lo = init_self_lo;
+    init_self_saved[init_self_depth].hi = init_self_hi;
+    init_self_saved[init_self_depth].tok = init_self_tok;
+    init_self_saved[init_self_depth].vreg = init_self_vreg;
+    init_self_saved[init_self_depth].on = init_self_on;
+  }
+  else
+    size = 0;
+  init_self_depth++;
+  init_self_on = 0;
+  init_self_lo = addr, init_self_hi = addr + size, init_self_tok = tok, init_self_vreg = vreg;
+}
+
+void init_self_pop(void)
+{
+  if (--init_self_depth < (int)(sizeof init_self_saved / sizeof *init_self_saved))
+  {
+    init_self_lo = init_self_saved[init_self_depth].lo;
+    init_self_hi = init_self_saved[init_self_depth].hi;
+    init_self_tok = init_self_saved[init_self_depth].tok;
+    init_self_vreg = init_self_saved[init_self_depth].vreg;
+    init_self_on = init_self_saved[init_self_depth].on;
+  }
+  else
+    init_self_on = 0, init_self_lo = init_self_hi = 0;
+}
+
+/* The initializer of the local in [init_self_lo, init_self_hi) reads it:
+   `int x = x + 1;`, `u = { .a = v, .b = -u.b }` (that member is not set yet,
+   and the order the elements are evaluated in is unspecified).  Once per
+   declaration.  yasc enforces initialization: there, -Wlifetime. */
+static void init_self_read(void)
+{
+  const char *name = get_tok_str(init_self_tok, NULL);
+  init_self_on = 0;
+  init_self_hi = init_self_lo; /* once */
+  if (tcc_state->yasc && tcc_ir_lt_active())
+    tcc_warning_c(warn_lifetime)("'%s' is used uninitialized: read in its own initializer", name);
+  else
+    tcc_warning_c(warn_uninitialized)("'%s' is used uninitialized: read in its own initializer", name);
+}
+
+/* SV is the variable being initialized, or a part of it, as an lvalue (not
+   an array: that is its address) */
+static int init_self_in(const SValue *sv)
+{
+  /* a scalar register candidate has no slot of its own (its offset is the
+     frame's top, shared): it is its vreg */
+  if (init_self_vreg >= 0)
+    return sv->vr == init_self_vreg;
+  /* another variable's vreg is never this one, whatever its offset */
+  if (sv->vr >= 0 && TCCIR_DECODE_VREG_TYPE(sv->vr) == TCCIR_VREG_TYPE_VAR)
+    return 0;
+  const long long o = (long long)sv->c.i; /* c.i is unsigned: frame offsets are negative */
+  return o >= init_self_lo && o < init_self_hi;
+}
+
+static int init_self_lvalue(const SValue *sv)
+{
+  return init_self_on && !nocode_wanted && (sv->r & (VT_VALMASK | VT_LVAL)) == (VT_LOCAL | VT_LVAL) &&
+         !(sv->type.t & (VT_ARRAY | VT_VLA)) && init_self_in(sv);
+}
+
+/* Vregs holding an address inside the variable: a member access computes
+   &v + offset into a temporary and loads through it.  A few at a time,
+   cleared per initializer element (parse_init_elem). */
+static int init_self_ptr[8], init_self_nptr;
+
+static int init_self_is_ptr(const SValue *sv)
+{
+  int i;
+  if ((sv->r & VT_VALMASK) >= VT_CONST || sv->vr < 0)
+    return 0;
+  for (i = 0; i < init_self_nptr; i++)
+    if (init_self_ptr[i] == sv->vr)
+      return 1;
+  return 0;
+}
+
+/* SV is the variable's address, or a vreg holding one */
+static int init_self_addr(const SValue *sv)
+{
+  if (sv->r & VT_LVAL)
+    return 0;
+  if ((sv->r & VT_VALMASK) == VT_LOCAL)
+    return init_self_in(sv);
+  return init_self_is_ptr(sv);
+}
+
+/* An IR instruction emitted while the initializer expression is parsed: an
+   operand read from the variable (directly, or through an address of it
+   computed into a vreg) is reported; such an address is followed. */
+void init_self_ir(int op, const SValue *src1, const SValue *src2, const SValue *dest)
+{
+  if (nocode_wanted & ~0x20000000)
+    return;
+  if ((src1 && (init_self_lvalue(src1) || ((src1->r & VT_LVAL) && init_self_is_ptr(src1)))) ||
+      (src2 && (init_self_lvalue(src2) || ((src2->r & VT_LVAL) && init_self_is_ptr(src2)))))
+  {
+    init_self_read();
+    return;
+  }
+  /* A store into the variable initializes it (for scalars, disable the check). */
+  if (op == TCCIR_OP_STORE && dest && init_self_lvalue(dest) && init_self_vreg >= 0)
+  {
+    init_self_on = 0;
+    return;
+  }
+  if (dest && dest->vr >= 0 && !(dest->r & VT_LVAL) &&
+      (op == TCCIR_OP_LEA || op == TCCIR_OP_ASSIGN || op == TCCIR_OP_ADD || op == TCCIR_OP_SUB) &&
+      ((src1 && init_self_addr(src1)) || (op == TCCIR_OP_ADD && src2 && init_self_addr(src2))))
+  {
+    if (init_self_nptr < (int)(sizeof init_self_ptr / sizeof *init_self_ptr))
+      init_self_ptr[init_self_nptr++] = dest->vr;
+  }
+}
+
+/* the value of an initializer element is the variable itself */
+static void init_self_value(void)
+{
+  if (init_self_lvalue(vtop) || ((vtop->r & VT_LVAL) && !(vtop->type.t & (VT_ARRAY | VT_VLA)) && init_self_is_ptr(vtop)))
+    init_self_read();
+}
+
 void parse_init_elem(int expr_type)
 {
   int saved_global_expr;
+  /* an IR operand read from the variable is reported while its own
+     initializer expression is parsed (init_self_ir) -- not while the value
+     is stored (a range designator's copy, a bit-field's read-modify-write) */
+  init_self_on = init_self_hi > init_self_lo;
+  init_self_nptr = 0;
   switch (expr_type)
   {
   case EXPR_CONST:
@@ -172,6 +415,12 @@ void parse_init_elem(int expr_type)
       expr_eq();
     break;
   }
+  /* `int x = x;`, `struct S s = s;`: the value itself is the variable */
+  if (init_self_on)
+    init_self_value();
+  /* off again: an initializer met inside this one's expression (a statement
+     expression's, a compound literal) brings it back (init_self_pop) */
+  init_self_on = 0;
 }
 
 #if 1
@@ -184,10 +433,86 @@ void init_assert(init_params *p, int offset)
 #define init_assert(sec, offset)
 #endif
 
+/* Keep the probe buffer of decl_init_template in step with a write that does
+ * not go through init_putv: clear [c, c+size), or (copy) copy it from `from`. */
+static void const_probe_range(init_params *p, unsigned long c, int size, int copy, unsigned long from)
+{
+  int rel = (int)c - p->const_probe_base;
+  int src = copy ? (int)from - p->const_probe_base : 0;
+  if (rel < 0 || size < 0 || rel + size > p->const_probe_size || src < 0 || src + size > p->const_probe_size)
+    p->const_probe_failed = 1;
+  else if (!copy)
+    memset(p->const_probe_data + rel, 0, size);
+  else
+    memcpy(p->const_probe_data + rel, p->const_probe_data + src, size);
+}
+
+/* Call memset with dest, the fill byte and the count on the value stack, and
+   pop them. */
+static void call_memset(void)
+{
+  SValue src1;
+  SValue dest;
+
+  svalue_init(&src1);
+  src1.vr = -1;
+  const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
+  /* __aeabi_memset(dest, n, c) on ARM EABI; memset(dest, c, n) elsewhere.
+   * TOK_memset maps to __aeabi_memset when TCC_ARM_EABI is defined.
+   * Stack is: dest, c, n */
+#ifdef TCC_ARM_EABI
+#define INIT_PUTZ_C_IDX 2
+#define INIT_PUTZ_N_IDX 1
+#else
+#define INIT_PUTZ_C_IDX 1
+#define INIT_PUTZ_N_IDX 2
+#endif
+  src1.r = VT_CONST;
+  src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
+  LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
+              TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-2].r, vtop[-2].vr);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-2], &src1, NULL);
+  src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_C_IDX);
+  LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
+              TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-1].r, vtop[-1].vr);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-1], &src1, NULL);
+  src1.c.i = TCCIR_ENCODE_PARAM(call_id, INIT_PUTZ_N_IDX);
+  LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
+              TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[0].r, vtop[0].vr);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[0], &src1, NULL);
+
+  vpush_helper_func(TOK_memset);
+  svalue_init(&dest);
+  dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
+  dest.type.t = vtop[-3].type.t;
+  dest.r = 0;
+  SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 3);
+  tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, &dest);
+  vtop -= 4;
+}
+
+/* Zero a run of `size` bytes (on the value stack) whose address the frame slot
+   `slot` holds: `int a[n] = {};`. */
+void init_vla_zero(const CType *type, int slot)
+{
+  int align;
+
+  if (!tcc_state->ir)
+    return;
+  vset(&char_pointer_type, VT_LOCAL | VT_LVAL, slot);
+  gv(RC_INT);
+  vpushi(0);
+  vpush_type_size((CType *)type, &align);
+  call_memset();
+}
+
 /* put zeros for variable based init */
 void init_putz(init_params *p, unsigned long c, int size)
 {
   init_assert(p, c + size);
+  /* the .rodata template of a local array (const_probe): an override clears */
+  if (p->const_probe)
+    const_probe_range(p, c, size, 0, 0);
   if (p->sec)
   {
     /* nothing to do because globals are already set to zero */
@@ -208,6 +533,7 @@ void init_putz(init_params *p, unsigned long c, int size)
     zero.vr = -1;
     zero.c.i = 0;
 
+    const int clear_from = tcc_state->ir->next_instruction_index;
     for (int off = 0; off < size; off += 4)
     {
       SValue d;
@@ -218,6 +544,9 @@ void init_putz(init_params *p, unsigned long c, int size)
       d.c.i = c + off;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &zero, NULL, &d);
     }
+    /* yasc: the zeroing is no null stored in a member that is not '?' */
+    if (tcc_state->yasc && tcc_state->ir->lt_on)
+      tcc_ir_lt_note_init_store(tcc_state->ir, clear_from, tcc_state->ir->next_instruction_index, -1);
   }
   else if (tcc_state->ir && size > 0 && size <= 16)
   {
@@ -241,6 +570,7 @@ void init_putz(init_params *p, unsigned long c, int size)
     zero.vr = -1;
     zero.c.i = 0;
 
+    const int clear_from = tcc_state->ir->next_instruction_index;
     for (int off = 0; off < size; off++)
     {
       SValue d;
@@ -251,55 +581,15 @@ void init_putz(init_params *p, unsigned long c, int size)
       d.c.i = c + off;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_STORE, &zero, NULL, &d);
     }
+    if (tcc_state->yasc && tcc_state->ir->lt_on) /* as above */
+      tcc_ir_lt_note_init_store(tcc_state->ir, clear_from, tcc_state->ir->next_instruction_index, -1);
   }
   else
   {
-    SValue src1;
-    SValue dest;
-
     vseti(VT_LOCAL, c);
     vpushi(0);
     vpushs(size);
-
-    svalue_init(&src1);
-    src1.vr = -1;
-    const int call_id = tcc_state->ir ? tcc_state->ir->next_call_id++ : 0;
-    /* __aeabi_memset(dest, n, c) on ARM EABI; memset(dest, c, n) elsewhere.
-     * TOK_memset maps to __aeabi_memset when TCC_ARM_EABI is defined.
-     * Stack is: dest, c, n */
-    src1.r = VT_CONST;
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 0);
-    LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
-                TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-2].r, vtop[-2].vr);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-2], &src1, NULL);
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 2);
-    LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
-                TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[-1].r, vtop[-1].vr);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[-1], &src1, NULL);
-    src1.c.i = TCCIR_ENCODE_PARAM(call_id, 1);
-    LOG_CODEGEN("FUNCPARAMVAL push: site=init_putz call_id=%d param_idx=%d vtop_r=0x%x vtop_vr=%d", call_id,
-                TCCIR_DECODE_PARAM_IDX((uint32_t)src1.c.i), vtop[0].r, vtop[0].vr);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCPARAMVAL, &vtop[0], &src1, NULL);
-
-    vpush_helper_func(TOK_memset);
-    svalue_init(&dest);
-    dest.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
-    dest.type.t = vtop[-3].type.t;
-    dest.r = 0;
-    SValue call_id_sv = tcc_ir_svalue_call_id_argc(call_id, 3);
-    tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &vtop[0], &call_id_sv, &dest);
-    vtop -= 4;
-
-    // vtop -= 4;
-    // vtop->r = 0;
-    // vtop->vr = dest.vr;
-    // vtop->r = 0;
-    // vtop->vr = dest.vr;
-
-#if defined(TCC_TARGET_ARM) && defined TCC_ARM_EABI
-    // vswap(); /* using __aeabi_memset(void*, size_t, int) */
-#endif
-    // gfunc_call(3);
+    call_memset();
   }
 }
 
@@ -350,175 +640,684 @@ void decl_design_flex(init_params *p, Sym *ref, int index)
   }
 }
 
+/* -Woverride-init: the bit ranges [lo, hi) initialized so far, unordered and
+   disjoint; most initializers are one range, grown at its end. */
+struct InitOvr
+{
+  struct InitOvr *prev; /* the live ones, innermost first (init_ovr_top) */
+  int n, cap;
+  int warned; /* the const-template probe already reported this initializer */
+  long long hw; /* no range ends above this */
+  long long (*r)[2]; /* signed: a local's offsets are negative */
+  /* the element decl_designator is at: its field (or none), and its array
+     index, or -1 a struct's field, OVR_UNION a union's, OVR_SWITCHED a
+     union member that replaced another */
+  Sym *leaf_f;
+  int leaf;
+  int leaf_is_field; /* the designator ends at a field (its size is its type's) */
+  /* per element in progress: its bits, and where its sub-elements' ranges start */
+  int nstk, capstk;
+  struct
+  {
+    long long lo, hi;
+    int n0;
+  } *stk;
+  /* the member each union (at bit offset off, of type u) was given last */
+  int nu, capu;
+  struct
+  {
+    long long off;
+    Sym *u, *m;
+  } *um;
+};
+
+/* every allocated InitOvr, so that error recovery can free the ones whose
+   initializer it left (init_ovr_unwind) */
+struct InitOvr *init_ovr_top;
+
+static __attribute__((noinline)) struct InitOvr *ovr_get(init_params *p)
+{
+  if (!p->ovr)
+  {
+    p->ovr = tcc_mallocz(sizeof *p->ovr);
+    p->ovr->hw = -((long long)1 << 62); /* below every offset */
+    p->ovr->prev = init_ovr_top;
+    init_ovr_top = p->ovr;
+  }
+  return p->ovr;
+}
+
+static void ovr_release(struct InitOvr *o)
+{
+  tcc_free(o->r);
+  tcc_free(o->um);
+  tcc_free(o->stk);
+  tcc_free(o);
+}
+
+/* error recovery: free what the initializers the longjmp left allocated */
+void init_ovr_unwind(struct InitOvr *to)
+{
+  while (init_ovr_top && init_ovr_top != to)
+  {
+    struct InitOvr *o = init_ovr_top;
+    init_ovr_top = o->prev;
+    ovr_release(o);
+  }
+}
+
+void init_ovr_free(init_params *p)
+{
+  struct InitOvr **pp;
+  if (!p->ovr)
+    return;
+  for (pp = &init_ovr_top; *pp; pp = &(*pp)->prev)
+    if (*pp == p->ovr)
+    {
+      *pp = p->ovr->prev;
+      break;
+    }
+  ovr_release(p->ovr);
+  p->ovr = NULL;
+}
+
+/* the warnings were given already: record, report nothing */
+void init_ovr_quiet(init_params *p)
+{
+  ovr_get(p)->warned = 1;
+}
+
+static void ovr_push(struct InitOvr *o, long long lo, long long hi)
+{
+  if (o->n && o->r[o->n - 1][0] <= lo && o->r[o->n - 1][1] >= lo)
+  {
+    if (o->r[o->n - 1][1] < hi)
+      o->r[o->n - 1][1] = hi;
+  }
+  else
+  {
+    if (o->n == o->cap)
+    {
+      o->cap = o->cap ? o->cap * 2 : 8;
+      o->r = tcc_realloc(o->r, o->cap * sizeof *o->r);
+    }
+    o->r[o->n][0] = lo;
+    o->r[o->n][1] = hi;
+    o->n++;
+  }
+  if (hi > o->hw)
+    o->hw = hi;
+}
+
+/* Take [lo, hi) out of the set; nonzero if any of it was there. */
+static int ovr_cut(struct InitOvr *o, long long lo, long long hi)
+{
+  int i, hit = 0;
+  if (lo >= o->hw)
+    return 0;
+  for (i = 0; i < o->n; i++)
+  {
+    long long a = o->r[i][0], b = o->r[i][1];
+    if (b <= lo || a >= hi)
+      continue;
+    hit = 1;
+    if (a < lo && b > hi)
+    {
+      o->r[i][1] = lo;
+      ovr_push(o, hi, b); /* appended: i + 1 .. are the rest, still scanned */
+    }
+    else if (a < lo)
+      o->r[i][1] = lo;
+    else if (b > hi)
+      o->r[i][0] = hi;
+    else
+    {
+      o->r[i][0] = o->r[o->n - 1][0];
+      o->r[i][1] = o->r[o->n - 1][1];
+      o->n--, i--;
+    }
+  }
+  /* what the unions in there were given is gone with it */
+  if (hit)
+    for (i = 0; i < o->nu; i++)
+      if (o->um[i].off >= lo && o->um[i].off < hi)
+        o->um[i] = o->um[--o->nu], i--;
+  return hit;
+}
+
+/* Member M of union U at byte C gets a value: nonzero if the union was
+   given another member before (whose bits, all of the union's, are gone) */
+static __attribute__((noinline)) int ovr_union_member(init_params *p, unsigned long c, Sym *u, Sym *m)
+{
+  struct InitOvr *o = p->ovr;
+  const long long off = (long long)(long)c * 8;
+  int i, align, switched = 0;
+  for (i = 0; i < o->nu; i++)
+    if (o->um[i].off == off && o->um[i].u == u)
+    {
+      CType ut = {VT_UNION, u};
+      if (o->um[i].m == m)
+        return 0;
+      o->um[i] = o->um[--o->nu];
+      ovr_cut(o, off, off + (long long)type_size(&ut, &align) * 8);
+      switched = 1;
+      break;
+    }
+  if (o->nu == o->capu)
+  {
+    o->capu = o->capu ? o->capu * 2 : 4;
+    o->um = tcc_realloc(o->um, o->capu * sizeof *o->um);
+  }
+  o->um[o->nu].off = off;
+  o->um[o->nu].u = u;
+  o->um[o->nu].m = m;
+  o->nu++;
+  return switched;
+}
+
+/* the bits an element of TYPE at C (SIZE bytes) takes */
+static void ovr_range(const CType *type, unsigned long c, int size, long long *lo, long long *hi)
+{
+  *lo = (long long)(long)c * 8; /* c: a section offset, or a (negative) frame offset */
+  if (type->t & VT_BITFIELD)
+    *lo += BIT_POS(type->t), *hi = *lo + BIT_SIZE(type->t);
+  else
+    *hi = *lo + (long long)size * 8;
+}
+
+/* decl_designator's step to field F of struct or union TYPE at C (TYPE
+   null: F is inside an anonymous member, not followed).  A union records
+   its member; once one switched, the rest of the designator is inside what
+   replaced the other.  Out of line, and the state in p->ovr: decl_designator
+   recurses with nested initializers (the parser's stack budget). */
+#define OVR_UNION (-2)
+#define OVR_SWITCHED (-3)
+static __attribute__((noinline)) void ovr_field(init_params *p, const CType *type, unsigned long c, Sym *f)
+{
+  struct InitOvr *o = p->ovr;
+  const int in_union = type && IS_UNION(type->t);
+  const int sw = in_union && ovr_union_member(p, c, type->ref, f);
+  if (o->leaf != OVR_SWITCHED)
+    o->leaf_f = f, o->leaf = sw ? OVR_SWITCHED : in_union ? OVR_UNION : -1;
+  o->leaf_is_field = 1;
+}
+
+/* does the anonymous struct or union TYPE hold member F, at any depth */
+static int ovr_anon_holds(const CType *type, const Sym *f)
+{
+  Sym *m = type->ref;
+  sym_first(m);
+  while ((m = m->next) != NULL)
+  {
+    if (m == f)
+      return 1;
+    if ((m->type.t & VT_BTYPE) == VT_STRUCT && m->v >= (SYM_FIRST_ANOM | SYM_FIELD) && ovr_anon_holds(&m->type, f))
+      return 1;
+  }
+  return 0;
+}
+
+/* find_field() for decl_designator, and its steps recorded (ovr_field): one
+   per level, the anonymous structs and unions on the way to F included (a
+   union whose anonymous struct holds F has that struct as the member it was
+   given; F's own union, if any, is the innermost step).  One call in its
+   loop, not two (the parser's stack budget). */
+static __attribute__((noinline)) Sym *ovr_find_field(init_params *p, CType *type, int v, tcc_size_t *cumofs, unsigned long c)
+{
+  int via_anon_union = 0;
+  Sym *f = find_field(type, v, cumofs, &via_anon_union);
+  if ((via_anon_union & 1) || IS_UNION(type->t))
+    p->union_member = 1;
+  if (p->ovr)
+  {
+    CType cur = *type;
+    for (;;)
+    {
+      Sym *m = cur.ref;
+      sym_first(m);
+      while ((m = m->next) != NULL)
+        if (m == f ||
+            ((m->type.t & VT_BTYPE) == VT_STRUCT && m->v >= (SYM_FIRST_ANOM | SYM_FIELD) && ovr_anon_holds(&m->type, f)))
+          break;
+      if (!m)
+        break; /* not reached: find_field found F in CUR */
+      ovr_field(p, &cur, c, m);
+      if (m == f)
+        break;
+      c += m->c;
+      cur = m->type;
+    }
+  }
+  return f;
+}
+
+/* decl_designator's step to element INDEX of an array */
+static __attribute__((noinline)) void ovr_index(init_params *p, int index)
+{
+  if (p->ovr->leaf != OVR_SWITCHED)
+    p->ovr->leaf_f = NULL, p->ovr->leaf = index;
+  p->ovr->leaf_is_field = 0;
+}
+
+/* decl_design_flex() for decl_designator's step to elements INDEX ..
+   INDEX_LAST of an array, and the step recorded */
+static __attribute__((noinline)) void ovr_design_flex(init_params *p, Sym *ref, int index, int index_last)
+{
+  decl_design_flex(p, ref, index_last);
+  if (p->ovr)
+    ovr_index(p, index);
+}
+
+/* What the element (p->ovr->leaf) takes, SIZE bytes of TYPE at C: an
+   earlier element holding any of it loses that now. */
+static __attribute__((noinline)) void ovr_before(init_params *p, const CType *type, unsigned long c, int size)
+{
+  long long lo, hi;
+  Sym *f = p->ovr->leaf_f;
+  const int leaf = p->ovr->leaf;
+  int align;
+  /* `[1].x`: decl_designator's elem_size is still the array element's */
+  if (p->ovr->leaf_is_field)
+    size = type_size(type, &align);
+  ovr_range(type, c, size, &lo, &hi);
+  if ((ovr_cut(p->ovr, lo, hi) || leaf == OVR_SWITCHED) && !p->ovr->warned)
+  {
+    const char *why = leaf <= OVR_UNION ? ": a union keeps only the member initialized last" : "";
+    if (f && (f->v & ~SYM_FIELD) < SYM_FIRST_ANOM)
+      tcc_warning_c(warn_override_init)("initializer for '%s' overrides an earlier one%s", get_tok_str(f->v & ~SYM_FIELD, NULL), why);
+    else if (!f && leaf >= 0)
+      tcc_warning_c(warn_override_init)("initializer for element [%d] overrides an earlier one", leaf);
+    else
+      tcc_warning_c(warn_override_init)("initializer overrides an earlier one%s", why);
+  }
+  if (p->ovr->nstk == p->ovr->capstk)
+  {
+    p->ovr->capstk = p->ovr->capstk ? p->ovr->capstk * 2 : 8;
+    p->ovr->stk = tcc_realloc(p->ovr->stk, p->ovr->capstk * sizeof *p->ovr->stk);
+  }
+  p->ovr->stk[p->ovr->nstk].lo = lo;
+  p->ovr->stk[p->ovr->nstk].hi = hi;
+  p->ovr->stk[p->ovr->nstk++].n0 = p->ovr->n;
+}
+
+/* The element is done: recorded whole (a brace list sets every bit, the
+   unnamed ones to zero) in place of its sub-elements.  Nothing pushed: the
+   warning came on inside it (a pragma). */
+static __attribute__((noinline)) void ovr_after(init_params *p)
+{
+  struct InitOvr *o = p->ovr;
+  if (!o->nstk)
+    return;
+  o->nstk--;
+  o->n = o->stk[o->nstk].n0;
+  ovr_push(o, o->stk[o->nstk].lo, o->stk[o->nstk].hi);
+}
+
+/* The GNU ranges of one designator list: COUNT elements STRIDE bytes apart
+ * each */
+#define DESIG_RANGES 4
+typedef struct DesigRanges
+{
+  int n;
+  struct
+  {
+    int stride, count;
+  } r[DESIG_RANGES];
+} DesigRanges;
+
+/* -Woverride-init: what this element is goes to p->ovr (ovr_before) */
+/* a size-only pass runs before any element is recorded: p->ovr is null in it */
+#define OVR_ON (p->ovr)
+
+/* the offset of the Ith element of the ranges from the first */
+static int desig_offset(const DesigRanges *rg, int i)
+{
+  int k, off = 0;
+  for (k = rg->n - 1; k >= 0; k--)
+  {
+    off += i % rg->r[k].count * rg->r[k].stride;
+    i /= rg->r[k].count;
+  }
+  return off;
+}
+
+/* The designated subobject, of TYPE at C: its initializer, after what the
+ * same bytes held is dropped, and its copies into the other elements of the
+ * ranges.  AL bytes of the container at CORIG are initialized already; the
+ * new length is returned. */
+static int init_designated(init_params *p, CType *type, unsigned long c, unsigned long corig, int flags, int al,
+                           const DesigRanges *rg, int sso_be, Sym *yf, int elem_size)
+{
+  int i, total = 1, align;
+
+  if (!elem_size) /* for structs */
+    elem_size = type_size(type, &align);
+  if (rg)
+    for (i = 0; i < rg->n; i++)
+      total *= rg->r[i].count;
+
+  /* Using designators the same element can be initialized more
+     than once.  In that case we need to delete possibly already
+     existing relocations.  A bit-field holds no relocation of its own, and
+     in a packed struct the type_size bytes of its type can reach into the
+     next member, whose relocation must survive: skip the deletion for
+     bit-fields (docs/bugs/bitfield-override-deletes-packed-neighbour-reloc.md). */
+  if (!(flags & DIF_SIZE_ONLY) && !(type->t & VT_BITFIELD))
+    for (i = 0; i < total; i++)
+    {
+      const unsigned long at = c + (i ? desig_offset(rg, i) : 0);
+      if (at - corig >= al)
+        continue;
+      decl_design_delrels(p->sec, at, elem_size);
+      if (p->sec && !NOSTATIC_WANTED)
+      {
+        init_assert(p, at + elem_size);
+        memset(p->sec->data + at, 0, (size_t)elem_size);
+      }
+      flags &= ~DIF_CLEAR; /* mark stack dirty too */
+    }
+
+  /* -Woverride-init.  The element's bits: an earlier element holding any of
+     them loses them now.  Its own sub-elements are checked against the
+     rest (they are added after this cut), and once they are done the
+     element is recorded whole. */
+  if (OVR_ON)
+    ovr_before(p, type, c,
+               total > 1 && rg->n == 1 && rg->r[0].stride == elem_size ? elem_size * total : elem_size);
+
+  const int sso_be_outer = p->sso_be;
+  const int um_outer = p->union_member;
+  Sym *const yf_outer = yasc_init_field;
+  p->sso_be = sso_be;
+  yasc_init_field = yf;
+  decl_initializer(p, type, c, flags & ~DIF_FIRST, -1);
+  yasc_init_field = yf_outer;
+  p->sso_be = sso_be_outer;
+  p->union_member = um_outer;
+
+  if (OVR_ON)
+    ovr_after(p);
+
+  if (!(flags & DIF_SIZE_ONLY) && total > 1)
+  {
+    Sym aref = {0};
+    CType t1;
+    if ((type->t & VT_BITFIELD) && p->sec)
+    {
+      /* only its bits: the rest of the unit is each element's own */
+      const int lo = BIT_POS(type->t), hi = lo + BIT_SIZE(type->t);
+      for (i = 1; i < total && !NOSTATIC_WANTED; i++)
+      {
+        const unsigned long at = c + desig_offset(rg, i);
+        init_assert(p, at + (hi + 7) / 8);
+        for (int bit = lo; bit < hi; bit++)
+        {
+          unsigned char *d = p->sec->data + at + bit / 8;
+          const unsigned char m = 1 << (bit & 7);
+          *d = (*d & ~m) | (p->sec->data[c + bit / 8] & m);
+        }
+      }
+    }
+    else
+    {
+      if (p->sec || (type->t & VT_ARRAY))
+      {
+        /* make init_putv/vstore believe it were a struct */
+        aref.c = elem_size;
+        t1.t = VT_STRUCT, t1.ref = &aref;
+        type = &t1;
+      }
+      if (p->sec)
+      {
+        vpush_ref(type, p->sec, c, elem_size);
+        vtop->r |= VT_LVAL; /* its bytes, not its address (init_putv) */
+        for (i = 1; i < total; i++)
+        {
+          vdup();
+          init_putv(p, type, c + desig_offset(rg, i), -1);
+        }
+        vpop();
+      }
+      else
+      {
+        /* Local range designators: copy the first element's value into each
+           subsequent slot using vstore, so stack-relative addressing stays
+           correct. */
+        for (i = 1; i < total; i++)
+        {
+          const unsigned long at = c + desig_offset(rg, i);
+          if (p->const_probe)
+            const_probe_range(p, at, elem_size, 1, c);
+          vset(type, VT_LOCAL | VT_LVAL, at); /* dest */
+          vset(type, VT_LOCAL | VT_LVAL, c);  /* src */
+          vstore();
+          vpop(); /* drop dest/result left by vstore */
+        }
+      }
+    }
+  }
+
+  c += elem_size;
+  if (total > 1)
+    c += desig_offset(rg, total - 1);
+  if (c - corig > al)
+    al = c - corig;
+  return al;
+}
+
+/* is the current token the start of a designator? */
+int at_designator(void)
+{
+  if (tok == '[' || tok == '.')
+    return 1;
+  if (gnu_ext && tok >= TOK_UIDENT)
+  {
+    const int name = tok;
+    next();
+    const int is = tok == ':';
+    unget_tok(name);
+    return is;
+  }
+  return 0;
+}
+
+static int desig_step(init_params *p, CType *type, unsigned long c, Sym **cur_field, int flags, int al,
+                      DesigRanges *rg, int old_name);
+
+/* A designator of more than one step leaves the current object inside TYPE
+ * at C, at position F (C11 6.7.9p17): the positional initializers after it go
+ * on there, until TYPE is full or another designator comes. */
+static int desig_continue(init_params *p, CType *type, unsigned long c, Sym *f, int flags, int len)
+{
+  for (;;)
+  {
+    if (type->t & VT_ARRAY)
+    {
+      if (++f->c >= type->ref->c && type->ref->c >= 0)
+        break;
+    }
+    else
+    {
+      if (IS_UNION(type->t))
+        break;
+      do
+        f = f->next;
+      while (f && (f->v & SYM_FIRST_ANOM) && is_integer_btype(f->type.t & VT_BTYPE));
+      if (!f)
+        break;
+    }
+    if (tok != ',')
+      break;
+    next();
+    if (tok == '}' || at_designator())
+    {
+      unget_tok(',');
+      break;
+    }
+    len = decl_designator(p, type, c, &f, flags, len);
+  }
+  return len;
+}
+
+/* One step of a designator list, into the aggregate TYPE at C; OLD_NAME is
+ * the member of the old `name:` form, its name read already.  Sets the
+ * container's position and returns its new initialized length. */
+static int desig_step(init_params *p, CType *type, unsigned long c, Sym **cur_field, int flags, int al,
+                      DesigRanges *rg, int old_name)
+{
+  CType *sub;
+  Sym *f, *yf = NULL;
+  int align, sso_be = p->sso_be, elem_size = 0, off;
+
+  if (!old_name && tok == '[')
+  {
+    int index, index_last;
+    if (!(type->t & VT_ARRAY))
+      expect("array type");
+    next();
+    index = index_last = expr_const();
+    if (tok == TOK_DOTS && gnu_ext)
+    {
+      next();
+      index_last = expr_const();
+    }
+    skip(']');
+    Sym *s = type->ref;
+    ovr_design_flex(p, s, index, index_last);
+    if (index < 0 || index_last >= s->c || index_last < index)
+      tcc_error("index exceeds array bounds or range is empty");
+    if (cur_field)
+      (*cur_field)->c = index_last;
+    sub = pointed_type(type);
+    elem_size = type_size(sub, &align);
+    off = index * elem_size;
+    if (index_last > index)
+    {
+      if (rg->n == DESIG_RANGES)
+        tcc_error("too many ranges in one designator");
+      rg->r[rg->n].stride = elem_size;
+      rg->r[rg->n++].count = index_last - index + 1;
+    }
+  }
+  else
+  {
+    tcc_size_t cumofs;
+    int name = old_name;
+    if (!name)
+    {
+      next();
+      name = tok;
+      next();
+    }
+    f = ovr_find_field(p, type, name, &cumofs, c);
+    if (cur_field)
+      *cur_field = f;
+    sub = &f->type;
+    off = cumofs;
+    sso_be = f->a.sso_be;
+    yf = f;
+  }
+
+  if (tok == '[' || tok == '.')
+  {
+    /* into the subobject: its position is this list's own */
+    Sym index = {0};
+    Sym *pos = &index;
+    const int len = desig_step(p, sub, c + off, &pos, flags, al > off ? al - off : 0, rg, 0);
+    /* (into every element of a range, only the designated subobject) */
+    const int all = rg->n ? len : desig_continue(p, sub, c + off, pos, flags, len);
+    return off + all > al ? off + all : al;
+  }
+
+  if (tok == '=')
+    next();
+  else if (!gnu_ext)
+    expect("=");
+  return init_designated(p, sub, c + off, c, flags, al, rg, sso_be, yf, elem_size);
+}
+
+/* decl_designator for a designator list (the current token starts one, or
+ * OLD_NAME names it).  Out of line: the parser's stack budget. */
+static __attribute__((noinline)) int desig_list(init_params *p, CType *type, unsigned long c, Sym **cur_field,
+                                                int flags, int al, int old_name)
+{
+  DesigRanges rg;
+  rg.n = 0;
+  return desig_step(p, type, c, cur_field, flags, al, &rg, old_name);
+}
+
 /* t is the array or struct type. c is the array or struct
    address. cur_field is the pointer to the current
    field, for arrays the 'c' member contains the current start
    index.  'flags' is as in decl_initializer.
    'al' contains the already initialized length of the
    current container (starting at c).  This returns the new length of that.  */
+/* the member decl_initializer is filling (an array element: none), for yasc's
+   "null into a member that is not '?'" (yasc_init_null) */
+Sym *yasc_init_field;
+
 int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_field, int flags, int al)
 {
-  Sym *s, *f;
-  int index, index_last, align, l, nb_elems, elem_size;
+  Sym *s, *f, *yf = NULL;
+  int index, align, l;
   unsigned long corig = c;
+  if (!(flags & DIF_SIZE_ONLY) && tcc_state->warn_override_init)
+    ovr_get(p)->leaf_f = NULL, p->ovr->leaf = -1, p->ovr->leaf_is_field = 0;
   /* an array element keeps the byte order of its array; a member takes its
      own (big-endian scalar_storage_order marks every member) */
   int sso_be = p->sso_be;
+  int elem_size = 0;
 
-  elem_size = 0;
-  nb_elems = 1;
-
-  if (flags & DIF_HAVE_ELEM)
-    goto no_designator;
-
-  if (gnu_ext && tok >= TOK_UIDENT)
+  if (!(flags & DIF_HAVE_ELEM))
   {
-    l = tok, next();
-    if (tok == ':')
-      goto struct_field;
-    unget_tok(l);
-  }
-
-  /* NOTE: we only support ranges for last designator */
-  while (nb_elems == 1 && (tok == '[' || tok == '.'))
-  {
-    if (tok == '[')
+    if (gnu_ext && tok >= TOK_UIDENT)
     {
-      if (!(type->t & VT_ARRAY))
-        expect("array type");
-      next();
-      index = index_last = expr_const();
-      if (tok == TOK_DOTS && gnu_ext)
+      l = tok, next();
+      if (tok == ':')
       {
         next();
-        index_last = expr_const();
+        return desig_list(p, type, c, cur_field, flags, al, l);
       }
-      skip(']');
-      s = type->ref;
-      decl_design_flex(p, s, index_last);
-      if (index < 0 || index_last >= s->c || index_last < index)
-        tcc_error("index exceeds array bounds or range is empty");
-      if (cur_field)
-        (*cur_field)->c = index_last;
-      type = pointed_type(type);
-      elem_size = type_size(type, &align);
-      c += index * elem_size;
-      nb_elems = index_last - index + 1;
+      unget_tok(l);
     }
-    else
-    {
-      int cumofs;
-      next();
-      l = tok;
-    struct_field:
-      next();
-      f = find_field(type, l, &cumofs);
-      if (cur_field)
-        *cur_field = f;
-      type = &f->type;
-      c += cumofs;
-      sso_be = f->a.sso_be;
-    }
-    cur_field = NULL;
+    if (tok == '[' || tok == '.')
+      return desig_list(p, type, c, cur_field, flags, al, 0);
   }
-  if (!cur_field)
+
+  if (type->t & VT_ARRAY)
   {
-    if (tok == '=')
-    {
-      next();
-    }
-    else if (!gnu_ext)
-    {
-      expect("=");
-    }
+    index = (*cur_field)->c;
+    s = type->ref;
+    decl_design_flex(p, s, index);
+    if (index >= s->c)
+      tcc_error("too many initializers");
+    if (OVR_ON)
+      ovr_index(p, index);
+    type = pointed_type(type);
+    elem_size = type_size(type, &align);
+    c += index * elem_size;
   }
   else
   {
-  no_designator:
-    if (type->t & VT_ARRAY)
-    {
-      index = (*cur_field)->c;
-      s = type->ref;
-      decl_design_flex(p, s, index);
-      if (index >= s->c)
-        tcc_error("too many initializers");
-      type = pointed_type(type);
-      elem_size = type_size(type, &align);
-      c += index * elem_size;
-    }
-    else
-    {
-      f = *cur_field;
-      /* Skip bitfield padding. Also with size 32 and 64. */
-      while (f && (f->v & SYM_FIRST_ANOM) && is_integer_btype(f->type.t & VT_BTYPE))
-        *cur_field = f = f->next;
-      if (!f)
-        tcc_error("too many initializers");
-      type = &f->type;
-      c += f->c;
-      sso_be = f->a.sso_be;
-    }
+    f = *cur_field;
+    /* Skip bitfield padding. Also with size 32 and 64. */
+    while (f && (f->v & SYM_FIRST_ANOM) && is_integer_btype(f->type.t & VT_BTYPE))
+      *cur_field = f = f->next;
+    if (!f)
+      tcc_error("too many initializers");
+    if (OVR_ON)
+      ovr_field(p, type, c, f);
+    if (IS_UNION(type->t))
+      p->union_member = 1;
+    type = &f->type;
+    c += f->c;
+    sso_be = f->a.sso_be;
+    yf = f;
   }
 
-  if (!elem_size) /* for structs */
-    elem_size = type_size(type, &align);
-
-  /* Using designators the same element can be initialized more
-     than once.  In that case we need to delete possibly already
-     existing relocations. */
-  if (!(flags & DIF_SIZE_ONLY) && c - corig < al)
-  {
-    decl_design_delrels(p->sec, c, elem_size * nb_elems);
-    flags &= ~DIF_CLEAR; /* mark stack dirty too */
-  }
-
-  const int sso_be_outer = p->sso_be;
-  p->sso_be = sso_be;
-  decl_initializer(p, type, c, flags & ~DIF_FIRST, -1);
-  p->sso_be = sso_be_outer;
-
-  if (!(flags & DIF_SIZE_ONLY) && nb_elems > 1)
-  {
-    Sym aref = {0};
-    CType t1;
-    int i;
-    if (p->sec || (type->t & VT_ARRAY))
-    {
-      /* make init_putv/vstore believe it were a struct */
-      aref.c = elem_size;
-      t1.t = VT_STRUCT, t1.ref = &aref;
-      type = &t1;
-    }
-    if (p->sec)
-    {
-      vpush_ref(type, p->sec, c, elem_size);
-      for (i = 1; i < nb_elems; i++)
-      {
-        vdup();
-        init_putv(p, type, c + elem_size * i, -1);
-      }
-      vpop();
-    }
-    else
-    {
-      /* Local range designators: copy the first element's value into each
-         subsequent slot using vstore, so stack-relative addressing stays
-         correct. */
-      for (i = 1; i < nb_elems; i++)
-      {
-        vset(type, VT_LOCAL | VT_LVAL, c + elem_size * i); /* dest */
-        vset(type, VT_LOCAL | VT_LVAL, c);                 /* src */
-        vstore();
-        vpop(); /* drop dest/result left by vstore */
-      }
-    }
-  }
-
-  c += nb_elems * elem_size;
-  if (c - corig > al)
-    al = c - corig;
-  return al;
+  return init_designated(p, type, c, corig, flags, al, NULL, sso_be, yf, elem_size);
 }
+#undef OVR_ON
 
 /* The value just written at sec+c is `&&lab1 - &&lab0` (vtop carries the label
  * difference marker): remember to add the label offset difference, in `size`
@@ -537,6 +1336,16 @@ static void label_diff_record(Section *sec, unsigned long c, int size)
   pending_label_diff_minus = NULL;
 }
 
+/* Whether a label difference is still to be written into sec at [off, off+size):
+ * the bytes there are not the object's value yet. */
+ST_FUNC int label_diff_pending(Section *sec, unsigned long off, int size)
+{
+  for (LabelDiffFixup *f = tcc_state->label_diff_fixups; f; f = f->next)
+    if (f->sec == sec && f->offset < off + size && off < f->offset + f->size)
+      return 1;
+  return 0;
+}
+
 static void sso_reverse_bytes(unsigned char *b, int n)
 {
   for (int i = 0; i < n / 2; i++)
@@ -545,6 +1354,16 @@ static void sso_reverse_bytes(unsigned char *b, int n)
     b[i] = b[n - 1 - i];
     b[n - 1 - i] = t;
   }
+}
+
+/* vtop is a compound literal (or a string) itself, not its address: its
+   bytes are the value.  By the lvalue mark, not the type: (uintptr_t)"s" is
+   an address of integer type, (char *){"s"} a value of pointer type; an
+   array has no mark and TYPE says it */
+static int init_value_is_literal(const CType *type)
+{
+  return (vtop->r & (VT_VALMASK | VT_SYM)) == (VT_CONST | VT_SYM) && vtop->sym->v >= SYM_FIRST_ANOM &&
+         ((vtop->r & VT_LVAL) || (type->t & VT_ARRAY));
 }
 
 /* store a value or an expression directly in global data or in local array */
@@ -634,12 +1453,20 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
     gen_assign_cast(&dtype);
     bt = type->t & VT_BTYPE;
 
+    /* a slice of a symbol's address (make_slice); one that make_slice had to
+       compute is not constant */
+    const int is_slice = MAYBE_ERRUNION(type) && type_is_slice(type) &&
+                         (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == (VT_CONST | VT_SYM);
+    if (MAYBE_ERRUNION(type) && type_is_slice(type) && (vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST &&
+        (vtop->r & (VT_SYM | VT_LVAL)) != (VT_SYM | VT_LVAL))
+      tcc_error("initializer element is not constant");
+
     int is_label_diff = (vtop->r & VT_SYM) && vtop->sym == &label_diff_marker;
-    if (is_label_diff && (type->t & VT_BITFIELD || (bt != VT_BYTE && bt != VT_SHORT && bt != VT_INT && bt != VT_PTR)))
+    if (is_label_diff && (type->t & VT_BITFIELD || (bt != VT_BYTE && bt != VT_SHORT && bt != VT_INT && bt != VT_PTR &&
+                                                    !(PTR_SIZE == 8 && bt == VT_LLONG))))
       tcc_error("initializer element is not computable at load time");
-    if (!is_label_diff && (vtop->r & VT_SYM) && bt != VT_PTR &&
-        (bt != (PTR_SIZE == 8 ? VT_LLONG : VT_INT) || (type->t & VT_BITFIELD)) &&
-        !((vtop->r & VT_CONST) && vtop->sym->v >= SYM_FIRST_ANOM))
+    if (!is_label_diff && !is_slice && (vtop->r & VT_SYM) && bt != VT_PTR &&
+        (bt != (PTR_SIZE == 8 ? VT_LLONG : VT_INT) || (type->t & VT_BITFIELD)) && !init_value_is_literal(type))
       tcc_error("initializer element is not computable at load time");
 
     if (NOSTATIC_WANTED)
@@ -652,19 +1479,16 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
     ptr = sec->data + c;
     val = vtop->c.i;
 
+    if (is_slice)
+    {
+      greloc(sec, gfunc_regpair_address_sym(vtop->sym), c, R_DATA_PTR);
+      write64le(ptr, val);
+      vtop--;
+      return;
+    }
+
     /* XXX: make code faster ? */
-    if ((vtop->r & (VT_SYM | VT_CONST)) == (VT_SYM | VT_CONST) && vtop->sym->v >= SYM_FIRST_ANOM &&
-        /* XXX This rejects compound literals like
-           '(void *){ptr}'.  The problem is that '&sym' is
-           represented the same way, which would be ruled out
-           by the SYM_FIRST_ANOM check above, but also '"string"'
-           in 'char *p = "string"' is represented the same
-           with the type being VT_PTR and the symbol being an
-           anonymous one.  That is, there's no difference in vtop
-           between '(void *){x}' and '&(void *){x}'.  Ignore
-           pointer typed entities here.  Hopefully no real code
-           will ever use compound literals with scalar type.  */
-        (vtop->type.t & VT_BTYPE) != VT_PTR)
+    if (!(type->t & VT_BITFIELD) && init_value_is_literal(type))
     {
       /* These come from compound literals, memcpy stuff over.  */
       Section *ssec;
@@ -706,6 +1530,17 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
       {
         int bit_pos, bit_size, bits, n;
         unsigned char *p, v, m;
+        if (init_value_is_literal(type))
+        {
+          ElfSym *esym = elfsym(vtop->sym);
+          Section *ssec = tcc_state->sections[esym->st_shndx];
+          unsigned long base = esym->st_value + (int)vtop->c.i;
+          long avail = (long)esym->st_size - (long)vtop->c.i;
+          int nbytes = avail > 0 ? (avail > (long)sizeof(val) ? (int)sizeof(val) : (int)avail) : 0;
+          val = 0;
+          if (nbytes > 0)
+            memcpy(&val, ssec->data + base, (size_t)nbytes);
+        }
         /* a big-endian scalar_storage_order unit: its bit position counts
            from the LSB of the swapped value */
         const Sym *bf = type->ref;
@@ -733,6 +1568,9 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
          * The value is packed as [real | imag] in CValue.i,
          * matching little-endian memory layout. */
         int complex_size = type_size(type, &align);
+        /* a value left in a frame slot (arithmetic on _Complex long long) */
+        if ((vtop->r & (VT_VALMASK | VT_LVAL)) != VT_CONST)
+          tcc_error("initializer element is not constant");
         if (complex_size == 2)
           write16le(ptr, val);
         else if (complex_size == 4)
@@ -757,6 +1595,14 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
           write16le(ptr, val);
           if (is_label_diff)
             label_diff_record(sec, c, 2);
+          break;
+        case VT_HALF:
+          /* the 16-bit binary16 image, as gen_cast() folded it */
+          write16le(ptr, val);
+          break;
+        case VT_BF16:
+          /* the 16-bit bfloat16 image, as gen_cast() folded it */
+          write16le(ptr, val);
           break;
         case VT_FLOAT:
           write32le(ptr, val);
@@ -799,13 +1645,22 @@ void init_putv(init_params *p, CType *type, unsigned long c, int vreg)
         /* intptr_t may need a reloc too, see tcctest.c:relocation_test() */
         case VT_LLONG:
         case VT_PTR:
-          if (vtop->r & VT_SYM)
+          if (is_label_diff)
+          {
+            /* &&lab1 - &&lab0: the addend difference now, the label offsets
+               once the function is generated */
+            write64le(ptr, val);
+            label_diff_record(sec, c, 8);
+          }
+          else if (vtop->r & VT_SYM)
             greloca(sec, gfunc_regpair_address_sym(vtop->sym), c, R_DATA_PTR, val);
           else
             write64le(ptr, val);
           break;
         case VT_INT:
           write32le(ptr, val);
+          if (is_label_diff)
+            label_diff_record(sec, c, 4);
           break;
 #else
         case VT_LLONG:
