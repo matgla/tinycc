@@ -1058,6 +1058,28 @@ redo:
       return;
   }
 
+  /* A half-precision _Complex computes in float, as a half does (C23
+   * 6.3.1.5): the component code below knows no 2-byte floating element. */
+  if (((t1 | t2) & VT_COMPLEX) && (bt1 == VT_HALF || bt1 == VT_BF16 || bt2 == VT_HALF || bt2 == VT_BF16))
+  {
+    for (int k = -1; k <= 0; k++)
+    {
+      int bt = vtop[k].type.t & VT_BTYPE;
+      CType ct = {.t = VT_FLOAT | (vtop[k].type.t & VT_COMPLEX), .ref = NULL};
+      if (bt != VT_HALF && bt != VT_BF16)
+        continue;
+      if (k)
+        vswap();
+      gen_cast(&ct);
+      if (k)
+        vswap();
+    }
+    t1 = vtop[-1].type.t;
+    t2 = vtop[0].type.t;
+    bt1 = t1 & VT_BTYPE;
+    bt2 = t2 & VT_BTYPE;
+  }
+
   /* Complex integer == and != : decompose into per-component comparisons
    * before the usual arithmetic conversions.  We do this early because the
    * runtime cast from a narrow complex type (_Complex char/short) to a wider

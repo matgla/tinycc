@@ -2830,6 +2830,7 @@ TEST_FILES = [
     ("bug_float32_float64_types.c", 0),     # float32-float64-types-missing.md
     ("bug_floatn_glibc_retypedef.c", 0),    # float32x-keywords-break-glibc-floatn-typedefs.md
     ("bug_half_float_types.c", 0),          # half-float-storage-types.md
+    ("bug_complex_half_arithmetic.c", 0),
     ("bug_bf16_type.c", 0),                 # bf16-type.md
     ("bug_int64_to_bf16_rounding.c", 0),    # int64-to-bf16-rounds-twice.md
     ("bug_bitint_up_to_64.c", 0),           # bitint-up-to-64.md
