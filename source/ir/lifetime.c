@@ -1417,8 +1417,8 @@ typedef struct LtElem
 } LtElem;
 
 /* the most followed per function, per array, and how deep in nested types */
-#define LT_MAX_SLOTS 1024
-#define LT_MAX_ELEMS 256
+#define LT_MAX_SLOTS 16384
+#define LT_MAX_ELEMS 4096
 #define LT_MAX_DEPTH 16
 
 /* 0: more of them than is followed */

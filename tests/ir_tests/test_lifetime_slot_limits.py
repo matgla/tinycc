@@ -53,7 +53,7 @@ def test_every_struct_local_is_followed(tmp_path, n, level):
 
 
 @levels
-@pytest.mark.parametrize("n", [16, 17, 200])
+@pytest.mark.parametrize("n", [16, 17, 200, 700, 4000])
 def test_a_long_array_is_followed(tmp_path, n, level):
     diags = _diags(tmp_path, _array(n, n - 1), level)
     assert any(f"'b.p[{n - 1}]' leaks" in d for d in diags), diags
@@ -67,7 +67,7 @@ def test_a_deep_member_is_followed(tmp_path, depth, level):
 
 
 @levels
-@pytest.mark.parametrize("source", [_array(300), _nested(20), "void f(void)\n{\n  char *?owned b[40][40] = undefined;\n"
+@pytest.mark.parametrize("source", [_array(5000), _nested(20), "void f(void)\n{\n  char *?owned b[140][140] = undefined;\n"
                                     "  b[0][0] = malloc(4);\n}\n"], ids=["array", "depth", "function"])
 def test_what_is_past_the_limits_is_said(tmp_path, source, level):
     diags = _diags(tmp_path, source, level)

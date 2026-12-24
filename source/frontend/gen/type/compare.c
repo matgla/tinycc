@@ -491,6 +491,12 @@ CType *find_assignable_transparent_union_member(CType *type)
   return NULL;
 }
 
+static int plain_tag(Sym *s)
+{
+  const int tag = s->v & ~SYM_STRUCT, plain = yasc_ns_plain_tok(tag);
+  return plain ? plain : tag;
+}
+
 /* Structural type comparison for typedef redefinition checking.
    Unlike compare_types(), this compares struct/union types by their
    layout (size, field offsets, field types) rather than by Sym* identity.
@@ -530,8 +536,8 @@ int compare_types_structural(CType *type1, CType *type2)
       return 1;
     if (s1->c != s2->c || IS_UNION(type1->t) != IS_UNION(type2->t))
       return 0;
-    /* two named tags must be the same one */
-    const int tag1 = s1->v & ~SYM_STRUCT, tag2 = s2->v & ~SYM_STRUCT;
+    /* two named tags must be the same one; a module's tag M.x is x here */
+    const int tag1 = plain_tag(s1), tag2 = plain_tag(s2);
     if (tag1 < SYM_FIRST_ANOM && tag2 < SYM_FIRST_ANOM && tag1 != tag2)
       return 0;
     for (f1 = sym_first(s1), f2 = sym_first(s2); f1 && f2; f1 = f1->next, f2 = f2->next)

@@ -16,7 +16,6 @@ cannot run, e.g. with a computed goto).
 
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
-- [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
 
 
 

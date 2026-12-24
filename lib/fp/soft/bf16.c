@@ -120,7 +120,7 @@ unsigned short __truncdfbf2(double d)
     halfway = 1ULL << 44;
     if (rem > halfway || (rem == halfway && (kept & 1)))
       kept++;
-    return (unsigned short)(sign | ((uint32_t)e << 7) + kept);
+    return (unsigned short)(sign | (((uint32_t)e << 7) + kept));
   }
 
   if (e < -7)
