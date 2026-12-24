@@ -265,8 +265,8 @@
 2. Value 0 stays defined.
 
 **Checked by.**  
-1. NOTHING: lines 1093-1098 overwrite any defined symbol (link-without-script-boundary-symbols-end-bss-start.md; the -T path of the same kind is ld-boundary-names-override-user-definitions.md, other code).
-2. line 1102 uses SHN_ABS.
+1. The early return on any `st_shndx` but `SHN_UNDEF`; test_ld_export_standard_symbols_provides_only_undefined, test_asm_set_boundary_symbols_are_kept (the -T path of the same kind is ld-boundary-names-override-user-definitions.md, other code).
+2. It defines with SHN_ABS.
 
 **Tried.**  Rework 2026-12-10, x86_64 mode (x86_64-tcc on the host links without -T, so ld_export_standard_symbols runs): out/x1.c same, 9 of 9 lines. out/x4.c (`int end = 5;` read back): o0, hosts `5`, tcc -O0/-O1 `1702112768` (Need 1 false: the variable is overwritten by the layout end). out/x3.c (`extern char end[], __bss_start[]`): error at every level, "undefined symbol": the undefined check (bind_exe_dynsyms, tccelf_output.c:1426) runs before this function can define the names. Both in link-without-script-boundary-symbols-end-bss-start.md (new). out/x2.c: error too (references etext/__bss_start; etext tcc never defines, so not a clean reproducer).
 
