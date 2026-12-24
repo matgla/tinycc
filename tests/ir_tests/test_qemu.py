@@ -2831,6 +2831,7 @@ TEST_FILES = [
     ("bug_floatn_glibc_retypedef.c", 0),    # float32x-keywords-break-glibc-floatn-typedefs.md
     ("bug_half_float_types.c", 0),          # half-float-storage-types.md
     ("bug_complex_half_arithmetic.c", 0),
+    ("bug_asm_big_endian_bitfield_output.c", 0),
     ("bug_overaligned_compound_literal.c", 0),
     ("bug_bf16_type.c", 0),                 # bf16-type.md
     ("bug_int64_to_bf16_rounding.c", 0),    # int64-to-bf16-rounds-twice.md

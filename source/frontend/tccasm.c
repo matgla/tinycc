@@ -3665,7 +3665,10 @@ static int asm_output_needs_swap(const ASMOperand *op)
   const SValue *ov = op->vt;
   const char *cstr = op->constraint;
 
-  if (!ov || !(ov->r & VT_LVAL) || !ov->sso_reversed || (ov->type.t & VT_ARRAY))
+  if (!ov || !(ov->r & VT_LVAL) || (ov->type.t & VT_ARRAY))
+    return 0;
+  /* a bit-field says it by its member (gv, vstore) */
+  if (!ov->sso_reversed && !((ov->type.t & VT_BITFIELD) && ov->type.ref && ov->type.ref->a.sso_be))
     return 0;
   while (*cstr == '=' || *cstr == '&' || *cstr == '+' || *cstr == '%')
     ++cstr;
@@ -4184,6 +4187,8 @@ ST_FUNC void asm_instr(void)
         SValue tmp;
         svalue_init(&tmp);
         tmp.type = ov->type;
+        if (tmp.type.t & VT_BITFIELD)
+          tmp.type.t &= ~VT_STRUCT_MASK;
         if (nb_labels)
         {
           int align, size;
