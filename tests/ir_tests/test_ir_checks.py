@@ -191,6 +191,57 @@ def test_every_pass_agrees(name):
     assert r.returncode == 0, r.stdout[-6000:] + r.stderr[-2000:]
 
 
+# Arrays whose first elements nothing names: the frame was cut at the lowest named one, below sp the rest went
+# (newlib's cephes __emulm, found by the interpreter after regalloc).
+UNNAMED_START = r"""
+typedef unsigned short U;
+void addm(const U *x, U *y)
+{
+  for (int i = 2; i < 9; i++) {
+    *y = (U)(*x + 1);
+    --x;
+    --y;
+  }
+}
+static void m16m(U a, U *b, U *c)
+{
+  U *pp, *ps, p[9];
+  unsigned long aa = a, m, carry;
+  int i;
+  pp = &p[7];
+  *pp++ = 0;
+  *pp = 0;
+  ps = &b[8];
+  for (i = 3; i < 9; i++) {
+    if (*ps == 0) --ps;
+    m = aa * *ps--;
+    carry = (m & 0xffff) + *pp;
+    *pp-- = (U)carry;
+    carry = (carry >> 16) + (m >> 16) + *pp;
+    *(pp - 1) = carry >> 16;
+  }
+  for (i = 2; i < 9; i++) c[i] = p[i];
+}
+int emulm(const U *a, U *b)
+{
+  const U *p = &a[8];
+  U *q, pprod[9], equot[9], j = 0;
+  q = &equot[8];
+  for (int i = 3; i < 9; i++) {
+    m16m(*p--, b, pprod);
+    addm(pprod + 8, equot + 8);
+    j |= *q;
+  }
+  return j;
+}
+"""
+
+
+def test_array_whose_start_is_not_named(tmp_path):
+    err = interpret(tmp_path, UNNAMED_START, "-O2", TCC_IR_EXEC="15")
+    assert "irexec" not in err, err
+
+
 # umaal_fusion moves the high half's shift and puts the PACK64 in its place.
 def test_umaal_pack_has_its_own_orig_index(tmp_path):
     err = interpret(tmp_path, "typedef unsigned long long L; typedef unsigned U;\n"

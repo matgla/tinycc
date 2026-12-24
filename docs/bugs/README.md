@@ -38,7 +38,6 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
-- [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 
 ## Not here: performance
 
