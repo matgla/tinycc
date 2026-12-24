@@ -23,7 +23,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [x86_64 inline asm rejects the SSE register constraint `x`](inline-asm-x86-x-constraint-rejected.md) (every level)
 - [-Wlifetime: `= undefined` declared at the start of a do-while body is not re-declared on the back edge, a read before any write is not reported; also a declaration at the start of a `switch` case, plain C -Wuninitialized included](ua-decl-not-reapplied-on-loop-back-edge.md) (every level (IR check))
-- [-Wlifetime: a `?:` with an arm that points elsewhere is accepted into a `borrows(member)` member](lifetime-field-borrow-ternary-wrong-arm-accepted.md) (every level)
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
@@ -31,9 +30,7 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
 - [-Wdangling-pointer: a block-local address stored in a struct member, array element, global or through &q is not followed](dangling-block-address-stored-in-memory-not-followed.md) (every level)
 - [-Wdangling-pointer: a block-local address that passes through ?: (a temp set in two blocks) is not followed](dangling-block-address-through-ternary-temp-not-followed.md) (every level)
-- [-Wlifetime: drop parameter's members freed through a local alias, or a ?-drop parameter on its null path, are reported "not freed"](lifetime-drop-param-alias-or-null-path-false-not-freed.md) (every level)
 - [-Wlifetime: an out pointer parameter copied into a local (or &x taken) is silently no longer checked for 'not written'](lifetime-out-param-copy-silences-not-written.md) (every level)
-- [-Wlifetime: r = s.a (restrict view of one member) makes a write to another member s.b an error](restrict-member-borrow-whole-object-false-error.md) (every level)
 - [-Wlifetime: &x of an `= undefined` variable given to an inlined callee's in/inout parameter is not reported at -O1 up](yasc-undefined-address-to-inlined-in-param-not-reported.md) (-O1 up)
 
 
@@ -54,8 +51,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
 - [-Wlifetime slot check: a local struct moved out by value (return, `*r = b`, by-value argument) is reported as leaking](slot-struct-move-out-leak.md) (false positive)
 - [yasc: a member's non-null fact is lost when the callee that re-checks it is inlined](yasc-null-fact-lost-after-inlined-null-check.md) (false positive)
-- [`-Wlifetime` (`lt_takes_return`): returning an inlined `takes(p)` call produces a false error](lifetime-takes-return-inlined-takes-false-error.md) (diagnostics, -O1 up)
-- [`-Wlifetime` (`un_agg_check`): `&s` of an `= undefined` aggregate passed to an inlined `in`/`inout` parameter is not reported](lifetime-un-agg-inlined-in-param-not-reported.md) (diagnostics, -O1 up)
 - [`-Wnull-dereference` (`tcc_ir_null_deref_check`): `NULL + offset` (`p->b`, `p[1]`) silently disappears](lifetime-null-deref-folded-offset-missed-opt.md) (diagnostics, -O1 up)
 - [`tcc_load_alacarte` extracts static archive members for weak undefined (`STB_WEAK`) symbols](tcc-load-alacarte-pulls-weak-undefs.md) (linker, every level)
 

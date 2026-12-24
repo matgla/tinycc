@@ -649,6 +649,7 @@ typedef struct IRLtVar
   uint8_t inout;      /* an `inout` parameter (a view whose target is not const): -Wparam-access; 2: a struct's */
   uint8_t outarg;     /* an `out` parameter, at its own level or the pointer it points at (`out T * maybe * view p`) */
   uint8_t out_maybe;  /* ... declared `?out`: a return may leave its target unwritten (tcc_ir_lifetime_check) */
+  uint8_t yread_arg;  /* an inlined yasc pointer parameter that may read *p (in/inout, not out/drop/owned) */
   uint8_t implicit_view; /* a yasc local whose pointer says nothing: a view, never null (`* maybe` fix-it) */
   int arg_callee;     /* ... the callee's name (token), 0 when called through a pointer */
   int dealloc;        /* `owned(fclose)` as declared: the deallocator's name, 0 not said */
@@ -1052,10 +1053,16 @@ typedef struct TCCIRState
   int *lt_ostores; /* [from, to) pairs: what a store into an owned pointer emitted */
   int32_t *lt_rlocals; /* (vreg, name) of the `T * restrict view` locals (S3) */
   int lt_nb_rlocals;
+  int32_t *lt_rmem; /* (instr_idx, member_off, member_size) for restrict local member borrows */
+  int lt_nb_rmem;
   /* (vreg, drop) of the checked `struct T * view` parameters: what their owned
      members hold when the function returns (the method self rules) */
   int32_t *lt_selfp;
   int lt_nb_selfp;
+  /* (ip_var, res_var) of an outermost inlined `takes(p)` call whose result may
+     be null: moving into ip_var keeps the argument owned, linked to res_var */
+  int32_t *lt_itakes;
+  int lt_nb_itakes;
   /* the owned members of a `drop struct T * view` parameter's struct (vreg the
      parameter's): each must be released by the time the function returns */
   IRLtMember *lt_dmembers;
@@ -1175,6 +1182,10 @@ typedef struct TCCIRState
    * before the lifetime check frees its variables */
   uint32_t *un_outparam;
   int un_outparam_words;
+  /* (vreg, callee, argno) of inlined yasc pointer parameters (all kinds:
+     callee == 0 or argno < 0 marks out/other, argno > 0 marks yread) */
+  int32_t *un_inparam;
+  int un_nb_inparam;
   /* ... yasc's `= undefined` arrays and structs (un_agg_check) */
   IRUnAgg *un_aggs;
   int un_nb_aggs;
@@ -1524,6 +1535,7 @@ void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to);
 void tcc_ir_lt_note_ro(TCCIRState *ir, int from, int to, int kind);
 void tcc_ir_lt_note_moved_temp(TCCIRState *ir, int32_t vreg);
 void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int ntok, int owned, int esize);
+void tcc_ir_lt_note_rmember(TCCIRState *ir, int idx, int offset, int size);
 void tcc_ir_note_tagged(TCCIRState *ir, int kind, int32_t vr, int32_t off, struct Sym *sym, int tu, int m, int line);
 void tcc_ir_tag_check(TCCIRState *ir);
 int tcc_ir_call_writes_global(int gkeep, struct Sym *sym);
