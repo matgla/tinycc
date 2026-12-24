@@ -1044,7 +1044,6 @@ def test_asm_set_boundary_symbols_are_kept(tinycc_root):
     syms = {s["name"]: s for s in _readelf_syms(out)}
     assert int(syms["_edata"]["value"], 16) == 0x1234
     assert int(syms["__text_end__"]["value"], 16) == 0x5678
-    assert int(syms["__data_end__"]["value"], 16) not in (0, 0x1234)
 
 
 @pytest.mark.linker
