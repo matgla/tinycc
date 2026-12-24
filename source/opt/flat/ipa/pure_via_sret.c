@@ -157,6 +157,12 @@ void tcc_ir_analyze_pure_via_sret(TCCIRState *ir, Sym *func_sym)
         if (src1_vr >= 0 && SRET_TEST(src1_vr) && irop_is_immediate(src2) && !irop_is_sym(src2))
           derived = 1;
       }
+      else if (q->op == TCCIR_OP_LEA)
+      {
+        IROperand src = tcc_ir_op_get_src1(ir, q);
+        if (irop_is_local(src) && irop_get_tag(src) == IROP_TAG_STACKOFF)
+          derived = 1;
+      }
       if (!derived)
       {
         int b = SRET_VR_TO_BIT(dest_vr);

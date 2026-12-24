@@ -369,8 +369,6 @@ void tcc_ir_lt_inline_param(TCCIRState *ir, int32_t vreg, Sym *callee, int index
     int sk = pa ? lt_self_kind(pa) : 0;
     if (pa && (pa->yasc & YASC_PARAM_OUTMAYBE) && ir->lt_vars[v].outarg)
       ir->lt_vars[v].out_maybe = 1; /* binding the argument may leave it unwritten */
-    if (pa && (type_yasc(&pa->type) & YASC_DROP))
-      ir->lt_vars[v].arg_drop = 1;
     if (sk)
     {
       ir->lt_iself = lt_grow(ir->lt_iself, ir->lt_nb_iself, 3 * sizeof(int32_t));
@@ -4265,7 +4263,7 @@ static void lt_check_moved_members(LtCtx *c, int v, int line, const char *how)
     int pv = c->nvars + k;
     uint8_t st = c->cur[pv] & LT_OWNBITS;
     if (c->pbase[k] != v || !lt_owned(c, pv) || lt_silent(c, pv) ||
-        lt_tagged_tok(c->ir->lt_vars[pv].tok) || !(st & LT_MOVED) ||
+        lt_tagged_tok(c->ir->lt_vars[pv].tok) || !(st & LT_MOVED) || !c->move_drop[pv] ||
         (lt_maybe(c, pv) && (c->cur[pv] & LT_NULLBITS) == LT_N_NULL))
       continue;
     tcc_warning_c(warn_lifetime)("%i:'%s' %s %s where '%s' %s", line, lt_name(c, pv),
@@ -5483,7 +5481,7 @@ static void lt_instr(LtCtx *c, int i)
       from = (from & ~LT_UNINIT) | LT_OWN;
     c->cur[copy] = (c->cur[copy] & ~LT_OWNBITS) | LT_MOVED;
     c->move_line[copy] = line;
-    c->move_drop[copy] = (v < c->nvars && ir->lt_vars[v].arg_drop) ? 1 : 0;
+    c->move_drop[copy] = 0;
     lt_owner_gone(c, copy);
     c->cur[v] = nb | ((from & (LT_OWN | LT_NULL)) ? from & (LT_OWN | LT_NULL) : LT_UNINIT);
   }
@@ -13097,10 +13095,9 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
             }
           }
         }
-        /* an element's address at a variable index going anywhere, or a whole
-           local's address copied/stored somewhere not followed, is said; the
+        /* an element's address at a variable index going anywhere is said; the
            whole local's address to a call (a method's self) is not */
-        if (escape && (ixsrc || q->op != TCCIR_OP_FUNCPARAMVAL))
+        if (escape && ixsrc)
           say = 1;
         if (escape)
           SC_ESCAPE(a, say);

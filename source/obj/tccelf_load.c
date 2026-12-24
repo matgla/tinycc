@@ -907,7 +907,7 @@ ST_FUNC int tcc_group_has_satisfiable_undefs(TCCState *s1)
   {
     unsigned int h;
     si = s1->undef_sym_list[ui];
-    if (syms[si].st_shndx != SHN_UNDEF || ELFW(ST_BIND)(syms[si].st_info) == STB_WEAK)
+    if (syms[si].st_shndx != SHN_UNDEF)
       continue;
     const char *name = (char *)s->link->data + syms[si].st_name;
     h = archive_name_hash(name, strlen(name));
@@ -1107,7 +1107,7 @@ static int tcc_load_alacarte(TCCState *s1, int fd, int size, int entrysize)
 
       si = s1->undef_sym_list[ui];
       sym = &((ElfW(Sym) *)s->data)[si];
-      if (sym->st_shndx != SHN_UNDEF || ELFW(ST_BIND)(sym->st_info) == STB_WEAK)
+      if (sym->st_shndx != SHN_UNDEF)
         continue;
 
       sym_name = (char *)s->link->data + sym->st_name;

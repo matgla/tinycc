@@ -197,7 +197,8 @@ int change_callee_sym(TCCIRState *ir, int instr_idx, const char *new_name, int r
     return 0;
   if (entry->sym == new_sym)
     return 0; /* already this callee: no change, so the optimizer converges */
-  entry->sym = new_sym;
+  src1.u.pool_idx = tcc_ir_pool_add_symref(ir, new_sym, entry->addend, entry->flags);
+  tcc_ir_op_set_src1(ir, q, src1);
   return 1;
 }
 
@@ -217,6 +218,7 @@ int change_callee_sym_keep_type(TCCIRState *ir, int instr_idx, const char *new_n
   if (entry->sym == new_sym)
     return 0; /* already this callee: no change, so the optimizer converges */
 
-  entry->sym = new_sym;
+  src1.u.pool_idx = tcc_ir_pool_add_symref(ir, new_sym, entry->addend, entry->flags);
+  tcc_ir_op_set_src1(ir, q, src1);
   return 1;
 }

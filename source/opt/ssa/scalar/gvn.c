@@ -1338,15 +1338,7 @@ static void gvn_param_scan(TCCIRState *ir)
     }
     if (!irop_config[q->op].has_dest)
       continue;
-    /* A deref store (*P = v) or indexed store (P[k] = v) writes the pointee,
-     * not P's own cell.  A direct cell write (non-lval vreg or STACKOFF slot)
-     * and STORE_POSTINC still update P. */
-    if (q->op == TCCIR_OP_STORE_INDEXED)
-      continue;
-    IROperand dest = tcc_ir_op_get_dest(ir, q);
-    if (q->op == TCCIR_OP_STORE && irop_get_tag(dest) == IROP_TAG_VREG && dest.is_lval)
-      continue;
-    int32_t vr = irop_get_vreg(dest);
+    int32_t vr = tcc_ir_op_dest_vreg(ir, q);
     if (vr < 0)
       continue;
     if (TCCIR_DECODE_VREG_TYPE(vr) != TCCIR_VREG_TYPE_PARAM)
