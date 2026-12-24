@@ -23,7 +23,7 @@ def _dump(tmp_path, function, flags=(), disabled=None):
          "-o", str(tmp_path / "promoted.o")],
         env=env, capture_output=True, text=True, check=True,
     )
-    block = re.search(r"=== AFTER ra:umaal ===\n(.*?)=== END AFTER ra:umaal ===",
+    block = re.search(r"=== AFTER ra:umaal(?:: \S+)? ===\n(.*?)=== END AFTER ra:umaal(?:: \S+)? ===",
                       result.stdout + result.stderr, re.S)
     assert block, result.stdout + result.stderr
     return block[1]

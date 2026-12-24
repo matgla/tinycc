@@ -1670,6 +1670,7 @@ void tcc_ir_assign_physical_register(TCCIRState *ir, int vreg, int offset, int r
 const char *tcc_ir_get_op_name(TccIrOp op);
 void tcc_ir_show(TCCIRState *ir);
 void tcc_ir_dump_set_show_physical_regs(int show);
+void tcc_ir_dump_set_func_name(const char *name);
 /* -dump-ir-passes= helpers (shared by the legacy optimize loop in tccgen.c and
  * the SSA optimizer driver in ir/opt/ssa_opt.c). */
 int tcc_ir_dump_passes_match(TCCState *s, const char *pass_name);

@@ -74,7 +74,7 @@ def compile_c(text, path, *flags):
 def dumped(text, path, level, passes="all"):
     """the passes of one compile in the order they ran"""
     out = compile_c(text, path, level, "-dump-ir-passes=" + passes)
-    names = re.findall(r"^=== AFTER (\S+) ===$", out, re.M)
+    names = re.findall(r"^=== AFTER (\S+?)(?:: \S+)? ===$", out, re.M)
     if not names:
         pytest.skip("needs a compiler with CONFIG_TCC_DEBUG (it dumps the IR)")
     return names

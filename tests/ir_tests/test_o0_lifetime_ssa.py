@@ -7,6 +7,7 @@ fast path, and never changes the code at any level.
 Needs a debug cross (the default `make cross`) for -dump-ir-passes.
 """
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def _compile(tmp_path, *flags, obj="t.o"):
 
 def _phis(tmp_path, *flags):
     proc = _compile(tmp_path, *flags, "-dump-ir-passes=ssa_phi")
-    if "=== AFTER ssa_phi ===" not in proc.stdout:
+    if not re.search(r"=== AFTER ssa_phi(?:: \S+)? ===", proc.stdout):
         pytest.skip("cross built without CONFIG_TCC_DEBUG")
     return proc.stdout.count("<-- PHI")
 

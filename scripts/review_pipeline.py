@@ -761,8 +761,8 @@ def ir_dump(src, job):
     if got:
         return "\n".join(got) + "\n"
     _, out, err = sandbox([TCC, "-ccompat", "-w", "-O1", "-dump-ir", "-c", src, "-o", job / "dump.o"], job, 120)
-    secs = re.findall(r"^=== IR BEFORE OPTIMIZATIONS ===\n(.*?)^=== END IR BEFORE OPTIMIZATIONS ===", out + err, re.S | re.M)
-    return "".join("--- function %d (unnamed, in source order) ---\n%s" % (i, t) for i, t in enumerate(secs, 1))
+    secs = re.findall(r"^=== IR BEFORE OPTIMIZATIONS(?:: (\S+))? ===\n(.*?)^=== END IR BEFORE OPTIMIZATIONS(?:: \1)? ===", out + err, re.S | re.M)
+    return "".join("--- %s ---\n%s" % (fn or "function %d (unnamed, in source order)" % i, t) for i, (fn, t) in enumerate(secs, 1))
 
 
 def evaluate(src, job, target=None, dump_dir=None):

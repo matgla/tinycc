@@ -871,12 +871,20 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
                                       int *nonstatic_global_copier_out)
 {
 #ifdef CONFIG_TCC_DEBUG
+  const char *dump_fn = sym ? get_tok_str(sym->v, NULL) : NULL;
+  tcc_ir_dump_set_func_name(dump_fn);
   if (tcc_state->dump_ir)
   {
     tcc_ir_dump_set_show_physical_regs(0); /* Show only virtual registers */
-    printf("=== IR BEFORE OPTIMIZATIONS ===\n");
+    if (dump_fn && dump_fn[0])
+      printf("=== IR BEFORE OPTIMIZATIONS: %s ===\n", dump_fn);
+    else
+      printf("=== IR BEFORE OPTIMIZATIONS ===\n");
     tcc_ir_show(ir);
-    printf("=== END IR BEFORE OPTIMIZATIONS ===\n");
+    if (dump_fn && dump_fn[0])
+      printf("=== END IR BEFORE OPTIMIZATIONS: %s ===\n", dump_fn);
+    else
+      printf("=== END IR BEFORE OPTIMIZATIONS ===\n");
   }
 #endif
 
