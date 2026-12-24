@@ -16,7 +16,7 @@ starts `batch.py go --reports ...` for the first item once no batch runs and the
 Each batch: tasks from the reports, fixes (S on Qwen4, M/L on Flash-Next), grade, merge, judge, approval by
 Flash-Next, one refix of a rejection, deliver to the shared tinycc tree (a rejected fix is noted in its report).
 """
-import calendar, contextlib, json, os, re, shlex, shutil, sys, threading, time, glob, subprocess, urllib.parse
+import calendar, contextlib, datetime, json, os, re, shlex, shutil, sys, threading, time, glob, subprocess, urllib.parse
 from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import bugdesk_config as CFG
@@ -1105,7 +1105,11 @@ def _judge_live(bname=None):
     sb_act = unit_active("strata-bench")
     jl_fresh = jl_mt > 0 and (now - jl_mt < 600) and jl_mt >= rq_mt
     sf_fresh = sf_mt > 0 and (now - sf_mt < 600) and sf_mt >= rq_mt
-    active = (sb_act and jl_fresh) or (any(re.search(r"\bbatch\.py (approve|go)\b", c) for c in procs()) and (jl_fresh or sf_fresh))
+    if bname:   # this batch's judge only: another batch's approve must not light up every session
+        own = re.compile(r"\bbatch\.py (approve|go)\b.*(?<![\w-])%s(?![\w-])" % re.escape(bname))
+        active = sf_fresh or (any(own.search(c) for c in procs()) and jl_fresh)
+    else:
+        active = (sb_act and jl_fresh) or (any(re.search(r"\bbatch\.py (approve|go)\b", c) for c in procs()) and (jl_fresh or sf_fresh))
     strata_txt = ""
     if jl_mt > 0 and now - jl_mt < 600:
         try:
@@ -1237,7 +1241,70 @@ def engine_stats():
             out.extend(_strata_server_lines(s, multi=multi))
         else:
             out.extend(llama_stats(s))
+            out.extend(_llama_session_rows(s))
     return out
+
+
+def _lane_runs(g):
+    """USER 2026-12-22: the fix runs that work on GPU g now, oldest first, as [(task, run dir)]: with a two-slot
+    llama-server (Glimmer -np 2, lanes 7900 + 7900b; both write gpu 7900 in meta.json) these are session 1 and 2"""
+    out = []
+    for lbl, d in active_runs():
+        if (_run_meta(d) or {}).get("gpu") != g:
+            continue
+        try: t0 = os.path.getmtime(d + "/meta.json")
+        except OSError: t0 = 0
+        out.append((t0, lbl.split("/")[0], d))
+    # the lane names the session where batch.out tells it (7900 = session 1, 7900b = 2, as in the batch table); else start order
+    bd = _active_batch_dir()
+    lanes = _task_lanes(_log_tail(bd + "/batch.out", 400)) if bd else {}
+    rank = lambda x: {"7900": 0, "7900b": 1}.get(lanes.get(x[1]), 0.5)
+    return [(t, d) for _, t, d in sorted(out, key=lambda x: (rank(x), x[0]))]
+
+
+def _last_request(rd):
+    for l in reversed(_log_tail(rd + "/requests.jsonl", 3)):
+        try: return json.loads(l)
+        except ValueError: continue
+    return {}
+
+
+def _llama_session_rows(srv):
+    """USER 2026-12-22: one row per session of a multi-slot llama-server: the task, its own totals (requests.jsonl) and,
+    while a slot works for it, what that slot does now (/slots, matched to the run by prompt size)"""
+    slots = [s for s in (_http_json("http://127.0.0.1:%d/slots" % srv["port"]) or []) if isinstance(s, dict)]
+    runs = _lane_runs(srv["gpu"]) if len(slots) >= 2 else []
+    if not runs:
+        return []
+    last = {d: _last_request(d) for _, d in runs}
+    now = {}
+    for sl in slots:
+        if not sl.get("is_processing"):
+            continue
+        nt = sl.get("next_token"); nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
+        state = ("gen %d tok" % nt["n_decoded"]) if nt.get("n_decoded") else "prefill %s/%s" % (
+            hm((sl.get("n_prompt_tokens_cache") or 0) + (sl.get("n_prompt_tokens_processed") or 0)), hm(sl.get("n_prompt_tokens") or 0))
+        free = [d for _, d in runs if d not in now]
+        if free:   # the run whose last request is closest below this prompt: the prompt only grows
+            np_ = sl.get("n_prompt_tokens") or 0
+            d = min(free, key=lambda d: abs(np_ - ((last[d].get("usage") or {}).get("total_tokens") or 0)))
+            now[d] = state
+    rows = []
+    for i, (task, d) in enumerate(runs, 1):
+        rs = _req_stats(d) or {}
+        lt = last[d].get("timings") or {}
+        row = "  %ssession %d%s %s" % (C["b"], i, C["x"], task[:24])
+        if d in now:
+            row += C["y"] + "  [" + now[d] + "]" + C["x"]
+        if rs:
+            row += "  last: pp %d @%.0f tg %d @%.1f  tot: %d req, ctx %s, pp @%.0f tg @%.1f, cache %.0f%%, dft %.0f%%" % (
+                lt.get("prompt_n") or 0, lt.get("prompt_per_second") or 0, lt.get("predicted_n") or 0,
+                lt.get("predicted_per_second") or 0, rs["reqs"], hm(rs["ctx"][-1]) if rs.get("ctx") else "?",
+                rs.get("pp_tps") or 0, rs.get("tg_tps") or 0, rs.get("hit_pct") or 0, rs.get("dft_pct") or 0)
+        rows.append(row)
+    return rows
+
+
 def llama_events(since=0):
     """one event per request of llama_hold.py's server: new prompt tokens, prefill and decode speed, MTP drafts"""
     if not unit_active("llama-bench"): return []   # a stopped server's log is not this run's
@@ -1280,8 +1347,11 @@ def llama_stats(srv=None):
     if not srv and not unit_active("llama-bench"):
         return strata_stats() if unit_active("strata-bench") else [C["d"] + "no llama-bench / strata-bench running" + C["x"]]
     if srv:
+        # USER 2026-12-22: -c is split over the slots (-np 2: 2 x 262k, not "524k")
+        ns = len(_http_json("http://127.0.0.1:%d/slots" % srv["port"]) or []) if str(srv["ctx"]).isdigit() else 0
+        ctx = hm(int(srv["ctx"]) // max(1, ns)) if str(srv["ctx"]).isdigit() else srv["ctx"]
         head = "%s[%s :%d] %s%s ctx %s" % (C["b"], GPU_LABELS.get(srv["gpu"], srv["gpu"]), srv["port"], srv["model"], C["x"],
-                                           hm(int(srv["ctx"])) if str(srv["ctx"]).isdigit() else srv["ctx"])
+                                           ("%d x %s" % (ns, ctx)) if ns > 1 else ctx)
         now = _llama_live(srv["port"])
         logs = [srv["log"]] if srv.get("log") and os.path.isfile(srv["log"]) else []
         if not logs: return [head + (C["y"] + "  [" + now + "]" + C["x"] if now else "")]
@@ -1793,6 +1863,22 @@ def steer_send(text):
     SC["msg"] = ""   # steer_rows shows what becomes of it
 
 
+def _7900_session_streams():
+    """the stream.txt of each Glimmer session on the 7900, session 1 first"""
+    return [d + "/stream.txt" for _, d in _lane_runs("7900") if os.path.exists(d + "/stream.txt")]
+
+
+def _render_7900_panes(f, w, n, clr=0, fallback=None, head=None):
+    """USER 2026-12-22: Glimmer with 2 sessions on the 7900 in a narrow window (no room for columns): both outputs at
+    once, one above the other (session 1 on top); one session or none: the usual single pane"""
+    sfs = _7900_session_streams()
+    if len(sfs) >= 2 and n >= 7:
+        top = (n - 1) // 2
+        return (_render_stream_pane(sfs[0], w, top, clr, "7900 XTX session 1")
+                + _render_stream_pane(sfs[1], w, n - 1 - top, clr, "7900 XTX session 2"))
+    return _render_stream_pane(f, w, n, clr, "7900 XTX", fallback, head)
+
+
 def stream_box(W, n, clr=0):
     """USER 2026-12-04: the model's output as it streams (run.py's proxy writes runs/<tag>/stream.txt per request).
     When 2 GPUs (7900 XTX + B50) are active, splits vertically in half (left = 7900 XTX, right = B50)."""
@@ -1852,9 +1938,22 @@ def stream_box(W, n, clr=0):
     concurrent = bool(f7 and fb and (
         (act7 and actb) or two_gpus or (abs(mt7 - mtb) < 600 and (now - max(mt7, mtb) < 900))))
     split_2x = (two_gpus or concurrent) and W >= 70
+    s7 = _7900_session_streams()
+    if len(s7) >= 2 and W >= 100:   # USER 2026-12-22: each Glimmer session its own column, B50 (when it works) beside them
+        panes = [(s7[0], "7900 XTX session 1"), (s7[1], "7900 XTX session 2")]
+        with_b50 = bool(fb or sb or stb or "b50" in run_gpus)
+        k = 3 if with_b50 else 2
+        ws = [(W - 3 * (k - 1)) // k] * k
+        ws[-1] = W - 3 * (k - 1) - sum(ws[:-1])
+        cols = [_render_stream_pane(f, w, n, clr, tag) for (f, tag), w in zip(panes, ws)]
+        if with_b50:
+            cols.append(_render_stream_pane(fb, ws[2], n, clr, "B50", _server_fallback_lines("b50", srvs, ws[2], n, stb, bdir), hdb))
+        sep_col = C["d"] + " │ " + C["x"]
+        return [sep_col.join(_pad_vis(c, w) + C["x"] for c, w in zip(row[:-1], ws[:-1])) + sep_col + _cut(row[-1], ws[-1])
+                for row in zip(*cols)]
     if split_2x and (f7 or fb or two_gpus):
         lw = (W - 3) // 2; rw = W - 3 - lw
-        left = _render_stream_pane(f7, lw, n, clr, "7900 XTX", _server_fallback_lines("7900", srvs, lw, n, st7, bdir), hd7)
+        left = _render_7900_panes(f7, lw, n, clr, _server_fallback_lines("7900", srvs, lw, n, st7, bdir), hd7)
         if st7 and st7["task"].startswith("basefix_") and not actb and not sb and not stb:
             b50_fb = [C["d"] + "B50 unloaded — bugfix tasks start after base passes check" + C["x"]]
             right = _render_stream_pane(None, rw, n, clr, "B50", b50_fb, "B50: waiting for basefix on 7900 XTX")
@@ -1888,6 +1987,8 @@ def stream_box(W, n, clr=0):
         return [sep("Qwen thinking / output: cleared (waiting for new output)", W)]
     f = max(fresh, key=os.path.getmtime)
     g = _stream_gpu(f)
+    if g == "7900" and len(_lane_runs("7900")) >= 2:
+        return _render_7900_panes(f, W, n, clr)
     tag = "Qwen [%s]" % GPU_LABELS.get(g, g) if g == "b50" else ""
     return _render_stream_pane(f, W, n, clr, tag)
 def fit_tail(lines, n):
@@ -2235,8 +2336,21 @@ def batch_stage(bd, lines, done):
     if done:
         f = bd + "/DELIVERED" if _os.path.exists(bd + "/DELIVERED") else bd + "/ACCEPTED"
         return "delivered: " + open(f).read().strip()
-    j = [l for l in lines if " judge" in l]
+    # USER 2026-12-22: "waiting for RAM / the GPU" repeats every 2 min and hid the stage; it is a suffix, not the stage
+    wait = ""
+    if lines and "waiting for" in lines[-1]:
+        first = next((l for l in reversed(lines) if "waiting for" not in l), None)
+        w0 = lines[lines.index(first) + 1] if first is not None else lines[0]
+        what = re.search(r"waiting for (.*)", lines[-1])[1]
+        wait = " · waiting since %s for %s" % (w0.split()[0], re.sub(r" \(\d+ GB free, need \d+\)", "", what))
+        lines = [l for l in lines if "waiting for" not in l]
+        if not lines:
+            return wait.lstrip(" ·")
     last = lines[-1] if lines else ""
+    m = re.match(r"\S+ deliver: (.*)", last)
+    if m:
+        return "delivering: " + m[1][:140] + wait
+    j = [l for l in lines if " judge" in l]
     jv = _judge_live(os.path.basename(bd))
     # USER 2026-12-05: the judge model's approval (batch.py approve) after the batch judge
     ap = [l for l in lines if re.match(r"\S+ (approve|judge: (waiting|Flash-Next|Qwen4))", l) or " refix " in l]
@@ -2260,7 +2374,81 @@ def batch_stage(bd, lines, done):
     m = re.match(r"(\w+): Qwen4-Q8 (start|resumes)", msg)
     if m and "glimmer" in ((_read_json_dict("%s/%s/runs/%s/meta.json" % (BW, m[1], os.path.basename(bd))) or {}).get("model") or ""):
         msg = msg.replace("Qwen4-Q8", "Glimmer", 1)
-    return msg
+    return _rolling_status(bd, lines) or msg
+
+
+_GRADE_RE = re.compile(r"(?:\[\w+\] |rolling (?:\((\w+)\) )?)?(\w+): hidden (\S+),.* (\d+(?:\.\d+)?) s,.*-> (\w+)")
+_START_RE = re.compile(r"(\S+) (\w+): (\w[\w-]*?)(?: \([^)]*\))? (start|resumes(?: its saved session)?)(?: \[(\w+)\])?$")
+
+
+_LANE_RE = re.compile(r"^\S+ (?:\[(\w+)\] (\w+): hidden |(?:rolling )?(\w+): \S+ (?:start|resumes(?: its saved session)?) \[(\w+)\]$)")
+
+
+def _task_lanes(lines):
+    """USER 2026-12-22: {task: worker lane} from batch.out, the latest line wins: '7900b' is Glimmer's 2nd session on the
+    7900.  Start lines name the lane since batch.py logs it (12-22 evening); grade lines '[7900b] task: hidden' always did"""
+    out = {}
+    for l in lines:
+        m = _LANE_RE.match(l)
+        if m:
+            if m[1]: out[m[2]] = m[1]
+            else: out[m[3]] = m[4]
+    return out
+
+
+def _rolling_status(bd, lines):
+    """USER 2026-12-22: one short line for a rolling batch instead of its last raw log line (a grade summary with paths
+    and code size): '18/26 on head · NemoChonk: asm_x (3 min) · last: aapcs_y PASS (NemoChonk, 4/4, 16 min)'."""
+    mj = _read_json_dict(bd + "/merge.json") or {}
+    bj = _read_json_dict(bd + "/batch.json") or {}
+    total = len(bj.get("tasks") or [])
+    if not mj or not total:
+        return ""
+    landed = len(mj.get("applied") or []) + len(mj.get("resolved") or [])
+    parts = ["%d/%d on head" % (landed, total) + (", %d left out" % len(mj["skipped"]) if mj.get("skipped") else "")]
+    live = {}                                   # task -> (model, start time): started and not graded since
+    for l in lines:
+        if " rolling: using GPUs " in l:   # a restart: what ran before it is not running now (it resumes when its turn comes)
+            live.clear()
+            continue
+        g = _GRADE_RE.search(l)
+        if g:
+            live.pop(g[2], None)
+            continue
+        st = _START_RE.match(l)
+        if st:
+            live[st[2]] = (st[3], st[1])
+    # a batch started before 12-22 logs no restart line in single-lane mode: keep only runs whose agent works now
+    tag = os.path.basename(bd)
+    def _working(t):
+        for sfx in ("", "-fb", "-fn"):
+            rd = "%s/%s/runs/%s%s" % (BW, t, tag, sfx)
+            try:
+                if time.time() - os.path.getmtime(rd + "/requests.jsonl") < 900 or _realpath(rd + "/work") in opencode_cwds():
+                    return True
+            except OSError:
+                continue
+        return False
+    live = {t: v for t, v in live.items() if _working(t)}
+    for t, (mdl, at) in live.items():
+        try:
+            h, mi, se = (int(x) for x in at.split(":"))
+            t0 = datetime.datetime.combine(datetime.date.today(), datetime.time(h, mi, se))
+            mins = max(0, int((datetime.datetime.now() - t0).total_seconds() // 60))
+            parts.append("%s: %s (%d min)" % (mdl, t, mins))
+        except ValueError:
+            parts.append("%s: %s" % (mdl, t))
+    if not live and lines:
+        pm = re.match(r"\S+ (?:rolling )?(\w+): ", lines[-1])
+        if pm and not _GRADE_RE.search(lines[-1]) and pm[1] in (bj.get("tasks") or []):
+            parts.append("preparing: " + pm[1])
+    last = next((l for l in reversed(lines) if _GRADE_RE.search(l)), None)
+    if last:
+        g = _GRADE_RE.search(last)
+        landed_t = any(("rolling %s: landed" % g[2]) in l for l in lines)
+        parts.append("last: %s %s (%s%s, %d min)%s" % (g[2], g[5], (g[1] + ", ") if g[1] else "", g[3], float(g[4]) // 60,
+                                                      " -> on head" if landed_t else ""))
+    return " · ".join(parts)
 
 
 _CTX_LIM_RE = re.compile(r"\S*/(strata|llama-server) ")
@@ -2592,6 +2780,16 @@ def batch_rows(W=150, clr=0):
     # moved first; a finished one only when no batch runs (the latest one, as before)
     nb = 0
     bjs = sorted(glob.glob(T + "batches/*/batch.json"), key=lambda x: _os.path.getmtime(_os.path.dirname(x) + "/batch.out") if _os.path.exists(_os.path.dirname(x) + "/batch.out") else 0)
+    # 2026-12-22: `go` writes batch.out long before batch.json (tasks, preanalysis, sizing): show it as preparing
+    for bo in glob.glob(T + "batches/*/batch.out"):
+        bd0 = _os.path.dirname(bo)
+        if _os.path.exists(bd0 + "/batch.json") or time.time() - _os.path.getmtime(bo) > 2700: continue
+        if not any(re.search(r"\bbatch\.py (go|auto|rolling)\b", c) for c in procs()): continue
+        ls0 = [l for l in open(bo, errors="replace").read().splitlines() if l.strip()]
+        ntask = sum(1 for l in ls0 if re.search(r" go: (task \S+ from|\S+ reuses task)", l))
+        out.append("%-14s %s  preparing (go): %d task(s) so far   %s" % ("batch " + _os.path.basename(bd0), C["y"] + "running  " + C["x"],
+                                                                       ntask, (ls0[-1] if ls0 else "")[:max(20, W - 70)]))
+        nb += 1
     for bj in bjs[::-1]:
         if nb >= 3: break
         bd = _os.path.dirname(bj); b = _read_json_dict(bj)
@@ -2635,13 +2833,17 @@ def batch_rows(W=150, clr=0):
             pass
         jv_live = _judge_live(b["name"])
         judging_task = jv_live["task"] if (jv_live["active"] and jv_live["task"] not in verdict) else ""
+        judged_cell = None   # the task the judge model reads now: shown, not folded into "finished above"
         bgpus_list = parse_gpus(b.get("gpus")) if b.get("gpus") else None
+        lanes = _task_lanes(lines)
         for t in b["tasks"] + [x for x in ag if x not in b["tasks"]] + merges:
             rd, mark = _latest_task_run(T, t, tag, oc_cwd=oc_cwd)
-            nm = (mark + t)[:15] if mark else t.replace("merge_%s_" % b["name"], "M:")[:15]
+            nm = (mark + t)[:24] if mark else t.replace("merge_%s_" % b["name"], "M:")[:24]   # USER 2026-12-22: whole names
             gj = rd + "/grade/grade.json"
-            if t in ag: nm = (ag[t][0].upper() + ":" + t)[:15]
+            if t in ag: nm = (ag[t][0].upper() + ":" + t)[:24]
             glab = "cloud" if t in ag else _run_gpu_label(rd, bgpus_list)
+            if glab == "7900 XTX" and lanes.get(t) and "7900b" in lanes.values():
+                glab = "7900 s2" if lanes[t] == "7900b" else "7900 s1"
             if _os.path.exists(gj):
                 g = _read_json_dict(gj)
                 sh_s = _shell_count(rd)
@@ -2684,11 +2886,19 @@ def batch_rows(W=150, clr=0):
                 else:
                     cell = (nm, C["y"], "grading" if gr else "fixing", "%.1f" % el, sh_s, ("hidden tests and suite run now, " if gr else "") + ctx_info(rd, not gr), glab or "-", ("", "", "", ""))
             else:
-                cell = (nm, C["d"], "queued", "", "", "", "-", ("", "", "", ""))
-            if cell[2] != "queued":
+                # a task prep dropped (report closed, x86_64 only, no hidden test) never gets a tree: not waiting
+                sk = next((l for l in reversed(lines) if re.match(r"\S+ %s: .*(task skipped|task dropped)" % re.escape(t), l)), "")
+                if sk:
+                    why = re.sub(r"^\S+ %s: (report \S+ )?" % re.escape(t), "", sk)
+                    cell = (nm, C["d"], "skipped", "", "", why, "-", ("", "", "", ""))
+                else:
+                    cell = (nm, C["d"], "queued", "", "", "", "-", ("", "", "", ""))
+            if t == judging_task: judged_cell = len(cells)
+            if cell[2] not in ("queued", "skipped"):
                 cell = cell[:5] + (task_links(T, bd, t, rd) + cell[5],) + cell[6:]
             cells.append(cell)
-            prevs.append(_prev_attempt(rd, tag, lines, t, bgpus_list) if cell[2] != "queued" else "")
+            prevs.append(_prev_attempt(rd, tag, lines, t, bgpus_list) if cell[2] not in ("queued", "skipped") else "")
+        judged = cells[judged_cell] if judged_cell is not None else None
         live_cell = any(c[2] in ("fixing", "grading") or c[2] in ag.values() for c in cells)
         live_batch = run or live_cell or unit_active("bench-go") or any(re.search(r"\bbatch\.py\b", c) and b["name"] in c for c in procs())
         batch_mtime = max([_os.path.getmtime(p) for p in glob.glob(bd + "/*") if _os.path.isfile(p)] or [0])
@@ -2706,7 +2916,7 @@ def batch_rows(W=150, clr=0):
         bname = "batch " + b["name"]
         bgpus = (" [%s]" % fmt_gpus(b.get("gpus"))) if b.get("gpus") else ""
         lk = link(bd + "/review/REPORT.md", bname)
-        out.append("%s%s%s %s  %2d pass %2d fail %2d left   %s" % (lk or bname, " " * max(0, 14 - len(bname)), bgpus, st, npass, nfail, len(cells) - npass - nfail, stage[:max(20, W - 64)]))
+        out.append("%s%s%s %s  %2d pass %2d fail %2d left   %s" % (lk or bname, " " * max(0, 14 - len(bname)), bgpus, st, npass, nfail, sum(1 for c in cells if c[2] != "skipped") - npass - nfail, stage[:max(20, W - 64)]))
         # USER 2026-12-04: one row per task, columns like the table above
         nw = max([len(c[0]) for c in cells] + [12])
         pw = min(64, max([len(x) for x in prevs] + [0]))   # the column exists only while a shown task is a later attempt
@@ -2715,7 +2925,7 @@ def batch_rows(W=150, clr=0):
             nw, "task", "gpu", "state", "min", "shells", "pp/s", "tg/s", "dft", "hit%", phead, "result") + C["x"])
         # USER 2026-12-16: at most 2 queued rows so more finished and ongoing tasks stay visible
         max_que = 2
-        act_c = [c for c in cells if c[2] in ("fixing", "grading") or c[2] in ag.values()]
+        act_c = [c for c in cells if c[2] in ("fixing", "grading") or c[2] in ag.values() or c is judged]
         que_c = [c for c in cells if c[2] == "queued"]
         fin_c = [c for c in cells if c not in act_c and c not in que_c]
         keep_fin = max(2, 8 - len(act_c) - min(max_que, len(que_c)))
@@ -3070,8 +3280,9 @@ def batch_model(name, created, q):
                 not x.get("batch") and x.get("started") and created and x["started"] <= created <= (x.get("ended") or "9")):
             return x.get("model") or ""
     return ""
-BF = {"on": False, "rows": [], "t": 0, "cur": 0, "marked": set(), "filter": 0, "gpu": 2, "model": 0, "effort": 0, "msg": "", "busy": False}
-FILTERS = ("to do", "all", "S", "M", "L", "has task", "not auto")
+# USER 2026-12-22: default GPUs = the 7900 alone (GPU_CHOICES[0]); the B50 landed 4 of 13 tasks at ~45 min each (q62-q70)
+BF = {"on": False, "rows": [], "t": 0, "cur": 0, "marked": set(), "filter": 0, "gpu": 0, "model": 0, "effort": 0, "msg": "", "busy": False}
+FILTERS = ("to do", "all", "not merged", "S", "M", "L", "has task", "not auto")
 WHY = {"has a task": "has task", "skipped": "mk_task skip", "no runnable ```c main": "no c main", "size L": "size L",
        "not a correctness report": "not wrong-code",
        "invalid-input / diagnostic (not runnable oracle)": "invalid/diag"}
@@ -3114,6 +3325,7 @@ def bf_rows(sync=False):
     elif f in ("S", "M", "L"): rows = [x for x in rows if x["size"] == f]
     elif f == "has task": rows = [x for x in rows if x["task"]]
     elif f == "not auto": rows = [x for x in rows if not x["auto"]]
+    elif f == "not merged": rows = [x for x in rows if x.get("nogo")]   # USER 2026-12-22: rejected / failed / not delivered
     return rows
 
 
@@ -3146,8 +3358,14 @@ def bugfix_screen():
     for x in q["done"][-max(1, min(3, 6 - len(ql))):]:
         # USER 2026-12-11: whether the batch was delivered (batch.py writes batches/B/OUTCOME)
         oc = q_outcome(x.get("batch"))
-        col, what = (C["g"], "DELIVERED") if oc.get("ok") else (C["r"], "NOT DELIVERED") if oc.get("ok") is False else \
-            (C["d"], "nothing") if oc else (C["d"], "rc=%s" % x.get("rc"))
+        # 2026-12-22: OUTCOME is the batch's, the last run's: a run that stopped before it (rc != 0) is not that outcome
+        # (a stopped unit ends with rc 0 too: the outcome written after this run ended belongs to a later run)
+        if oc and x.get("ended") and (_sess_ts(oc.get("at")) or 0) - (_sess_ts(x["ended"]) or 0) > 60:
+            oc = {"ok": None, "text": "stopped before the end; a later run finished the batch"}
+            col, what = C["d"], "STOPPED"
+        else:
+            col, what = (C["g"], "DELIVERED") if oc.get("ok") else (C["r"], "NOT DELIVERED") if oc.get("ok") is False else \
+                (C["d"], "nothing") if oc else (C["d"], "rc=%s" % x.get("rc"))
         ql.append(C["d"] + "done    #%d %s batch %s: " % (x["id"], x.get("ended", "")[5:16], x.get("batch") or "-") + col + what
                   + C["x"] + C["d"] + " " + (oc.get("text") or q_label(x)) + C["x"])
     o += [""] + [(l if len(re.sub(r"\033\[[0-9;]*m", "", l)) <= W else l[:W - 1] + "…") for l in ql][:6]
@@ -3167,7 +3385,8 @@ def bugfix_screen():
         st = inq.get(x["slug"]) or ("auto" if x["auto"] else WHY.get(x["why"].split(":")[0], x["why"][:12]))
         line = "%s [%s] %s%s%s  %-14s %-12s %-52s %s" % (">" if cur else " ", "x" if x["slug"] in BF["marked"] else " ",
                                                       sc.get(x["size"], ""), x["size"], C["x"], st, (x["task"] or "")[:12],
-                                                      x["slug"][:52], ((C["b"] + "[feature] " + C["x"]) if x.get("feature") else "") + x["title"])
+                                                      x["slug"][:52], ((C["b"] + "[feature] " + C["x"]) if x.get("feature") else "")
+                                                      + ((C["r"] + "[" + x["nogo"] + "] " + C["x"]) if x.get("nogo") else "") + x["title"])
         o.append(_cut((C["b"] if cur else "") + line + C["x"], W))
     o = (o + [""] * H)[:H - 2] + [C["y"] + BF["msg"][:W - 1] + C["x"]]
     return [_cut(x, W) for x in o]
@@ -3859,8 +4078,9 @@ def _collect_sessions():
         live_oc = any(c == _realpath(os.path.join(BW, t, "runs", sfx, "work"))
                       or c.startswith(_realpath(os.path.join(BW, t, "runs", sfx, "work")) + "/")
                       for t in tasks for sfx in (tag, tag + "-fb", tag + "-fn", tag + "-refix", tag + "-refix-fb", tag + "-refix-fn") for c in oc_cwd)
-        run = (any(a.startswith(name) and a.endswith(".sh") for a in alive)
-               or any(re.search(r"\bbatch\.py\b", c) and name in c for c in ps)
+        name_re = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(name))   # q6 is not q66
+        run = (any(a.startswith(name) and a.endswith(".sh") and not a[len(name):len(name) + 1].isalnum() for a in alive)
+               or any(re.search(r"\bbatch\.py\b", c) and name_re.search(c) for c in ps)
                or live_oc
                or ((runner_act or go_act) and _q_matches_batch(q_run, name, tasks, b.get("created"))))
         ckey = (mtime, bool(C["x"]))
