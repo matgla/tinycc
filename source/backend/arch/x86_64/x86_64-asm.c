@@ -1568,6 +1568,15 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
                         if (!(regs_allocated[reg] & REG_IN_MASK) && !(reserved_regs && reserved_regs[reg]))
                             goto reg_found1;
                     }
+                    /* Every unreserved register is taken: fall back to a
+                       callee-saved register holding a live non-operand value,
+                       which asm_gen_code saves and restores around the asm. */
+                    for(k = 0; k < NB_ASM_ANY_REGS; k++) {
+                        reg = asm_any_regs[k];
+                        if ((reg == TREG_RBX || reg >= TREG_R12) &&
+                            !(regs_allocated[reg] & (REG_IN_MASK | REG_OUT_MASK)))
+                            goto reg_found1;
+                    }
                     goto try_next;
                 reg_found1:
                     regs_allocated[reg] |= REG_IN_MASK;
