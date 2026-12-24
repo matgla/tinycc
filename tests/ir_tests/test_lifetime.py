@@ -1265,3 +1265,97 @@ def test_object_member_code_unchanged(tmp_path, opt):
     checked = _compile(tmp_path, corpus, opt, obj="checked.o")
     assert plain.returncode == 0 and checked.returncode == 0
     assert (tmp_path / "plain.o").read_bytes() == (tmp_path / "checked.o").read_bytes()
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_decl_after_label_reapplied(tmp_path, opt):
+    """Declarations right after do/case/goto labels are re-applied on back
+    and switch edges, while declarations before a loop header keep writes."""
+    agg_do = (
+        "#pragma yasc\nvolatile int g;\nint f(int n);\n"
+        "int f(int n) {\n  do {\n    char b[4] = undefined;\n"
+        "    g = b[0];\n    b[0] = 1;\n  } while (--n);\n  return 3;\n}\n"
+    )
+    r = _compile(tmp_path, agg_do, opt, "-Wlifetime")
+    assert "read before anything is written to it" in r.stderr
+
+    agg_before = (
+        "#pragma yasc\nvolatile int g;\nint f(int n);\n"
+        "int f(int n) {\n  char b[4] = undefined;\n  do {\n"
+        "    if (n == 3) b[0] = 1; else g = b[0];\n  } while (--n);\n  return 3;\n}\n"
+    )
+    r = _compile(tmp_path, agg_before, opt, "-Wlifetime")
+    assert r.returncode == 0 and "read before anything" not in r.stderr
+
+    agg_switch = (
+        "#pragma yasc\nvolatile int g;\nint f(int k);\n"
+        "int f(int k) {\n  switch (k) {\n  case 1: {\n"
+        "    char b[4] = undefined;\n    g = b[0];\n    return 1;\n"
+        "  }\n  default: return 2;\n  }\n}\n"
+    )
+    r = _compile(tmp_path, agg_switch, opt, "-Wlifetime")
+    assert "read before anything is written to it" in r.stderr
+
+    sc_switch = (
+        "volatile int g;\nint f(int k);\n"
+        "int f(int k) {\n  switch (k) {\n  case 1: {\n"
+        "    int x;\n    g = x;\n    return 1;\n"
+        "  }\n  default: return 2;\n  }\n}\n"
+    )
+    r = _compile(tmp_path, sc_switch, opt, "-Wuninitialized", "-Wmaybe-uninitialized")
+    assert "'x' is used uninitialized" in r.stderr
+
+    sc_do = (
+        "volatile int g;\nint f(int n);\n"
+        "int f(int n) {\n  do {\n    int b;\n    g = b;\n    b = 1;\n"
+        "  } while (--n);\n  return 3;\n}\n"
+    )
+    r = _compile(tmp_path, sc_do, opt, "-Wuninitialized")
+    assert "'b' is used uninitialized" in r.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_undefined_addr_to_inlined_in_param(tmp_path, opt):
+    """Passing &x of an `= undefined` scalar to an inlined callee's in/inout
+    parameter names the callee and parameter at every -O level."""
+    src_in = (
+        "#pragma yasc\nvolatile int g;\n"
+        "static inline int rd(int *p) { return *p; }\n"
+        "int f(void);\nint f(void) {\n  int x = undefined;\n"
+        "  g = rd(&x);\n  return 1;\n}\n"
+    )
+    r = _compile(tmp_path, src_in, opt, "-Wlifetime")
+    assert "has no value yet where it goes to parameter 1 of 'rd'" in r.stderr
+
+    src_inout = (
+        "#pragma yasc\nvolatile int g;\n"
+        "static inline void bump(inout int *p) { *p += 1; }\n"
+        "int f(void);\nint f(void) {\n  int x = undefined;\n"
+        "  bump(&x);\n  return 1;\n}\n"
+    )
+    r = _compile(tmp_path, src_inout, opt, "-Wlifetime")
+    assert "has no value yet where it goes to parameter 1 of 'bump'" in r.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_member_nonnull_survives_inlined_recheck(tmp_path, opt):
+    """A member proven non-null before an inlined callee re-checks it stays
+    non-null afterward."""
+    src = (
+        "typedef struct { bool visible; } Fm;\n"
+        "typedef struct { Fm *?owned fm; int n; } Ed;\n"
+        "void toggle(inout Fm *?f);\n"
+        "void toggle(inout Fm *?f) { if (f) { f->visible = !f->visible; } }\n"
+        "int show(inout Ed *e);\n"
+        "int show(inout Ed *e) {\n"
+        "  if (!e->fm) return 0;\n"
+        "  toggle(e->fm);\n"
+        "  if (e->fm->visible) e->n = 1;\n"
+        "  return e->n;\n}\n"
+    )
+    p = tmp_path / "recheck.yc"
+    p.write_text(src)
+    r = subprocess.run([str(TCC), "-c", "-Wall", opt, str(p), "-o", str(tmp_path / "recheck.o")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "may be null" not in r.stderr

@@ -662,10 +662,11 @@ typedef struct IRLtVar
 typedef struct IRUnAgg
 {
   int off, size;
-  int tok;        /* its name */
-  int line;       /* where it is declared */
-  int idx;        /* the instruction its declaration comes before */
-  uint8_t silent; /* declared in an inlined body */
+  int tok;             /* its name */
+  int line;            /* where it is declared */
+  int idx;             /* the instruction its declaration comes before */
+  uint8_t silent;      /* declared in an inlined body */
+  uint8_t after_label; /* declared right after a block-header label */
 } IRUnAgg;
 #define LTV_OWNED 1 /* `T * owned`: followed for ownership */
 #define LTV_MAYBE 2 /* `T * maybe`: followed for null */
@@ -733,6 +734,7 @@ typedef struct IRLtEvent
   int32_t idx;
   int32_t var; /* index in lt_vars */
   int line;
+  uint8_t after_label; /* declared right after a block-header label (un_events) */
 } IRLtEvent;
 #define LT_EV_RETURN (-1)
 #define LT_EV_RESULT(v) (-2 - (v)) /* the inlined body whose result is variable v ends */
@@ -1186,6 +1188,8 @@ typedef struct TCCIRState
   /* ... yasc's `= undefined` arrays and structs (un_agg_check) */
   IRUnAgg *un_aggs;
   int un_nb_aggs;
+  /* next_instruction_index + 1 of the most recent block-header label (do, case, default, goto) */
+  int un_label_idx_plus1;
   /* The VARs the last SRA run on this function created, [lo, hi); -1 when it
    * made none or did not run.  ssa_var_promotable relaxes its rules for them. */
   int sra_var_lo, sra_var_hi;
@@ -1548,6 +1552,11 @@ void tcc_ir_lt_free(TCCIRState *ir);
 int tcc_ir_un_wanted(void);
 void tcc_ir_un_add_var(TCCIRState *ir, int32_t vreg, struct Sym *sym);
 void tcc_ir_un_add_agg(TCCIRState *ir, int off, int size, struct Sym *sym);
+static inline void tcc_ir_un_mark_label(TCCIRState *ir)
+{
+  if (ir)
+    ir->un_label_idx_plus1 = ir->next_instruction_index + 1;
+}
 void tcc_ir_flow_checks(TCCIRState *ir, struct Sym *func);
 void tcc_ir_null_deref_check(TCCIRState *ir);
 int tcc_ir_dp_wanted(void);

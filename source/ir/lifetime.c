@@ -6101,6 +6101,9 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
       uint8_t *st = &out[s * c->nv + zv];
       uint8_t own = *st & LT_OWNBITS;
       uint8_t w = *st & LT_WBITS;
+      if (!lt_handle(c, zv) && lt_maybe(c, zv) &&
+          (*st & LT_NULLBITS) == (taken == zero_taken ? LT_N_SET : LT_N_NULL))
+        c->efeas[s] = 0;
       if (taken == zero_taken)
       {
         /* (a member not followed yet: null, it owns nothing either) */
@@ -6156,6 +6159,8 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
               *st = (*st & ~LT_MOVED) | LT_NULL;
             continue;
           }
+          if ((*st & LT_NULLBITS) == (taken == zero_taken ? LT_N_SET : LT_N_NULL))
+            c->efeas[s] = 0;
           *st = (*st & ~LT_NULLBITS) | (taken == zero_taken ? LT_N_NULL : LT_N_SET);
         }
     }
@@ -7777,6 +7782,7 @@ void tcc_ir_un_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   e->idx = ir->next_instruction_index;
   e->var = ir->un_nb_vars++;
   e->line = v->line;
+  e->after_label = (ir->un_label_idx_plus1 == ir->next_instruction_index + 1);
 }
 
 /* yasc: an array, struct or union declared `= undefined` (no value): the
@@ -7794,6 +7800,7 @@ void tcc_ir_un_add_agg(TCCIRState *ir, int off, int size, Sym *sym)
   a->line = file ? file->line_num : 0;
   a->idx = ir->next_instruction_index;
   a->silent = tcc_state->in_inline_expansion != 0;
+  a->after_label = (ir->un_label_idx_plus1 == ir->next_instruction_index + 1);
 }
 
 typedef struct UnCtx
@@ -7941,6 +7948,26 @@ static int un_out_bind(UnCtx *c, IRQuadCompact *q, IROperand dest)
   return un_bind_kind(c, q, dest, 0);
 }
 
+/* ASSIGN / STORE q binds its src1 to an inlined callee's yasc parameter that
+   may read it: returns 2 (like un_param_kind) with *callee and *argno set,
+   else 0. */
+static int un_inparam_kind(TCCIRState *ir, IRQuadCompact *q, IROperand dest, int *callee, int *argno)
+{
+  int32_t dv;
+  if ((q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_STORE) || !ir->un_nb_inparam || irop_is_none(dest) ||
+      !irop_dest_defines_vreg(dest) || (dv = irop_get_vreg(dest)) < 0 ||
+      TCCIR_DECODE_VREG_TYPE(dv) != TCCIR_VREG_TYPE_VAR)
+    return 0;
+  for (int p = 0; p < ir->un_nb_inparam; p++)
+    if (ir->un_inparam[3 * p] == dv && ir->un_inparam[3 * p + 2] > 0)
+    {
+      *callee = ir->un_inparam[3 * p + 1];
+      *argno = ir->un_inparam[3 * p + 2];
+      return 2;
+    }
+  return 0;
+}
+
 /* the yasc variable (any chunk) whose address OP is, directly (&v, or LEA's
    src1 when LEA is set) or through a temp that holds it; -1 none */
 static int un_addr_var(UnCtx *c, IRQuadCompact *q, IROperand op, int lea)
@@ -8008,7 +8035,8 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
      going to a yasc parameter */
   if ((q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ASSIGN) && !irop_is_none(dest) && irop_dest_defines_vreg(dest) &&
       irop_get_vreg(dest) >= 0 && TCCIR_DECODE_VREG_TYPE(irop_get_vreg(dest)) == TCCIR_VREG_TYPE_VAR &&
-      !un_out_bind(c, q, dest) && !un_bind_kind(c, q, dest, 1) && (v = un_addr_var(c, q, src1, q->op == TCCIR_OP_LEA)) >= 0)
+      !un_out_bind(c, q, dest) && !un_bind_kind(c, q, dest, 1) &&
+      un_inparam_kind(c->ir, q, dest, &callee, &argno) != 2 && (v = un_addr_var(c, q, src1, q->op == TCCIR_OP_LEA)) >= 0)
   {
     if ((bit = un_var_bit(c, v)))
     {
@@ -8042,7 +8070,9 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
     return 1;
   }
   /* &v to a parameter that may read it: an `= undefined` v needs a value by now */
-  if (un_param_kind(c->ir, c->calls, q, &callee, &argno) == 2 && (v = un_addr_var(c, q, src1, 0)) >= 0)
+  if ((un_param_kind(c->ir, c->calls, q, &callee, &argno) == 2 ||
+       un_inparam_kind(c->ir, q, dest, &callee, &argno) == 2) &&
+      (v = un_addr_var(c, q, src1, 0)) >= 0)
   {
     if ((bit = un_var_bit(c, v)))
     {
@@ -8082,13 +8112,15 @@ static int un_addr_insn(UnCtx *c, IRQuadCompact *q, IROperand dest, IROperand sr
 }
 
 /* declarations before instruction i: those variables are uninitialised
-   (again, for one declared in a loop body) */
-static void un_declare(UnCtx *c, int i, uint32_t *u, uint32_t *s)
+   (again, for one declared in a loop body).  When after_only is set (a
+   backward or self edge), apply only declarations written after the target
+   block's label so a variable declared before a loop header keeps its writes. */
+static void un_declare(UnCtx *c, int i, int after_only, uint32_t *u, uint32_t *s)
 {
   for (int k = c->ev_first[i]; k < c->ev_first[i + 1]; k++)
   {
     int ev = c->ir->un_events[k].var;
-    if (ev >= c->base && ev < c->base + 32)
+    if (ev >= c->base && ev < c->base + 32 && (!after_only || c->ir->un_events[k].after_label))
     {
       *u |= 1u << (ev - c->base);
       *s &= ~(1u << (ev - c->base));
@@ -8112,7 +8144,7 @@ static void un_block(UnCtx *c, int b)
     int v;
     uint32_t bit;
     if (i > bb->start_idx)
-      un_declare(c, i, &c->u, &c->s);
+      un_declare(c, i, 0, &c->u, &c->s);
     if (un_addr_insn(c, q, dest, cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none()))
       continue;
     if (cfg->has_src1)
@@ -8146,7 +8178,7 @@ static void un_note_outparams(TCCIRState *ir)
     int pos;
     if (lv->arg_index < 0 || TCCIR_DECODE_VREG_TYPE(lv->vreg) != TCCIR_VREG_TYPE_VAR)
       continue;
-    if (ir->un_nb_aggs && lv->arg_report)
+    if (lv->arg_report)
     {
       ir->un_inparam = lt_grow(ir->un_inparam, ir->un_nb_inparam, 3 * sizeof(int32_t));
       ir->un_inparam[3 * ir->un_nb_inparam] = lv->vreg;
@@ -8277,7 +8309,9 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
                              (k == nops - 1 && q->op == TCCIR_OP_STORE && !irop_is_none(d) && !irop_dest_defines_vreg(d) &&
                               ops[k].is_lval)
                          ? 1
-                     : k == 0 && cfg->has_src1 && !ops[k].is_lval && un_param_kind(ir, calls, q, &callee, &argno) == 2
+                     : k == 0 && cfg->has_src1 && !ops[k].is_lval &&
+                             (un_param_kind(ir, calls, q, &callee, &argno) == 2 ||
+                              un_inparam_kind(ir, q, d, &callee, &argno) == 2)
                          ? 4
                      : k == 0 && cfg->has_src1 && !ops[k].is_lval &&
                              (un_param_kind(ir, calls, q, &callee, &argno) == 3 || un_bind_kind(&c, q, d, 1))
@@ -8314,7 +8348,7 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
     memset(in_s, 0, nb * sizeof(uint32_t));
     memset(reached, 0, nb);
     reached[0] = 1;
-    un_declare(&c, c.cfg->blocks[0].start_idx, &in_u[0], &in_s[0]);
+    un_declare(&c, c.cfg->blocks[0].start_idx, 0, &in_u[0], &in_s[0]);
     c.report = 0;
     for (int changed = 1; changed;)
     {
@@ -8332,9 +8366,9 @@ static void un_check(TCCIRState *ir, const LtCalls *calls)
         {
           int t = bb->succs[k];
           uint32_t eu = c.u, es = c.s;
-          /* a forward edge passes the declarations at the target's start */
-          if (c.cfg->blocks[t].start_idx > bb->start_idx)
-            un_declare(&c, c.cfg->blocks[t].start_idx, &eu, &es);
+          /* a forward edge passes all declarations at the target's start; a
+             backward/self edge passes only those written after its label */
+          un_declare(&c, c.cfg->blocks[t].start_idx, c.cfg->blocks[t].start_idx <= bb->start_idx, &eu, &es);
           uint32_t nu = in_u[t] | eu, ns = in_s[t] | es;
           if (nu != in_u[t] || ns != in_s[t] || !reached[t])
             in_u[t] = nu, in_s[t] = ns, reached[t] = 1, changed = 1;
@@ -8458,11 +8492,13 @@ static void ua_read(UnAggCtx *c, int a, int line)
   ua_set(c, a);
 }
 
-/* the declarations before instruction i: those objects have no value (again) */
-static void ua_declare(UnAggCtx *c, int i, uint32_t *u, uint32_t *s)
+/* the declarations before instruction i: those objects have no value (again).
+   When after_only is set (a backward or self edge), apply only declarations
+   written after the target block's label. */
+static void ua_declare(UnAggCtx *c, int i, int after_only, uint32_t *u, uint32_t *s)
 {
   for (int a = c->base; a < c->base + c->n; a++)
-    if (c->ir->un_aggs[a].idx == i && c->ir->un_aggs[a].size > 0)
+    if (c->ir->un_aggs[a].idx == i && c->ir->un_aggs[a].size > 0 && (!after_only || c->ir->un_aggs[a].after_label))
     {
       *u |= 1u << (a - c->base);
       *s &= ~(1u << (a - c->base));
@@ -8495,7 +8531,7 @@ static void ua_block(UnAggCtx *c, const IRCFG *cfg, int b)
     src[0] = rc->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
     src[1] = rc->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
     if (i > bb->start_idx)
-      ua_declare(c, i, &c->u, &c->s);
+      ua_declare(c, i, 0, &c->u, &c->s);
     /* its address as an argument: `out` writes it, a parameter that may read
        it needs a value, anything else stops following it */
     if (q->op == TCCIR_OP_FUNCPARAMVAL && (a = ua_addr(c, q, src[0])) >= 0)
@@ -8614,7 +8650,7 @@ static void un_agg_check(TCCIRState *ir, const LtCalls *calls)
       memset(in_s, 0, nb * sizeof(uint32_t));
       memset(reached, 0, nb);
       reached[0] = 1;
-      ua_declare(&c, cfg->blocks[0].start_idx, &in_u[0], &in_s[0]);
+      ua_declare(&c, cfg->blocks[0].start_idx, 0, &in_u[0], &in_s[0]);
       c.report = 0;
       for (int changed = 1; changed;)
       {
@@ -8632,9 +8668,9 @@ static void un_agg_check(TCCIRState *ir, const LtCalls *calls)
           {
             int t = bb->succs[k];
             uint32_t eu = c.u, es = c.s;
-            /* a forward edge passes the declarations at the target's start */
-            if (cfg->blocks[t].start_idx > bb->start_idx)
-              ua_declare(&c, cfg->blocks[t].start_idx, &eu, &es);
+            /* a forward edge passes all declarations at the target's start; a
+               backward/self edge passes only those written after its label */
+            ua_declare(&c, cfg->blocks[t].start_idx, cfg->blocks[t].start_idx <= bb->start_idx, &eu, &es);
             uint32_t nu = in_u[t] | eu, ns = in_s[t] | es;
             if (nu != in_u[t] || ns != in_s[t] || !reached[t])
               in_u[t] = nu, in_s[t] = ns, reached[t] = 1, changed = 1;
