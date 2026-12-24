@@ -90,6 +90,14 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       loc -= PTR_SIZE;
       int alloca_slot = loc;
       tcc_ir_gen_vla_sp_save(tcc_state->ir, alloca_slot);
+      /* Leaving a nested VLA scope restores the stack pointer saved for the
+         enclosing one: save it again, below this block. */
+      for (struct scope *sc = cur_scope; sc; sc = sc->prev)
+        if (sc->vla.num)
+        {
+          tcc_ir_gen_vla_sp_save(tcc_state->ir, sc->vla.loc);
+          break;
+        }
       /* a load of it is a frame address: -Wreturn-local-addr, -Wdangling-pointer */
       tcc_ir_dp_add_alloca_slot(tcc_state->ir, alloca_slot);
 #ifdef CONFIG_TCC_BCHECK
@@ -284,7 +292,7 @@ static int fp_is_nonnative_real(const SValue *sv)
           bt == VT_BF16);
 }
 
-static void fp_classify_int_operand(void)
+void fp_classify_int_operand(void)
 {
   if (fp_is_nonnative_real(vtop))
   {

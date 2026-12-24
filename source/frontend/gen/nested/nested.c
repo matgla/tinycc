@@ -392,9 +392,66 @@ int nested_capture_add(NestedFunc *nf)
     NESTED_TABLE_RESIZE(nf->captured_tokens, cap);
     NESTED_TABLE_RESIZE(nf->captured_vregs, cap);
     NESTED_TABLE_RESIZE(nf->captured_types, cap);
+    NESTED_TABLE_RESIZE(nf->captured_size_of, cap);
     NESTED_TABLE_RESIZE(nf->captured_chain_depth, cap);
   }
+  nf->captured_size_of[nf->nb_captured] = NULL;
   return nf->nb_captured++;
+}
+
+/* A parent's variably modified type named in the body: the run-time size of
+   each VLA dimension lives in a slot of the declaring frame, read through the
+   static chain like a captured variable (vla_size_slot). */
+static void nested_capture_vla_sizes(NestedFunc *nf, const CType *type)
+{
+  while ((type->t & VT_BTYPE) == VT_PTR)
+  {
+    const Sym *ref = type->ref;
+    if (type->t & VT_VLA)
+    {
+      NestedFunc *up = nf->parent_nf;
+      int offset = ref->c, depth = 1, i, c;
+      for (i = 0; i < nf->nb_captured; i++)
+        if (nf->captured_size_of[i] == ref)
+          break;
+      if (i == nf->nb_captured)
+      {
+        for (i = 0; up && i < up->nb_captured; i++)
+          if (up->captured_size_of[i] == ref)
+          {
+            offset = up->captured_offsets[i];
+            depth = up->captured_chain_depth[i] + 1;
+            up->needs_chain_save = 1;
+            if (tcc_state->ir && tcc_state->ir->has_static_chain)
+              tcc_state->ir->needs_chain_save = 1;
+            break;
+          }
+        c = nested_capture_add(nf);
+        nf->captured_vregs[c] = -1;
+        nf->captured_offsets[c] = offset;
+        nf->captured_tokens[c] = 0;
+        nf->captured_types[c] = *vla_size_ctype();
+        nf->captured_chain_depth[c] = depth;
+        nf->captured_size_of[c] = ref;
+      }
+    }
+    type = &ref->type;
+  }
+  if ((type->t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(type))
+    for (Sym *m = sym_first(type->ref); m; m = m->next)
+      nested_capture_vla_sizes(nf, &m->type);
+}
+
+/* The frame offset to read the size slot of VLA dimension `ref` at: its own
+   c, or in a nested function the capture standing for the parent's. */
+int vla_size_slot(const Sym *ref)
+{
+  const NestedFunc *nf = tcc_state->current_nested_func;
+  if (nf && tcc_state->ir)
+    for (int i = 0; i < nf->nb_captured && i < tcc_state->ir->captured_count; i++)
+      if (nf->captured_size_of[i] == ref)
+        return tcc_state->ir->captures[i].vbase;
+  return ref->c;
 }
 
 void nested_parent_typedef_add(NestedFunc *nf, int v, const CType *type)
@@ -455,9 +512,11 @@ void nested_func_release(NestedFunc *nf)
   tcc_free(nf->captured_tokens);
   tcc_free(nf->captured_vregs);
   tcc_free(nf->captured_types);
+  tcc_free(nf->captured_size_of);
   tcc_free(nf->captured_chain_depth);
   nf->captured_offsets = nf->captured_tokens = nf->captured_vregs = nf->captured_chain_depth = NULL;
   nf->captured_types = NULL;
+  nf->captured_size_of = NULL;
   nf->nb_captured = nf->cap_captured = 0;
   tcc_free(nf->parent_typedef_tokens);
   tcc_free(nf->parent_typedef_types);
@@ -931,12 +990,14 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     case TOK_CUINT:
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -947,6 +1008,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
     case TOK_CBITINT:
     case TOK_CUBITINT:
 #if LONG_SIZE == 8
@@ -967,6 +1030,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
       break;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {
@@ -1018,6 +1083,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
           nf->captured_types[c] = s->type;
           nf->captured_chain_depth[c] = 1; /* direct parent */
         }
+        nested_capture_vla_sizes(nf, &s->type);
       }
       /* Not found in parent locals — search parent's own captured vars.
        * level1 captured 'a' from main with depth 1, so level2 inherits
@@ -1054,9 +1120,17 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
               if (tcc_state->ir && tcc_state->ir->has_static_chain)
                 tcc_state->ir->needs_chain_save = 1;
             }
+            nested_capture_vla_sizes(nf, &nf->captured_types[c]);
             break;
           }
         }
+      }
+
+      /* a variably modified typedef of the parent: its size slots */
+      {
+        Sym *d = is_shadowed ? NULL : sym_find(t);
+        if (d && (d->type.t & VT_TYPEDEF))
+          nested_capture_vla_sizes(nf, &d->type);
       }
 
       /* Non-local goto detection: if previous token was TOK_GOTO
@@ -1163,12 +1237,14 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CINT:
     case TOK_CCHAR:
     case TOK_LCHAR:
+    case TOK_CCHAR16:
     case TOK_LINENUM:
     case TOK_PACK_REPLAY:
     case TOK_CUINT:
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
     case TOK_CINT_I:
+    case TOK_CUINT_I:
 #if LONG_SIZE == 4
     case TOK_CLONG:
     case TOK_CULONG:
@@ -1179,6 +1255,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     case TOK_CDOUBLE_I:
     case TOK_CLLONG:
     case TOK_CULLONG:
+    case TOK_CLLONG_I:
+    case TOK_CULLONG_I:
     case TOK_CBITINT:
     case TOK_CUBITINT:
 #if LONG_SIZE == 8
@@ -1199,6 +1277,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
       break;
     case TOK_STR:
     case TOK_LSTR:
+    case TOK_STR16:
+    case TOK_STR32:
     case TOK_PPNUM:
     case TOK_PPSTR:
     {

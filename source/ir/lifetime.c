@@ -8667,15 +8667,27 @@ static const IRLtVar *dp_name(TCCIRState *ir, int32_t vreg)
 #define DP_OFVAR 0x10 /* with DP_FRAME: &v of a followed variable (index: the variable) */
 #define DP_INDEX(f) ((f) >> 8)
 
-/* A global written with a frame address: followed like a variable, reported
-   when one may still be there as the function returns (`g = &x; use(); g =
-   0;` is fine). */
+/* Memory written with a frame address, followed like a variable: a global, or
+   what a parameter points at -- reported when one may still be there as the
+   function returns (`g = &x; use(); g = 0;` is fine) -- and a slot of this
+   frame (`s.p = &x`), which only carries the address. */
+enum
+{
+  DPL_NONE,
+  DPL_GLOBAL,
+  DPL_PARAM,
+  DPL_SLOT,
+};
+#define DP_ANY_OFF INT32_MIN /* `garr[i]`: somewhere in the object */
+
 typedef struct DpLoc
 {
-  Sym *sym;
-  int32_t addend;
-  int line;       /* the store that left the frame address (reporting walk) */
+  uint8_t kind; /* DPL_* */
   uint8_t reported;
+  Sym *sym;     /* DPL_GLOBAL */
+  int32_t base; /* DPL_PARAM: its position; DPL_SLOT: the slot */
+  int32_t off;  /* DPL_GLOBAL, DPL_PARAM: the offset, or DP_ANY_OFF */
+  int line;     /* the store that left the frame address (reporting walk) */
 } DpLoc;
 
 typedef struct DpCtx
@@ -8696,6 +8708,15 @@ typedef struct DpCtx
   const LtCalls *calls;
   uint32_t *callv; /* call id -> a frame address passed where its result borrows from (DP_* | var << 8) */
   Sym *func;
+  int is_main;    /* its frame lasts as long as the program */
+  DpLoc *taddr;   /* temp position -> the memory it points at (one def only) */
+  int64_t *tkey;  /* temp position -> the object whose address it is (dp_key), 0 */
+  int64_t *vkey;  /* followed item -> the one object it may point at: 0 none, -1 many */
+  uint8_t *tvia;  /* followed item, a temp -> given a variable's value (`k ? p : q`) */
+  int32_t *vparam; /* variable position -> 1 + the parameter it copies, -1 other values too */
+  int nvparam;
+  uint8_t *pdef; /* parameter position -> assigned somewhere */
+  int npdef;
 } DpCtx;
 
 static int dp_var(DpCtx *c, int32_t vreg)
@@ -8719,6 +8740,30 @@ static uint32_t dp_param(int32_t vreg)
 
 static int dp_loc(DpCtx *c, IROperand dest, int add);
 
+/* which object a frame address operand is the address of */
+static int64_t dp_key(IROperand op)
+{
+  int32_t vreg = irop_get_vreg(op);
+  return vreg >= 0 ? ((int64_t)1 << 40) + vreg : ((int64_t)2 << 40) + (uint32_t)irop_get_stack_offset(op);
+}
+
+static int dp_temp(const DpCtx *c, int32_t vreg)
+{
+  if (vreg < 0 || TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_TEMP)
+    return -1;
+  int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+  return pos < c->ntemps ? pos : -1;
+}
+
+/* the position of the variable, or -1 */
+static int dp_varpos(const DpCtx *c, int32_t vreg)
+{
+  if (vreg < 0 || TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_VAR)
+    return -1;
+  int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+  return pos < c->nvparam ? pos : -1;
+}
+
 /* what an operand's value is: DP_* flags (| var << 8 for DP_VIA) */
 static uint32_t dp_value(DpCtx *c, const IRQuadCompact *q, IROperand op, int first)
 {
@@ -8735,22 +8780,24 @@ static uint32_t dp_value(DpCtx *c, const IRQuadCompact *q, IROperand op, int fir
     v = vreg >= 0 && TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR ? dp_var(c, vreg) : -1;
     return v >= 0 ? DP_FRAME | DP_OFVAR | ((uint32_t)v << 8) : DP_FRAME;
   }
-  if ((vreg = irop_get_vreg(op)) < 0 || !irop_is_vreg_value(op))
+  if (op.is_lval)
   {
-    /* Reading a followed global that may hold a frame address yields DP_FRAME. */
-    if (irop_is_sym(op) && op.is_lval)
-    {
-      int l = dp_loc(c, op, 0);
-      if (l >= 0 && c->base + l < 32 && (c->f & (1u << (c->base + l))))
-        return DP_FRAME;
-    }
-    return 0;
+    /* followed memory that may hold a frame address */
+    int l = dp_loc(c, op, 0);
+    if (l >= c->base && l < c->base + 32 && (c->f & (1u << (l - c->base))))
+      return DP_VIA | ((uint32_t)l << 8);
   }
+  if ((vreg = irop_get_vreg(op)) < 0 || !irop_is_vreg_value(op))
+    return 0;
   switch (TCCIR_DECODE_VREG_TYPE(vreg))
   {
   case TCCIR_VREG_TYPE_TEMP:
   {
     int pos = TCCIR_DECODE_VREG_POSITION(vreg);
+    /* one set on the way here (`k ? &x : &y`) is followed like a variable */
+    v = dp_var(c, vreg);
+    if (v >= c->base && v < c->base + 32 && (c->f & (1u << (v - c->base))))
+      return DP_VIA | ((uint32_t)v << 8);
     return pos < c->ntemps && c->tgen[pos] == c->gen ? c->tflag[pos] : 0;
   }
   case TCCIR_VREG_TYPE_PARAM:
@@ -8759,7 +8806,8 @@ static uint32_t dp_value(DpCtx *c, const IRQuadCompact *q, IROperand op, int fir
     v = dp_var(c, vreg);
     if (v >= c->base && v < c->base + 32 && (c->f & (1u << (v - c->base))))
       return DP_VIA | ((uint32_t)v << 8);
-    return 0;
+    v = dp_varpos(c, vreg);
+    return v >= 0 && c->vparam[v] > 0 ? DP_PARAM | ((uint32_t)(c->vparam[v] - 1) << 8) : 0;
   }
   return 0;
 }
@@ -8798,31 +8846,150 @@ static int dp_lasting_dest(DpCtx *c, IROperand dest, const char **what, int32_t 
   return 0;
 }
 
-/* the followed global DEST writes (its item index: nv + location), or -1 */
-static int dp_loc(DpCtx *c, IROperand dest, int add)
+/* the memory the operand OP reads or writes, when it is one to follow */
+static DpLoc dp_target(DpCtx *c, IROperand op)
 {
-  Sym *sym;
-  IRPoolSymref *ref;
-  int32_t addend;
-  if (irop_is_none(dest) || irop_get_tag(dest) != IROP_TAG_SYMREF || !dest.is_lval ||
-      !(sym = irop_get_sym_ex(c->ir, dest)))
+  DpLoc t = {0};
+  int32_t vreg;
+  int pos;
+  if (irop_is_none(op) || !op.is_lval)
+    return t;
+  if (irop_get_tag(op) == IROP_TAG_SYMREF)
+  {
+    IRPoolSymref *ref = irop_get_symref_ex(c->ir, op);
+    if ((t.sym = irop_get_sym_ex(c->ir, op)))
+    {
+      t.kind = DPL_GLOBAL;
+      t.off = ref ? ref->addend : 0;
+    }
+  }
+  else if (lt_frame_mem(op) && !irop_is_llocal(op))
+  {
+    t.kind = DPL_SLOT;
+    t.base = irop_get_stack_offset(op);
+  }
+  else if (irop_get_tag(op) == IROP_TAG_VREG && (vreg = irop_get_vreg(op)) >= 0)
+  {
+    if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_PARAM)
+    {
+      t.kind = DPL_PARAM;
+      t.base = TCCIR_DECODE_VREG_POSITION(vreg);
+    }
+    else if ((pos = dp_temp(c, vreg)) >= 0)
+      t = c->taddr[pos];
+  }
+  /* a parameter assigned in the body no longer names one object */
+  if (t.kind == DPL_PARAM && (t.off == DP_ANY_OFF || (t.base < c->npdef && c->pdef[t.base])))
+    t.kind = DPL_NONE;
+  if ((t.kind == DPL_PARAM || t.kind == DPL_GLOBAL) && c->is_main)
+    t.kind = DPL_NONE;
+  return t;
+}
+
+/* the followed memory OP names (its item index: nv + location), or -1 */
+static int dp_loc(DpCtx *c, IROperand op, int add)
+{
+  const DpLoc t = dp_target(c, op);
+  if (t.kind == DPL_NONE)
     return -1;
-  ref = irop_get_symref_ex(c->ir, dest);
-  addend = ref ? ref->addend : 0;
   for (int i = 0; i < c->nlocs; i++)
-    if (c->locs[i].sym == sym && c->locs[i].addend == addend)
+    if (c->locs[i].kind == t.kind && c->locs[i].sym == t.sym && c->locs[i].base == t.base && c->locs[i].off == t.off)
       return c->nv + i;
   if (!add)
     return -1;
   c->locs = lt_grow(c->locs, c->nlocs, sizeof(DpLoc));
-  memset(&c->locs[c->nlocs], 0, sizeof(DpLoc));
-  c->locs[c->nlocs].sym = sym;
-  c->locs[c->nlocs].addend = addend;
+  c->locs[c->nlocs] = t;
   return c->nv + c->nlocs++;
+}
+
+/* what the temp a single instruction defines points at */
+static DpLoc dp_addr_of(DpCtx *c, const IRQuadCompact *q, IROperand src1, IROperand src2)
+{
+  DpLoc t = {0};
+  int32_t vreg;
+  int pos;
+  if (irop_is_none(src1))
+    return t;
+  if (q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LOAD)
+  {
+    if ((lt_is_addr(src1) || lt_lea_of_local(q, src1)) && irop_get_vreg(src1) < 0)
+    {
+      t.kind = DPL_SLOT;
+      t.base = irop_get_stack_offset(src1);
+      return t;
+    }
+    if (irop_get_tag(src1) == IROP_TAG_SYMREF && !src1.is_lval)
+    {
+      IRPoolSymref *ref = irop_get_symref_ex(c->ir, src1);
+      if ((t.sym = irop_get_sym_ex(c->ir, src1)))
+      {
+        t.kind = DPL_GLOBAL;
+        t.off = ref ? ref->addend : 0;
+      }
+      return t;
+    }
+  }
+  if ((vreg = irop_get_vreg(src1)) < 0)
+  {
+    /* `sym + i*4` */
+    if (q->op == TCCIR_OP_ADD && irop_get_tag(src1) == IROP_TAG_SYMREF && !src1.is_lval &&
+        (t.sym = irop_get_sym_ex(c->ir, src1)))
+    {
+      t.kind = DPL_GLOBAL;
+      t.off = irop_is_immediate(src2) && !src2.is_lval ? (int32_t)irop_get_imm64_ex(c->ir, src2) : DP_ANY_OFF;
+    }
+    return t;
+  }
+  if ((pos = dp_temp(c, vreg)) >= 0 && !src1.is_lval)
+    t = c->taddr[pos];
+  else if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_PARAM && !src1.is_lval)
+  {
+    t.kind = DPL_PARAM;
+    t.base = TCCIR_DECODE_VREG_POSITION(vreg);
+  }
+  else if ((pos = dp_varpos(c, vreg)) >= 0 && c->vparam[pos] > 0)
+  {
+    t.kind = DPL_PARAM;
+    t.base = c->vparam[pos] - 1;
+  }
+  if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
+  {
+    if (t.kind == DPL_NONE || t.off == DP_ANY_OFF)
+      return t;
+    if (!irop_is_immediate(src2) || src2.is_lval)
+      t.off = DP_ANY_OFF;
+    else
+    {
+      const int32_t k = (int32_t)irop_get_imm64_ex(c->ir, src2);
+      const int32_t d = q->op == TCCIR_OP_ADD ? k : -k;
+      if (t.kind == DPL_SLOT)
+        t.base += d;
+      else
+        t.off += d;
+    }
+    if (t.kind == DPL_SLOT && t.off == DP_ANY_OFF)
+      t.kind = DPL_NONE;
+  }
+  else if (q->op != TCCIR_OP_LEA && q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD)
+    t.kind = DPL_NONE;
+  return t;
 }
 
 static const char *dp_var_name(DpCtx *c, int v)
 {
+  if (v >= c->nv)
+  {
+    /* a slot: the object declared at or below it */
+    const DpLoc *l = &c->locs[v - c->nv];
+    int best = INT32_MIN, tok = 0;
+    for (int i = 0; l->kind == DPL_SLOT && i < c->ir->dp_nb_fnames; i++)
+    {
+      const int off = c->ir->dp_fnames[2 * i];
+      if (off <= l->base && off > best)
+        best = off, tok = c->ir->dp_fnames[2 * i + 1];
+    }
+    return tok ? get_tok_str(tok, NULL) : "a local object";
+  }
   const IRLtVar *n = dp_name(c->ir, c->vars[v]);
   return n ? get_tok_str(n->tok, NULL) : "a pointer";
 }
@@ -8845,8 +9012,19 @@ static void dp_block(DpCtx *c, int b)
     int id;
 
     if (q->op == TCCIR_OP_RETURNVALUE && (v1 & DP_KIND) == DP_VIA && c->report)
-      tcc_warning_c(warn_return_local_addr)("%i:'%s' may return the address of a local variable (held in '%s')",
-                                            q->line_num, funcname, dp_var_name(c, DP_INDEX(v1)));
+    {
+      const int item = DP_INDEX(v1);
+      /* `return k ? &x : &y;` is reported where the address is taken */
+      if (item < c->nv && TCCIR_DECODE_VREG_TYPE(c->vars[item]) == TCCIR_VREG_TYPE_TEMP)
+      {
+        if (c->tvia[item])
+          tcc_warning_c(warn_return_local_addr)("%i:'%s' may return the address of a local variable", q->line_num,
+                                                funcname);
+      }
+      else if (item < c->nv || c->locs[item - c->nv].kind == DPL_SLOT)
+        tcc_warning_c(warn_return_local_addr)("%i:'%s' may return the address of a local variable (held in '%s')",
+                                              q->line_num, funcname, dp_var_name(c, item));
+    }
     /* a straight frame address is reported with the first chunk, a variable's
        with its own */
     if (q->op == TCCIR_OP_STORE && c->report &&
@@ -8855,7 +9033,8 @@ static void dp_block(DpCtx *c, int b)
       const char *what = NULL;
       int32_t who = -1;
       int kind = dp_lasting_dest(c, dest, &what, &who);
-      if (kind == 2)
+      /* one followed to the function's end is reported there */
+      if (kind == 2 && dp_target(c, dest).kind == DPL_NONE)
       {
         const IRLtVar *n = who >= 0 ? dp_name(ir, who) : NULL;
         if (n)
@@ -8900,14 +9079,27 @@ static void dp_block(DpCtx *c, int b)
         c->callv[id] = DP_VIA | (DP_INDEX(v1) << 8);
     }
 
+    /* a call, or a store through some other pointer, may rewrite a slot */
+    if (q->op == TCCIR_OP_FUNCCALLVAL || q->op == TCCIR_OP_FUNCCALLVOID || q->op == TCCIR_OP_INLINE_ASM ||
+        q->op == TCCIR_OP_BLOCK_COPY || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC ||
+        (q->op == TCCIR_OP_STORE && !irop_dest_defines_vreg(dest) && dp_target(c, dest).kind == DPL_NONE))
+      for (int l = 0; l < c->nlocs; l++)
+      {
+        const int item = c->nv + l;
+        if (c->locs[l].kind == DPL_SLOT && item >= c->base && item < c->base + 32)
+          c->f &= ~(1u << (item - c->base));
+      }
+
     if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
       continue;
     int32_t vreg = irop_get_vreg(dest);
     uint32_t val = 0;
     if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_STORE)
     {
-      /* a load through a pointer is what it points at, not the pointer */
-      if (!(q->op == TCCIR_OP_LOAD && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG))
+      /* a load through a pointer is what it points at, not the pointer -- but
+         for memory that is followed (a slot, `*param`) */
+      if (!(q->op == TCCIR_OP_LOAD && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG) ||
+          ((v1 & DP_KIND) == DP_VIA && dp_loc(c, src1, 0) >= 0))
         val = v1;
     }
     else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
@@ -8930,9 +9122,8 @@ static void dp_block(DpCtx *c, int b)
         c->tflag[pos] = val;
         c->tgen[pos] = c->gen;
       }
-      continue;
     }
-    int v = TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR ? dp_var(c, vreg) : -1;
+    int v = dp_var(c, vreg);
     if (v < c->base || v >= c->base + 32)
       continue;
     if ((val & DP_KIND) == DP_FRAME || (val & DP_KIND) == DP_VIA)
@@ -8954,10 +9145,19 @@ static void dp_block(DpCtx *c, int b)
          read from it), the other a frame address */
       uint32_t fa = dp_value(c, cq, a, 0), fb = dp_value(c, cq, b2, 0);
       int v = -1;
+      IROperand frame_op = b2;
       if ((fa & DP_KIND) == DP_VIA && (fb & DP_KIND) == DP_FRAME)
         v = DP_INDEX(fa);
       else if ((fb & DP_KIND) == DP_VIA && (fa & DP_KIND) == DP_FRAME)
-        v = DP_INDEX(fb);
+        v = DP_INDEX(fb), frame_op = a;
+      /* only the address of the one object p may point at tells the paths apart */
+      if (v >= 0)
+      {
+        const int pos = dp_temp(c, irop_get_vreg(frame_op));
+        const int64_t key = dp_frame_source(cq, frame_op, 0) ? dp_key(frame_op) : pos >= 0 ? c->tkey[pos] : 0;
+        if (v >= c->nv || !key || c->vkey[v] != key)
+          v = -1;
+      }
       if (v >= c->base && v < c->base + 32 && (cond == TOK_EQ || cond == TOK_NE) && target >= 0 &&
           target < c->cfg->num_instrs && bb->end_idx < c->cfg->num_instrs)
       {
@@ -8982,13 +9182,137 @@ static void dp_block(DpCtx *c, int b)
     {
       int item = c->nv + l;
       DpLoc *loc = &c->locs[l];
-      if (item < c->base || item >= c->base + 32 || !(c->f & (1u << (item - c->base))) || loc->reported)
+      if (loc->kind == DPL_SLOT || item < c->base || item >= c->base + 32 || !(c->f & (1u << (item - c->base))) ||
+          loc->reported)
         continue;
       loc->reported = 1;
-      tcc_warning_c(warn_dangling_pointer)("%i:the address of a local variable is stored in global '%s', which "
-                                           "outlives '%s'",
-                                           loc->line, get_tok_str(loc->sym->v, NULL), funcname);
+      if (loc->kind == DPL_GLOBAL)
+        tcc_warning_c(warn_dangling_pointer)("%i:the address of a local variable is stored in global '%s', which "
+                                             "outlives '%s'",
+                                             loc->line, get_tok_str(loc->sym->v, NULL), funcname);
+      else
+      {
+        const IRLtVar *n = dp_name(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_PARAM, loc->base));
+        if (n)
+          tcc_warning_c(warn_dangling_pointer)("%i:the address of a local variable is stored through '%s', which "
+                                               "outlives '%s'", loc->line, get_tok_str(n->tok, NULL), funcname);
+        else
+          tcc_warning_c(warn_dangling_pointer)("%i:the address of a local variable is stored through a parameter, "
+                                               "which outlives '%s'", loc->line, funcname);
+      }
     }
+  }
+}
+
+/* The facts that hold everywhere: which parameters are assigned, where a
+   temp with one definition points, which variables only copy a parameter.
+   Returns the temps set on one path and used past it (or set on several):
+   those are followed like variables. */
+static uint8_t *dp_prepare(DpCtx *c)
+{
+  TCCIRState *ir = c->ir;
+  const int n = ir->next_instruction_index;
+  uint8_t *followed = tcc_mallocz(c->ntemps + 1);
+  uint8_t *ndef = tcc_mallocz(c->ntemps + 1);
+  int *defblk = tcc_mallocz((c->ntemps + 1) * sizeof(int));
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand ops[3] = {cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none(),
+                        cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none(),
+                        cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none()};
+    const int defines = !irop_is_none(ops[2]) && irop_dest_defines_vreg(ops[2]);
+    const int blk = c->cfg->instr_to_block[i];
+    for (int k = 0; k < 3; k++)
+    {
+      const int pos = dp_temp(c, irop_get_vreg(ops[k]));
+      if (pos >= 0 && !(k == 2 && defines) && (!ndef[pos] || defblk[pos] != blk))
+        followed[pos] = 1;
+    }
+    if (!defines)
+      continue;
+    const int32_t dv = irop_get_vreg(ops[2]);
+    const int pos = dp_temp(c, dv);
+    if (pos >= 0)
+    {
+      if (ndef[pos])
+        followed[pos] = 1;
+      if (ndef[pos] < 2)
+        ndef[pos]++;
+      defblk[pos] = blk;
+    }
+    else if (dv >= 0 && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_PARAM &&
+             TCCIR_DECODE_VREG_POSITION(dv) < c->npdef)
+      c->pdef[TCCIR_DECODE_VREG_POSITION(dv)] = 1;
+  }
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand dest = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    IROperand src1 = cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
+    IROperand src2 = cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
+    /* a variable whose address is taken may be changed through it */
+    int v = dp_varpos(c, irop_get_vreg(src1));
+    if (v >= 0 && (lt_is_addr(src1) || q->op == TCCIR_OP_LEA))
+      c->vparam[v] = -1;
+    if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+      continue;
+    const int32_t dv = irop_get_vreg(dest);
+    const int pos = dp_temp(c, dv);
+    if (pos >= 0)
+    {
+      if (ndef[pos] == 1)
+      {
+        c->taddr[pos] = dp_addr_of(c, q, src1, src2);
+        if (dp_frame_source(q, src1, 1))
+          c->tkey[pos] = dp_key(src1);
+      }
+    }
+    else if ((v = dp_varpos(c, dv)) >= 0)
+    {
+      const DpLoc t = q->op == TCCIR_OP_FUNCCALLVAL ? (DpLoc){0} : dp_addr_of(c, q, src1, src2);
+      const int from = t.kind == DPL_PARAM ? t.base + 1 : -1;
+      c->vparam[v] = !c->vparam[v] || c->vparam[v] == from ? from : -1;
+    }
+  }
+  tcc_free(ndef);
+  tcc_free(defblk);
+  return followed;
+}
+
+/* the one object each followed variable may point at (for `p == &x`) */
+static void dp_keys(DpCtx *c)
+{
+  TCCIRState *ir = c->ir;
+  c->vkey = tcc_mallocz((c->nv + 1) * sizeof(int64_t));
+  c->tvia = tcc_mallocz(c->nv + 1);
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand dest = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+    IROperand src1 = cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
+    if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
+      continue;
+    const int v = dp_var(c, irop_get_vreg(dest));
+    if (v < 0)
+      continue;
+    const int32_t sv = irop_get_vreg(src1);
+    const int pos = dp_temp(c, sv);
+    const int from = dp_var(c, sv);
+    if (from >= 0 && (TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_VAR || c->tvia[from]))
+      c->tvia[v] = 1;
+    int64_t key = 0;
+    if (dp_frame_source(q, src1, 1))
+      key = dp_key(src1);
+    else if (pos >= 0)
+      key = c->tkey[pos] ? c->tkey[pos] : (c->tflag[pos] & DP_FRAME) ? -1 : 0;
+    else if (q->op != TCCIR_OP_FUNCCALLVAL && (dp_var(c, sv) >= 0 || lt_alloca_load(ir, src1)))
+      key = -1;
+    if (key)
+      c->vkey[v] = !c->vkey[v] || c->vkey[v] == key ? key : -1;
   }
 }
 
@@ -9009,7 +9333,16 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
   c.callv = tcc_mallocz((calls->n + 1) * sizeof(uint32_t));
   c.vars = NULL;
   c.gen = 1;
-  for (int i = 0; i < n; i++)
+  c.taddr = tcc_mallocz((c.ntemps + 1) * sizeof(DpLoc));
+  c.tkey = tcc_mallocz((c.ntemps + 1) * sizeof(int64_t));
+  c.nvparam = ir->next_local_variable;
+  c.vparam = tcc_mallocz((c.nvparam + 1) * sizeof(int32_t));
+  c.npdef = ir->next_parameter;
+  c.pdef = tcc_mallocz(c.npdef + 1);
+  c.is_main = func && !strcmp(get_tok_str(func->v, NULL), "main");
+  c.cfg = tcc_ir_cfg_build(ir);
+  uint8_t *followed = c.cfg ? dp_prepare(&c) : NULL;
+  for (int i = 0; followed && i < n; i++)
   {
     IRQuadCompact *q = &ir->compact_instructions[i];
     const IRRegistersConfig *cfg = &irop_config[q->op];
@@ -9025,6 +9358,8 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
     if (!frame && sv >= 0 && TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_VAR && irop_is_vreg_value(src1) &&
         dp_var(&c, sv) >= 0)
       frame = DP_FRAME;
+    if (!frame && !irop_is_none(src1) && src1.is_lval && dp_loc(&c, src1, 0) >= 0)
+      frame = DP_FRAME;
     /* the result of a call that borrows from an argument given one */
     if (q->op == TCCIR_OP_FUNCPARAMVAL && frame && (id = lt_borrowed_arg(ir, calls, tcc_ir_op_get_src2(ir, q))) >= 0)
       c.callv[id] = DP_FRAME;
@@ -9033,7 +9368,7 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
               (c.callv[id] || calls->v[id].frame);
     if (irop_is_none(dest) || !irop_dest_defines_vreg(dest))
     {
-      /* a global given a frame address, or a value that may be one (a
+      /* followed memory given a frame address, or a value that may be one (a
          variable, a temp) */
       if (q->op == TCCIR_OP_STORE && (frame || sv >= 0))
         dp_loc(&c, dest, 1);
@@ -9045,10 +9380,15 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
       if (TCCIR_DECODE_VREG_POSITION(dv) < c.ntemps)
         c.tflag[TCCIR_DECODE_VREG_POSITION(dv)] =
             (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB ||
-             q->op == TCCIR_OP_FUNCCALLVAL || (q->op == TCCIR_OP_LOAD && aload)) &&
+             q->op == TCCIR_OP_FUNCCALLVAL || (q->op == TCCIR_OP_LOAD && (aload || (src1.is_lval && dp_loc(&c, src1, 0) >= 0)))) &&
                     frame
                 ? DP_FRAME
                 : 0;
+      if (followed[TCCIR_DECODE_VREG_POSITION(dv)] && frame && dp_var(&c, dv) < 0)
+      {
+        c.vars = lt_grow(c.vars, c.nv, sizeof(int32_t));
+        c.vars[c.nv++] = dv;
+      }
       continue;
     }
     /* (its address taken too: a call given &v may leave it as it was) */
@@ -9059,14 +9399,11 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
     }
   }
   memset(c.callv, 0, (calls->n + 1) * sizeof(uint32_t));
-  /* main's frame lasts as long as the program: what it stores in globals stays valid */
-  if (func && !strcmp(get_tok_str(func->v, NULL), "main"))
-    c.nlocs = 0;
-  /* the globals follow the variables: items nv .. nv + nlocs - 1 (dp_loc
-     numbers them from the final nv) */
-  c.cfg = tcc_ir_cfg_build(ir);
+  /* the followed memory comes after the variables: items nv .. nv + nlocs - 1
+     (dp_loc numbers them from the final nv) */
   if (!c.cfg)
     goto done;
+  dp_keys(&c);
   tcc_ir_cfg_compute_rpo(c.cfg);
   int nb = c.cfg->num_blocks;
   uint32_t *in = tcc_malloc(nb * sizeof(uint32_t));
@@ -9116,6 +9453,13 @@ static void lt_dangling_check(TCCIRState *ir, Sym *func, const LtCalls *calls)
   tcc_free(reached);
   tcc_ir_cfg_free(c.cfg);
 done:
+  tcc_free(followed);
+  tcc_free(c.taddr);
+  tcc_free(c.tkey);
+  tcc_free(c.vkey);
+  tcc_free(c.tvia);
+  tcc_free(c.vparam);
+  tcc_free(c.pdef);
   tcc_free(c.vars);
   tcc_free(c.locs);
   tcc_free(c.tflag);
@@ -9553,6 +9897,9 @@ static void lt_block_scope_check(TCCIRState *ir, const LtCalls *calls)
 #define VE_MAX_OWNED 30
 #define VE_OWNED (((1ull << VE_MAX_OWNED) - 1) << VE_OWNED_SHIFT)
 #define VE_SRC (VE_ARGS | VE_OWNED) /* points into what some parameter points at: a lasting destination */
+/* an address of, or a pointer read from, storage that outlives the call: a
+   global, or what a parameter reaches */
+#define VE_LAST (1ull << 31)
 
 #define VE_NPATH 64
 typedef struct VeCtx
@@ -9582,8 +9929,11 @@ typedef struct VeCtx
   int32_t ovreg[VE_MAX_OWNED];
   int otok[VE_MAX_OWNED], no;
   uint64_t moved;  /* owned variables handed on: into an owned destination, an owned parameter, the result */
-  int *cand;       /* (line, owned index, where kind, where token) per view of one stored */
+  int *cand;       /* (line, owned index, where kind, where token, instruction) per view of one stored */
   int ncand;
+  int *oev;        /* (instruction, owned index, 1 dropped / 0 moved or reassigned) */
+  int noev;
+  const char *limit; /* a table that does not hold the function: said once */
   int ret_owned;   /* the function's result is owned */
   /* borrows(member) members: per temp, block-local, the address it holds
      (base vreg + offset) and, for a pointer loaded from memory, where from */
@@ -10043,18 +10393,88 @@ static int ve_ostore(TCCIRState *ir, int i)
   return 0;
 }
 
-static void ve_candidate(VeCtx *c, int line, uint64_t m, int kind, int tok)
+static void ve_candidate(VeCtx *c, int line, uint64_t m, int kind, int tok, int at)
 {
   for (int j = 0; j < c->no; j++)
     if (m & (1ull << (VE_OWNED_SHIFT + j)))
     {
-      c->cand = lt_grow(c->cand, c->ncand, 4 * sizeof(int));
-      c->cand[4 * c->ncand] = line;
-      c->cand[4 * c->ncand + 1] = j;
-      c->cand[4 * c->ncand + 2] = kind;
-      c->cand[4 * c->ncand + 3] = tok;
+      c->cand = lt_grow(c->cand, c->ncand, 5 * sizeof(int));
+      c->cand[5 * c->ncand] = line;
+      c->cand[5 * c->ncand + 1] = j;
+      c->cand[5 * c->ncand + 2] = kind;
+      c->cand[5 * c->ncand + 3] = tok;
+      c->cand[5 * c->ncand + 4] = at;
       c->ncand++;
     }
+}
+
+static void ve_owner_event(VeCtx *c, uint64_t m, int at, int dropped)
+{
+  for (int j = 0; j < c->no; j++)
+    if (m & (1ull << (VE_OWNED_SHIFT + j)))
+    {
+      c->oev = lt_grow(c->oev, c->noev, 3 * sizeof(int));
+      c->oev[3 * c->noev] = at;
+      c->oev[3 * c->noev + 1] = j;
+      c->oev[3 * c->noev + 2] = dropped;
+      c->noev++;
+    }
+}
+
+/* Is owner J, a view of which is stored at instruction AT, dropped on some
+   path from there -- before it is moved on or given another object? */
+static int ve_dropped_after(VeCtx *c, int at, int j)
+{
+  const int nb = c->cfg->num_blocks;
+  uint8_t *seen = tcc_mallocz(nb);
+  int *work = tcc_malloc((nb + 1) * sizeof(int));
+  int top = 0, found = 0, b = c->cfg->instr_to_block[at], i = at + 1;
+  for (;;)
+  {
+    const IRBasicBlock *bb = &c->cfg->blocks[b];
+    int stop = 0;
+    for (; i < bb->end_idx && !stop && !found; i++)
+      for (int e = 0; e < c->noev; e++)
+        if (c->oev[3 * e] == i && c->oev[3 * e + 1] == j)
+        {
+          if (c->oev[3 * e + 2])
+            found = 1;
+          else
+            stop = 1;
+        }
+    if (found)
+      break;
+    if (!stop)
+      for (int k = 0; k < bb->num_succs; k++)
+        if (!seen[bb->succs[k]])
+          seen[bb->succs[k]] = 1, work[top++] = bb->succs[k];
+    if (!top)
+      break;
+    b = work[--top];
+    i = c->cfg->blocks[b].start_idx;
+  }
+  tcc_free(seen);
+  tcc_free(work);
+  return found;
+}
+
+/* a temp or a variable that holds a pointer */
+static int ve_ptr_dest(VeCtx *c, int32_t vreg)
+{
+  if (vreg >= 0 && TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_VAR)
+  {
+    for (int i = 0; i < c->ir->lt_nb_vars; i++)
+      if (c->ir->lt_vars[i].vreg == vreg)
+        return 1;
+    return 0;
+  }
+  return lt_ptr_temp(c->ir, vreg);
+}
+
+/* the bits of a pointer read through an address whose value is V */
+static uint64_t ve_through(uint64_t v)
+{
+  return (v & VE_SRC) | (v & (VE_PARAM | VE_LAST) ? VE_LAST : 0);
 }
 
 /* the call an argument or a call instruction belongs to, its record */
@@ -10102,6 +10522,8 @@ static uint64_t ve_vreg(VeCtx *c, int32_t vreg)
 static uint64_t ve_value(VeCtx *c, IROperand op)
 {
   int32_t vreg;
+  if (!irop_is_none(op) && irop_get_tag(op) == IROP_TAG_SYMREF)
+    return VE_LAST;
   if (irop_is_none(op) || (vreg = irop_get_vreg(op)) < 0 || !irop_is_vreg_value(op))
     return 0;
   return ve_vreg(c, vreg);
@@ -10514,17 +10936,28 @@ static void ve_block(VeCtx *c, int b)
       }
     }
 
-    /* an argument the call's view result may point into */
-    if (q->op == TCCIR_OP_FUNCPARAMVAL && (v1 & VE_SRC) && (call = ve_call(c, src2, &call_id, &k)) && call->borrows &&
+    /* an argument the call's view result may point into (`id(s->name)`: a
+       pointer read through the view) */
+    if (q->op == TCCIR_OP_FUNCPARAMVAL && (call = ve_call(c, src2, &call_id, &k)) && call->borrows &&
         (k -= call->implicit) >= 0 && k < YASC_BORROWS_MAX_PARAMS && (call->borrows & (1u << k)))
-      c->callarg[call_id] |= v1 & VE_SRC;
+    {
+      uint64_t av = v1;
+      if (!irop_is_none(src1) && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG && irop_get_vreg(src1) >= 0)
+        av = ve_through(ve_vreg(c, irop_get_vreg(src1)));
+      c->callarg[call_id] |= av & VE_SRC;
+    }
     /* an owned variable handed to an owned parameter that is not drop: it
        may live on in the callee */
     if (q->op == TCCIR_OP_FUNCPARAMVAL && c->report && (v1 & VE_DIRECT) && (call = ve_call(c, src2, &call_id, &k)) &&
-        call->known && (k -= call->implicit) >= 0 && k < 32 && (call->owned & (1u << k)) && !(call->drop & (1u << k)))
-      c->moved |= v1 & VE_OWNED;
+        call->known && (k -= call->implicit) >= 0 && k < 32)
+    {
+      if ((call->owned & (1u << k)) && !(call->drop & (1u << k)))
+        c->moved |= v1 & VE_OWNED, ve_owner_event(c, v1, i, 0);
+      else if (call->drop & (1u << k))
+        ve_owner_event(c, v1, i, 1);
+    }
     if (c->report && q->op == TCCIR_OP_RETURNVALUE && c->ret_owned && (v1 & VE_DIRECT))
-      c->moved |= v1 & VE_OWNED;
+      c->moved |= v1 & VE_OWNED, ve_owner_event(c, v1, i, 0);
 
     if (c->report && q->op == TCCIR_OP_RETURNVALUE && (v1 & VE_ARGS & ~c->allowed))
       ve_report(c, q->line_num, v1 & VE_ARGS & ~c->allowed, "it is returned, and the result does not borrow from it",
@@ -10538,21 +10971,22 @@ static void ve_block(VeCtx *c, int b)
       if (ve_ostore(ir, i))
       {
         if (v1 & VE_DIRECT)
-          c->moved |= v1 & VE_OWNED;
+          c->moved |= v1 & VE_OWNED, ve_owner_event(c, v1, i, 0);
       }
       else if (irop_get_tag(dest) == IROP_TAG_SYMREF)
       {
         Sym *sym = irop_get_sym_ex(ir, dest);
-        ve_candidate(c, q->line_num, v1 & VE_OWNED, 1, sym ? sym->v : 0);
+        ve_candidate(c, q->line_num, v1 & VE_OWNED, 1, sym ? sym->v : 0, i);
       }
-      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 && (ve_vreg(c, dv) & VE_PARAM))
+      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 &&
+               (ve_vreg(c, dv) & (VE_PARAM | VE_LAST)))
       {
         uint64_t dm = ve_vreg(c, dv);
         int k2 = 0;
         while (k2 < YASC_BORROWS_MAX_PARAMS && !((dm >> k2) & 1))
           k2++;
-        ve_candidate(c, q->line_num, v1 & VE_OWNED & ~(dm & VE_OWNED), 2,
-                     k2 < YASC_BORROWS_MAX_PARAMS ? c->ptok[k2] : 0);
+        ve_candidate(c, q->line_num, v1 & VE_OWNED & ~(dm & VE_OWNED), k2 < YASC_BORROWS_MAX_PARAMS || (dm & VE_PARAM) ? 2 : 3,
+                     k2 < YASC_BORROWS_MAX_PARAMS ? c->ptok[k2] : 0, i);
       }
     }
     /* into an owned pointer: what move() took out of a parameter's member
@@ -10566,7 +11000,8 @@ static void ve_block(VeCtx *c, int b)
         Sym *sym = irop_get_sym_ex(ir, dest);
         ve_report(c, q->line_num, v1 & VE_ARGS, "it is stored in global '", sym ? get_tok_str(sym->v, NULL) : "?", 0);
       }
-      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 && (ve_vreg(c, dv) & VE_PARAM))
+      else if (irop_get_tag(dest) == IROP_TAG_VREG && (dv = irop_get_vreg(dest)) >= 0 &&
+               (ve_vreg(c, dv) & (VE_PARAM | VE_LAST)))
       {
         /* through a view parameter: name it.  What points into the same
            object it is stored in (`s->peek = s->buf`) stays inside it, and
@@ -10585,7 +11020,10 @@ static void ve_block(VeCtx *c, int b)
         if (m && k < YASC_BORROWS_MAX_PARAMS && c->ptok[k])
           ve_report(c, q->line_num, m, "it is stored through '", get_tok_str(c->ptok[k], NULL), !tb);
         else if (m)
-          ve_report(c, q->line_num, m, "it is stored through a parameter", NULL, 0);
+          ve_report(c, q->line_num, m,
+                    ve_vreg(c, dv) & VE_PARAM ? "it is stored through a parameter"
+                                              : "it is stored where it outlives the function",
+                    NULL, 0);
       }
     }
 
@@ -10593,6 +11031,8 @@ static void ve_block(VeCtx *c, int b)
       continue;
     int32_t vreg = irop_get_vreg(dest);
     uint64_t val = 0;
+    if (c->report && ve_owned(c, vreg) >= 0)
+      ve_owner_event(c, 1ull << (VE_OWNED_SHIFT + ve_owned(c, vreg)), i, 0);
     /* a base pointer or an index variable changes: a dead member it names
        stays dead (no store through the new value names the old object), a
        detached one may be another object's now */
@@ -10611,16 +11051,18 @@ static void ve_block(VeCtx *c, int b)
          through a view (`s->next`) points into what the view reaches */
       if (!(src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG))
         val = v1;
-      else if (lt_ptr_temp(ir, vreg))
-        val = ve_vreg(c, irop_get_vreg(src1)) & VE_SRC;
+      else if (ve_ptr_dest(c, vreg))
+        val = ve_through(ve_vreg(c, irop_get_vreg(src1)));
     }
     else if ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG)
       /* a load folded into the arithmetic: `s->name + 1` */
-      val = lt_ptr_temp(ir, vreg) ? ve_vreg(c, irop_get_vreg(src1)) & VE_SRC : 0;
+      val = ve_ptr_dest(c, vreg) ? ve_through(ve_vreg(c, irop_get_vreg(src1))) : 0;
     else if (q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB)
       /* the difference of two pointers is a length: it points nowhere */
       val = q->op == TCCIR_OP_SUB && (v2 & VE_SRC) ? 0
-                                                   : (v1 & VE_SRC ? v1 : (q->op == TCCIR_OP_ADD ? v2 : 0)) & ~VE_DIRECT;
+            : v1 & VE_SRC                          ? v1 & ~VE_DIRECT
+            : q->op == TCCIR_OP_ADD && (v2 & VE_SRC) ? v2 & ~VE_DIRECT
+                                                     : (v1 | v2) & VE_LAST;
     else if (q->op == TCCIR_OP_FUNCCALLVAL && cfg->has_src2 && (call = ve_call(c, src2, &call_id, &k)))
     {
       val = c->callarg[call_id];
@@ -10771,12 +11213,17 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
     return;
   /* the view parameters: the prototype's pointers that say view (or
      borrows), followed from their own variables */
-  for (k = 0, pa = sym_first(func->type.ref); pa && k < YASC_BORROWS_MAX_PARAMS; pa = pa->next, k++)
+  for (k = 0, pa = sym_first(func->type.ref); pa; pa = pa->next, k++)
   {
     int q = type_yasc(&pa->type);
     if (((pa->type.t & (VT_BTYPE | VT_ARRAY)) != VT_PTR && !type_is_handle(&pa->type)) || !(q & YASC_VIEW) ||
         (q & YASC_UNCHECKED))
       continue;
+    if (k >= YASC_BORROWS_MAX_PARAMS)
+    {
+      c.limit = "view parameters past the 27th";
+      break;
+    }
     c.ptb[k] = (uint64_t)(type_target_borrows(&pa->type) & YASC_BORROWS_ARGS);
     for (int i = 0; i < ir->lt_nb_vars; i++)
     {
@@ -10795,17 +11242,22 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
     }
   }
   /* the owned variables: sources too */
-  for (int i = 0; i < ir->lt_nb_vars && c.no < VE_MAX_OWNED; i++)
+  for (int i = 0; i < ir->lt_nb_vars; i++)
   {
     IRLtVar *lv = &ir->lt_vars[i];
     if ((lv->kind & LTV_OWNED) && !lv->silent && !lv->untracked && lv->vreg >= 0 && ve_owned(&c, lv->vreg) < 0 &&
         ve_var(&c, lv->vreg) < 0)
     {
+      if (c.no >= VE_MAX_OWNED)
+      {
+        c.limit = "more than 30 owned variables";
+        break;
+      }
       c.ovreg[c.no] = lv->vreg;
       c.otok[c.no++] = lv->tok;
     }
   }
-  if (!entry_bits && !c.no && !ir->lt_nb_fstores && !ir->lt_nb_floads && !ir->lt_nb_fsrcs)
+  if (!entry_bits && !c.no && !ir->lt_nb_fstores && !ir->lt_nb_floads && !ir->lt_nb_fsrcs && !c.limit)
     goto done;
   /* the borrows(member) entries the function stores or reads, or whose
      source member it touches */
@@ -10819,6 +11271,8 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
       seen = c.fent[f] == e;
     if (!seen && c.nfent < 16)
       c.fent[c.nfent++] = e;
+    else if (!seen)
+      c.limit = "more than 16 borrowing members";
   }
   c.ret_owned = ((func->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || type_is_handle(&func->type.ref->type)) &&
                 (type_yasc(&func->type.ref->type) & YASC_OWNED);
@@ -10875,7 +11329,8 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
   }
   for (int i = 0; i <= c.ntemps; i++)
     c.tmulti[i] = c.tmulti[i] > 1;
-  for (int grew = 1, round = 0; grew && round < 8; round++)
+  /* c.vars only grows, over the function's variables and temps: it ends */
+  for (int grew = 1, round = 0; grew; round++)
   {
     grew = 0;
     memset(c.tmask, 0, (c.ntemps + 1) * sizeof(uint64_t));
@@ -10903,14 +11358,19 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
                         : TCCIR_DECODE_VREG_TYPE(s1v) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(s1v) < c.ntemps
                             ? tsrc[TCCIR_DECODE_VREG_POSITION(s1v)]
                             : -1;
-          if (var >= 0 && ve_ovar(&c, var) < 0 && c.nov < 16)
-            c.ovar[c.nov++] = var;
+          if (var >= 0 && ve_ovar(&c, var) < 0)
+          {
+            if (c.nov < 16)
+              c.ovar[c.nov++] = var;
+            else
+              c.limit = "more than 16 variables stored into borrowing members";
+          }
         }
       }
       if (q->op == TCCIR_OP_FUNCPARAMVAL && (call = ve_call(&c, src2, &call_id, &k)) && call->borrows)
       {
         int32_t sv = irop_get_vreg(src1);
-        if (!irop_is_none(src1) && sv >= 0 && irop_is_vreg_value(src1) &&
+        if (!irop_is_none(src1) && sv >= 0 && (irop_is_vreg_value(src1) || (src1.is_lval && irop_get_tag(src1) == IROP_TAG_VREG)) &&
             (TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP
                  ? TCCIR_DECODE_VREG_POSITION(sv) < c.ntemps &&
                        (c.tmask[TCCIR_DECODE_VREG_POSITION(sv)] || ve_var(&c, sv) >= 0)
@@ -10927,7 +11387,11 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
         {
           IROperand op = s ? src2 : src1;
           int32_t sv = irop_get_vreg(op);
-          int deref_ptr = !s && op.is_lval && irop_get_tag(op) == IROP_TAG_VREG && lt_ptr_temp(ir, irop_get_vreg(dest));
+          int deref_ptr = !s && op.is_lval && irop_get_tag(op) == IROP_TAG_VREG && ve_ptr_dest(&c, irop_get_vreg(dest));
+          /* a global's address, or the pointer it holds */
+          if (!irop_is_none(op) && irop_get_tag(op) == IROP_TAG_SYMREF && (s == 0 || q->op == TCCIR_OP_ADD) &&
+              (!op.is_lval || ve_ptr_dest(&c, irop_get_vreg(dest))))
+            carry = 1;
           if (irop_is_none(op) || sv < 0 || (!irop_is_vreg_value(op) && !deref_ptr) || (s && q->op != TCCIR_OP_ADD))
             continue;
           if (TCCIR_DECODE_VREG_TYPE(sv) == TCCIR_VREG_TYPE_TEMP)
@@ -11030,6 +11494,9 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
       }
     /* more than the tables hold: nothing past them is followed, so say so
        rather than pass it */
+    if (c.limit)
+      tcc_warning_c(warn_lifetime)("%i:'%s' is past what the view check follows (%s): split it",
+                                   ir->compact_instructions[0].line_num, c.fname, c.limit);
     if (c.overflow && n)
       tcc_warning_c(warn_lifetime)("%i:'%s' names more borrowing members than the check follows (64 members, %d "
                                    "objects reached through pointers): split it",
@@ -11038,17 +11505,22 @@ void tcc_ir_view_escape_check(TCCIRState *ir, Sym *func)
        while the variable itself is freed or dropped there */
     for (int i = 0; i < c.ncand; i++)
     {
-      int line = c.cand[4 * i], j = c.cand[4 * i + 1], kind = c.cand[4 * i + 2], tok = c.cand[4 * i + 3];
+      int line = c.cand[5 * i], j = c.cand[5 * i + 1], kind = c.cand[5 * i + 2], tok = c.cand[5 * i + 3];
       int dup = 0;
-      if (c.moved & (1ull << (VE_OWNED_SHIFT + j)))
+      /* moved on, on every path that does not free it */
+      if ((c.moved & (1ull << (VE_OWNED_SHIFT + j))) && !ve_dropped_after(&c, c.cand[5 * i + 4], j))
         continue;
       for (int k = 0; k < i && !dup; k++)
-        dup = c.cand[4 * k] == line && c.cand[4 * k + 1] == j;
+        dup = c.cand[5 * k] == line && c.cand[5 * k + 1] == j &&
+              (!(c.moved & (1ull << (VE_OWNED_SHIFT + j))) || ve_dropped_after(&c, c.cand[5 * k + 4], j));
       if (dup)
         continue;
       if (kind == 1)
         tcc_warning_c(warn_lifetime)("%i:a view of '%s' is stored in global '%s', which outlives it", line,
                                      get_tok_str(c.otok[j], NULL), tok ? get_tok_str(tok, NULL) : "?");
+      else if (kind == 3)
+        tcc_warning_c(warn_lifetime)("%i:a view of '%s' is stored where it outlives it", line,
+                                     get_tok_str(c.otok[j], NULL));
       else if (tok)
         tcc_warning_c(warn_lifetime)("%i:a view of '%s' is stored through '%s', which outlives it", line,
                                      get_tok_str(c.otok[j], NULL), get_tok_str(tok, NULL));
@@ -11074,6 +11546,7 @@ done:
   tcc_free(c.ltframe);
   tcc_free(c.tmulti);
   tcc_free(c.cand);
+  tcc_free(c.oev);
   tcc_free(c.tab);
 }
 

@@ -1590,6 +1590,7 @@ void tcc_ir_frame_scope_rotate(struct TCCIRState *ir, int b, int d, int e);
 void tcc_ir_label_note(struct TCCIRState *ir, int jind);
 int tcc_ir_label_insn(struct TCCIRState *ir, int jind);
 void tcc_ir_keep_label_ahead(struct TCCIRState *ir, int pos);
+void tcc_ir_labels_stay(struct TCCIRState *ir, int pos);
 void tcc_ir_label_sync(struct TCCIRState *ir);
 int tcc_ir_hidden_entry(struct TCCIRState *ir, int lo, int hi);
 /* The same for the temporaries that carry a struct into or out of a call: its

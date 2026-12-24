@@ -803,6 +803,7 @@ struct FuncAttr
                                             grows by (sites - 1) bodies (gen_function, few_callers) */
       func_small_leaf : 1,              /* static leaf whose optimized body is a few straight-line ops: inlined
                                             whatever its token length (see gen_function's post-opt promotion) */
+      func_returns_twice : 1,           /* attribute((returns_twice)): as setjmp */
       func_leaf : 1,                    /* attribute((leaf)): never calls back into this unit, so it
                                            cannot touch its static globals (-Wlifetime keeps their paths) */
       func_sys_decl : 1,                /* declared in a system header (libc): it writes the program's
@@ -875,6 +876,14 @@ struct Sym
   int defer_site;
 };
 #define SYM_SHORT_SIZE (offsetof(struct Sym, prev) + sizeof(struct Sym *))
+
+/* May two global symbols name one object?  Different names are different
+   objects unless one is an alias or has an asm label (SymAttr.aliased). */
+ST_FUNC int sym_is_aliased(const struct Sym *s);
+static inline int sym_may_same_object(const struct Sym *x, const struct Sym *y)
+{
+  return x == y || sym_is_aliased(x) || sym_is_aliased(y);
+}
 
 /* yasc ownership qualifiers.  Those of a pointer live in its pointer node
  * (type.ref, interned per pointee type and qualifiers by sym_pointer_node_q),
@@ -1228,6 +1237,8 @@ typedef struct SymLocalFacts
   const char *deprecated_file; /* where `deprecated` was said, for the note (interned) */
   int deprecated_line;
   int nodiscard_msg;           /* a token, or 0 */
+  unsigned char aliased;       /* an alias, or declared with an asm label: may
+                                  be another name of another object */
   unsigned char deprecated;    /* -Wdeprecated-declarations at each use */
   unsigned char yasc_unsafe;   /* -Wyasc-unsafe-call: yasc code calls it only inside unsafe */
   int yasc_unsafe_msg;         /* what to use instead: a token, or 0 */
@@ -1319,6 +1330,12 @@ typedef struct ObjHeap ObjHeap;
                               frontend/gen/type/size.c) to count the field
                               as doubleword-aligned for parameter passing. */
 #define SYMF_TYPEDEF_ALIGNED 256u /* a member whose alignment is its typedef's: it may lower */
+#define SYMF_NORETURN_FOUND 512u  /* the optimizer saw this function's body never return: the
+                                     function's, not its type's, which others may share */
+#define SYMF_FULL_BF 1024u /* a member declared `T x : N` with N all of T's bits: kept a
+                              plain member, made a bit-field by struct_layout where
+                              the record turns out packed (#pragma pack, or an
+                              attribute not parsed yet at the member) */
 
 #define ATTR_WUR 1       /* warn_unused_result: (void) silences it, as with clang */
 #define ATTR_NODISCARD 2 /* C23 [[nodiscard]] */
@@ -1353,6 +1370,11 @@ static inline void sym_flag_set(struct Sym *s, unsigned flag)
 static inline int sym_flag(const struct Sym *s, unsigned flag)
 {
   return s->a.attr_facts && (sym_facts_get(s)->flags & flag);
+}
+/* a call of the function symbol `s` does not come back: declared so, or seen */
+static inline int sym_func_noreturn(const struct Sym *s)
+{
+  return (s->type.ref && s->type.ref->f.func_noreturn) || sym_flag(s, SYMF_NORETURN_FOUND);
 }
 
 #include "source/ir/machine_op.h"
@@ -1706,6 +1728,7 @@ typedef struct AttributeDef
   Sym *cleanup_func;
   int alias_target; /* token */
   int asm_label;    /* associated asm label */
+  unsigned char asm_label_written; /* ... spelled in the source: asm("name") */
   char attr_mode;   /* __attribute__((__mode__(...))) */
   unsigned short yasc; /* yasc qualifiers written before the type: out, inout, in, drop, view */
   unsigned char yslice; /* yasc `[]T` (1) or `[:0]T` (2): the declarator wraps the type */
@@ -1732,7 +1755,9 @@ typedef struct AttributeDef
      pointer is `view` (YASC_VIEW), `view maybe` with YASC_MAYBE
      (attr_apply_member_facts) */
   unsigned char attr_yasc_ptr;
-  unsigned char typedef_aligned; /* SymAttr.aligned of the typedef that was named */
+  unsigned char typedef_aligned; /* SymAttr.aligned of the typedef that was named: apart from a.aligned
+                                    until the declarator says whether the type is still that one */
+  unsigned char own_aligned;     /* ... then: the declaration's own, which an object takes over it */
   /* Attributes the frontend checks at uses (decl/attribute.c, expr/attr_checks.c);
      attr_apply_decl_facts moves them into the declared Sym's SymLocalFacts. */
   unsigned char attr_deprecated;      /* deprecated; attr_deprecated_msg its text (a token), or 0 */
@@ -1827,6 +1852,7 @@ typedef struct DiagSnap
   unsigned char unsafe; /* an unsafe region's edge: DIAG_UNSAFE_OFF where the strict options
                            go off (tcc_unsafe_begin), DIAG_UNSAFE_ON back on (_end); 0 none */
   unsigned char w[DIAG_SNAP_SIZE];
+  unsigned char levels[4]; /* the push stack's: the -Wfoo=N levels */
 } DiagSnap;
 
 /* The semantic / code-generation option state of a saved body, taken at its
@@ -1995,6 +2021,8 @@ typedef struct NestedFunc
   int *captured_tokens;         /* token IDs of captured parent vars */
   int *captured_vregs;          /* vreg IDs of captured parent vars (for offset resolution) */
   CType *captured_types;        /* full type of captured vars */
+  const Sym **captured_size_of; /* a VLA dimension whose size slot this entry
+                                 * is (its token is 0); NULL: a variable */
   int *captured_chain_depth;    /* 1 = parent, 2 = grandparent, ... */
   struct NestedFunc *parent_nf; /* parent nested function (for multi-level nesting) */
   int nb_captured;              /* number of captured parent variables */
@@ -2564,6 +2592,10 @@ struct TCCState
     addr_t lo, hi;
   } *gc_keep;
   int nb_gc_keep;
+  /* ELF symbols of block-scope statics marked `used`: their Syms are gone
+   * when the unused statics are dropped */
+  int *gc_used_syms;
+  int nb_gc_used_syms;
   unsigned char opt_ipc;              /* interprocedural constant propagation */
   int opt_inline_limit;               /* -finline-limit=N: token-stream word threshold (default 0=use level default) */
   unsigned char opt_inline_limit_user; /* -finline-limit=N given explicitly: -O levels must not override it */
@@ -3833,6 +3865,14 @@ static inline int bitint_literal_width(uint64_t v, int uns)
 #define TOK_PLCHLDR 0xa4                       /* placeholder token as defined in C99 */
 #define TOK_PPJOIN (TOK_TWOSHARPS | SYM_FIELD) /* A '##' in a macro to mean pasting */
 #define TOK_SOTYPE 0xa7                        /* alias of '(' for parsing sizeof (type) */
+/* digraphs: told apart for `#` stringizing only; next() hands out the
+   primary spelling's token (C 6.4.6p3) */
+#define TOK_DG_LBRACKET 0xa8 /* <:   */
+#define TOK_DG_RBRACKET 0xa9 /* :>   */
+#define TOK_DG_LBRACE 0xaa   /* <%   */
+#define TOK_DG_RBRACE 0xab   /* %>   */
+#define TOK_DG_HASH 0xac     /* %:   */
+#define TOK_DG_PASTE 0xad    /* %:%: */
 #define TOK_EMBED_RESUME 0xa5                  /* #embed pushed its tokens: read them */
 
 /* assignment operators */
@@ -3878,7 +3918,17 @@ static inline int bitint_literal_width(uint64_t v, int uns)
                                 smallest signed _BitInt holding it */
 #define TOK_CUBITINT 0xd6    /* uwb integer constant: the smallest unsigned one */
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CUBITINT)
+#define TOK_CCHAR16 0xd7 /* u'c': char16_t */
+#define TOK_STR16 0xd8   /* u"...": char16_t elements */
+#define TOK_STR32 0xd9   /* U"...": char32_t elements */
+
+/* imaginary integer constants of the other types (TOK_CINT_I: int) */
+#define TOK_CUINT_I 0xda
+#define TOK_CLLONG_I 0xdb
+#define TOK_CULLONG_I 0xdc
+
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CULLONG_I)
+#define TOK_IS_STR(t) ((t) == TOK_STR || (t) == TOK_LSTR || (t) == TOK_STR16 || (t) == TOK_STR32)
 
 #define TOK_EOF (-1)    /* end of file */
 #define TOK_LINEFEED 10 /* line feed */
@@ -4791,6 +4841,7 @@ ST_FUNC void sym_parked_free_all(void);
 
 ST_FUNC Sym *global_identifier_push(int v, int t, int c);
 ST_FUNC Sym *external_global_sym(int v, CType *type);
+ST_FUNC Sym *library_call_sym(int v, CType *type);
 ST_FUNC Sym *external_helper_sym(int v);
 ST_FUNC void vpush_helper_func(int v);
 ST_FUNC void vpush_return_address(void);

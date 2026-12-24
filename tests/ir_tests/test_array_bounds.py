@@ -64,6 +64,7 @@ CLEAN = PRE + (
     "  int r = 0;\n"
     "  gp = &a[4];\n  gq = &m[3];\n  gp = a + 4;\n  r += a[3];\n  r += pf->d[10];\n  r += pz->d[10];\n"
     "  r += po->d[10];\n  r += pt->d[10];\n  r += pu->d[3];\n  r += p[100];\n  r += sizeof(a[10]);\n"
+    "  r += (po->d)[10]; /* parentheses: still the trailing member */\n  r += (pt->d)[10];\n"
     "  if (0)\n    r += a[7];\n"
     "  gp = &*(a + 4);\n  r += *(a + 3);\n  r += (a + 2)[1];\n  r += *(pf->d + 10);\n  r += *(po->d + 10);\n"
     "  r += *(pu->d + 3);\n  r += *(p + 100);\n  r += sizeof *(a + 9);\n  r += *(a + r);\n"

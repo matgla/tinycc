@@ -230,6 +230,23 @@ void tcc_ir_taint_add_local(TCCIRState *ir, Sym *sym)
   (void)sym;
 }
 
+void tcc_recover_scope_opened(const struct scope *o)
+{
+  (void)o;
+}
+
+void tcc_recover_scopes_free(void)
+{
+}
+
+void tcc_ir_taint_note_call(TCCIRState *ir, int call_id, Sym *callee, Sym *ftype)
+{
+  (void)ir;
+  (void)call_id;
+  (void)callee;
+  (void)ftype;
+}
+
 IRLiveInterval *tcc_ir_vreg_live_interval(TCCIRState *ir, int vreg)
 {
   (void)ir;

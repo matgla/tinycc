@@ -140,9 +140,10 @@ void unary_take_address(void)
   {
     if (!(vtop->r & VT_LVAL) && (vtop->r & VT_VALMASK) == VT_CONST && vtop->sym != NULL)
     {
+      const int folded = indir_folded.at == vtop && indir_folded.sym == vtop->sym;
       vtop->r = VT_LVAL | VT_CONST | VT_SYM;
-      vtop->c.i = 0;
-      vtop->type = vtop->sym->type;
+      vtop->c.i = folded ? indir_folded.offset : 0;
+      vtop->type = folded ? indir_folded.type : vtop->sym->type;
       vtop->vr = -1;
     }
     test_lvalue();
@@ -171,6 +172,15 @@ void unary_take_address(void)
   }
   {
     int is_vla_struct_local = struct_has_vla_member(&vtop->type) && (vtop->r & VT_VALMASK) == VT_LOCAL;
+    if ((vtop->type.t & VT_VLA) && (vtop->r & VT_LVAL) && vtop->sym && (vtop->sym->type.t & VT_VLA))
+    {
+      /* a VLA variable: its slot holds the array's address */
+      CType vla = vtop->type;
+      vtop->type = char_pointer_type;
+      gv(RC_INT);
+      vtop->type = vla;
+      is_vla_struct_local = 1;
+    }
     mk_pointer(&vtop->type);
     if (!is_vla_struct_local)
     {
@@ -233,7 +243,9 @@ static __attribute__((noinline)) void unary_union_cast(CType *type)
       int u_align;
       int u_size = type_size(type, &u_align);
       int vr_tmp;
-      int tmp_loc = get_temp_local_var(u_size, u_align, &vr_tmp);
+      /* (as a struct `?:` temp: a member access takes its address, and no
+         vstack entry then names the slot -- it is pinned there) */
+      int tmp_loc = get_cond_temp_local_var(u_size, u_align, &vr_tmp);
 
       gen_cast(&mtype);
 
@@ -293,11 +305,15 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
   if (tok == '{')
   {
     yasc_src_object_check(type, "a compound literal");
-    /* data is allocated locally by default */
-    if (global_expr)
+    /* data is allocated locally by default.  Outside a function the object
+       is static (C11 6.5.2.5p5), also when its initializer is read for the
+       size of an unsized array only: a local there would leave local_stack
+       in use, and every later global would go on it */
+    if (global_expr || !local_scope)
       r = VT_CONST;
     else
       r = VT_LOCAL;
+    const int static_literal = r == VT_CONST;
     /* all except arrays are lvalues */
     if (!(type->t & VT_ARRAY))
       r |= VT_LVAL;
@@ -307,7 +323,7 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
      * bit win over the no-eval count, so the literal would still be laid
      * out in .data.  Drop it so only the type is completed. */
     int saved_nocode = nocode_wanted;
-    if (global_expr && unevaluated_operand)
+    if (static_literal && unevaluated_operand)
       nocode_wanted &= ~DATA_ONLY_WANTED;
     decl_initializer_alloc(type, &ad, r, 1, 0, 0);
     nocode_wanted = saved_nocode;
@@ -555,6 +571,9 @@ static __attribute__((noinline)) void array_member_note(CType *struct_type, int 
 /* Set by '&' for the unary() that parses its operand (see unary()). */
 int unary_addr_operand;
 /* indir() must leave its result an lvalue: the operand of '&' is built. */
+/* the array type of the last member access that was flexible-like */
+static const Sym *flex_member_ref;
+
 int indir_keep_lvalue;
 
 /* The postfix '.' / '->' of unary(): a member access (or a yasc method
@@ -984,20 +1003,8 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
      compile-time cumofs does not account for VLA field sizes and we
      must compute the full offset dynamically at runtime. */
   {
-    int has_preceding_vla = 0;
-    if ((struct_type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&struct_type) &&
-        struct_type.ref->type.t != VT_UNION)
-    {
-      Sym *f;
-      for (f = sym_first(struct_type.ref); f && f != s; f = f->next)
-      {
-        if (f->type.t & VT_VLA)
-        {
-          has_preceding_vla = 1;
-          break;
-        }
-      }
-    }
+    const int has_preceding_vla = (struct_type.t & VT_BTYPE) == VT_STRUCT && struct_has_vla_member(&struct_type) &&
+                                  vla_offset_is_variable(&struct_type, s);
     if (has_preceding_vla)
     {
       vpush_vla_struct_offset(&struct_type, s);
@@ -1379,6 +1386,7 @@ ST_FUNC HOT void unary(void)
      folds no load into a constant, a __rodata_relative pointer stays a word.
      The flag is the caller's: the expressions nested in this one get 0. */
   const int addr_operand = unary_addr_operand;
+  int paren_flex = 0;
   const int saved_keep_lvalue = indir_keep_lvalue;
   unary_addr_operand = 0;
   indir_keep_lvalue = addr_operand;
@@ -1556,6 +1564,7 @@ ST_FUNC HOT void unary(void)
   case '(':
     if (unary_paren())
       goto done;
+    paren_flex = (vtop->type.t & VT_ARRAY) && vtop->type.ref == flex_member_ref;
     goto postfix; /* `(*p)`: what the expression inside left */
   default:
     break;
@@ -1583,7 +1592,7 @@ ST_FUNC HOT void unary(void)
 
 postfix:
   /* post operations */
-  int member_flex = 0; /* -Warray-bounds: the last '.'/'->' named a flexible-like array */
+  int member_flex = paren_flex; /* -Warray-bounds: the last '.'/'->' named a flexible-like array */
   while (1)
   {
     const int flex = member_flex;
@@ -1620,6 +1629,7 @@ postfix:
       if (mf < 0)
         continue;
       member_flex = mf;
+      flex_member_ref = mf && (vtop->type.t & VT_ARRAY) ? vtop->type.ref : NULL;
     }
     else if (tok == '[')
     {

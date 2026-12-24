@@ -531,11 +531,20 @@ static int sb_frame_addr_offset(IROperand op, int *out_off)
   return 1;
 }
 
+/* The bare frame address OFF, above [base_off, base_off+span), is of another
+ * object than the range's: past the end of the one holding base_off (one past
+ * it is still that object's).  Without the object's extent, it may not be. */
+static int sb_other_object(TCCIRState *ir, int off, int base_off, int span)
+{
+  int lo, hi;
+  return off >= base_off + span && !ir->frame_relaid && tcc_ir_frame_object_at(ir, base_off, &lo, &hi) && off > hi;
+}
+
 /* Can this call leave [base_off, base_off+span) intact?
  *
  * A callee can only write the range through a pointer it is handed.  Of the
- * frame addresses passed here, one at or above base_off+span belongs to an
- * object above ours and cannot reach down into it; one inside the range is our
+ * frame addresses passed here, one of an object above ours cannot reach down
+ * into it (sb_other_object); one inside the range is our
  * own buffer, which must therefore sit at a read-only argument; and one BELOW
  * base_off might be an object that encloses ours, so it has to be read-only
  * too -- unless our range is the NUL-terminated source of a routine whose
@@ -560,6 +569,8 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
   const StrArgModel *m = ir_opt_callee_arg_model(name);
   int ours_read_only = 0;
   int lower_write = 0;
+  const IROperand call_info = tcc_ir_op_get_src2(ir, &ir->compact_instructions[call_idx]);
+  const int argc = TCCIR_DECODE_CALL_ARGC((uint32_t)irop_get_imm64_ex(ir, call_info));
 
   for (int k = 0; k < SB_MAX_ARGS; k++)
   {
@@ -567,10 +578,16 @@ static int sb_call_preserves_range(TCCIRState *ir, int call_idx, int base_off, i
     int o;
 
     if (!ir_opt_get_call_param_operand(ir, call_idx, k, &p))
+    {
+      /* one of another block, which block order may put after the call:
+         what it hands over is not known */
+      if (k < argc)
+        return 0;
       continue; /* params are emitted out of order, so a gap is not the end */
+    }
     if (!sb_frame_addr_offset(p, &o))
       continue; /* a value, or a pointer in a vreg -- its producer is checked separately */
-    if (o >= base_off + span)
+    if (sb_other_object(ir, o, base_off, span))
       continue;
 
     if (o >= base_off)
@@ -667,11 +684,11 @@ static int sb_range_undisturbed(TCCIRState *ir, int base_off, int span, int writ
         op = tcc_ir_op_get_scale(ir, q);
       }
 
-      /* A bare frame address at or below the range is either the range itself
-       * escaping or an object that might enclose it.  Outside a call argument
+      /* A bare frame address not of an object above the range is either the range
+       * itself escaping or an object that might enclose it.  Outside a call argument
        * there is no contract to lean on, so refuse -- in the prologue too, since
        * an address laundered into a vreg there can be written through later. */
-      if (sb_frame_addr_offset(op, &off) && off < base_off + span)
+      if (sb_frame_addr_offset(op, &off) && !sb_other_object(ir, off, base_off, span))
         return 0;
 
       /* A direct lvalue access to the range: reads are fine, writes are not

@@ -397,7 +397,7 @@ int tcc_ir_get_func_purity(TCCIRState *ir, Sym *sym)
   /* declarations carry pure/const on sym->type.ref->f, not sym->f: check both */
   int func_pure = sym->f.func_pure;
   int func_const = sym->f.func_const;
-  int func_noreturn = sym->f.func_noreturn;
+  int func_noreturn = sym->f.func_noreturn || sym_flag(sym, SYMF_NORETURN_FOUND);
 
   if (sym->type.ref)
   {

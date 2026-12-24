@@ -175,6 +175,18 @@ void nop_or_rollback_call_params(int call_id, int ir_idx_before_first_param, int
   }
 }
 
+/* A call folded or evaluated at compile time keeps the code that computed its
+ * arguments -- `(n++, 4.0)` leaves a constant behind -- and loses its PARAMs,
+ * the sret pointer emitted ahead of them included. */
+static __attribute__((noinline)) void funcall_drop_folded_call(int call_id, int ir_idx_before_first_param,
+                                                              int ir_idx_before_args, int sret_param_idx)
+{
+  if (sret_param_idx >= 0 && sret_param_idx < tcc_state->ir->next_instruction_index &&
+      tcc_state->ir->compact_instructions[sret_param_idx].op == TCCIR_OP_FUNCPARAMVAL)
+    tcc_state->ir->compact_instructions[sret_param_idx].op = TCCIR_OP_NOP;
+  nop_or_rollback_call_params(call_id, ir_idx_before_first_param, ir_idx_before_args);
+}
+
 /* ---- __multi3: the 128-bit multiply, expanded at the call -------------------
  * zig.h without __int128 (tcc) multiplies zig_u128/zig_i128 -- two 64-bit
  * halves, low first -- through compiler-rt's __multi3: 32 bytes of arguments,
@@ -2064,8 +2076,10 @@ static void unary_funcall_body(void)
        expansions (tests/selfhost/test_parser_stack_frames.py) */
     pstrcpy(saved_scratch->func_name_buf, sizeof saved_scratch->func_name_buf, tok_name_tmp(call_name_tok));
     func_name = saved_scratch->func_name_buf;
+    /* an asm label naming another symbol: the call goes there */
     if (func_name && strncmp(func_name, "__builtin_", 10) != 0 &&
-        ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL)))
+        ((call_func_sym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) ||
+         (call_func_sym->asm_label && strcmp(get_tok_str(call_func_sym->asm_label, NULL), func_name) != 0)))
       libcall_by_name_ok = 0;
 
     /* Calling alloca() (library version) modifies SP; the caller
@@ -2473,7 +2487,6 @@ static void unary_funcall_body(void)
       /* Result is on vtop; move over function pointer and roll back IR */
       vtop[-1] = vtop[0];
       --vtop;
-      tcc_state->ir->next_instruction_index = ir_idx_before_args;
       if (call_nf && call_nf->nb_real_calls > 0)
         call_nf->nb_real_calls--;
       inline_evaled = 1;
@@ -2527,6 +2540,8 @@ static void unary_funcall_body(void)
         unary_funcall_opt_string_builtins(call_name_tok, func_name, saved_args, nb_real_args,
                                           call_id, ir_idx_before_first_param, ir_idx_before_args, &saved_scratch->ret.type);
   }
+  if (folded || inline_evaled) /* the call itself goes, its arguments' code stays */
+    funcall_drop_folded_call(call_id, ir_idx_before_first_param, ir_idx_before_args, sret_param_idx);
   if (folded)
   {
     /* Constant folding succeeded – skip IR emission.
@@ -2535,9 +2550,6 @@ static void unary_funcall_body(void)
      * Move the result over the function pointer and pop the dup. */
     vtop[-1] = vtop[0];
     --vtop;
-    /* Roll back the IR stream to discard the orphaned FUNCPARAMVAL
-     * ops that were emitted for the (now-folded) arguments. */
-    tcc_state->ir->next_instruction_index = ir_idx_before_args;
   }
   else if (inlined || inline_evaled || sprintf_family_optimized || printf_family_optimized || fputs_family_optimized ||
            string_builtin_optimized)
@@ -2766,7 +2778,7 @@ static void unary_funcall_body(void)
         /* Nothing runs after a call that does not return, so there is no call cost
          * to save: the expansion only adds its arguments to the caller, at every
          * site. always_inline does not come through here. */
-        !call_func_sym->type.ref->f.func_noreturn &&
+        !sym_func_noreturn(call_func_sym) &&
         !call_func_sym->type.ref->f.func_noinline && (TCC_OPT(tcc_state, opt_inline_functions) || TCC_OPT(tcc_state, opt_inline_small)) &&
         !strbi_is_redirect_target(resolve_str_builtin_id(0, func_name)) &&
         /* Don't inline a nested function with parent-scope captures unless
@@ -2906,7 +2918,7 @@ static void unary_funcall_body(void)
     if (!force_always_inline && !has_addr_of_label && !func_has_label_addr && call_func_sym->a.guard_head &&
         !tcc_state->check_only && !nocode_wanted && TCC_OPT(tcc_state, optimize) >= 2 &&
         !TCC_OPT(tcc_state, optimize_size) && !tcc_ir_opt_pass_disabled("inline:guard_head") &&
-        call_func_sym->type.ref && !call_func_sym->type.ref->f.func_noreturn &&
+        call_func_sym->type.ref && !sym_func_noreturn(call_func_sym) &&
         !call_func_sym->type.ref->f.func_noinline &&
         tcc_state->inline_expansion_depth < INLINE_NEST_MAX && !inline_expansion_in_progress(call_func_sym) &&
         auto_inline_param_count(call_func_sym) == (nb_args - nb_implicit_args))
@@ -2919,7 +2931,10 @@ static void unary_funcall_body(void)
         force_always_inline = 1;
       }
     }
-    if (inline_fn && inline_fn->func_str && (has_addr_of_label || force_always_inline))
+    /* (the address-of-label route binds as the always_inline one does: not a
+     * _Complex or vector signature) */
+    if (inline_fn && inline_fn->func_str &&
+        ((has_addr_of_label && !inline_sig_has_unbindable_type(call_func_sym->type.ref)) || force_always_inline))
     {
       /* The frame objects this expansion allocates, its parameter copies
        * first, die with it (tcc_ir_frame_scope_end). Taken here, where every
@@ -3570,7 +3585,8 @@ static void unary_funcall_body(void)
   } /* end of else block for non-folded function calls */
   saved_scratch->saved_arg_count = saved_arg_count;
   funcall_scratch_pop_free(saved_scratch);
-  if (s->f.func_noreturn)
+  if (s->f.func_noreturn ||
+      (call_func_sym && (call_func_sym->type.t & VT_BTYPE) == VT_FUNC && sym_flag(call_func_sym, SYMF_NORETURN_FOUND)))
   {
     if (debug_modes)
       tcc_tcov_block_end(tcc_state, -1);

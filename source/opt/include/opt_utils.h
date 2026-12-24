@@ -160,6 +160,7 @@ int tcc_ir_is_pure_aeabi(const char *name);
 int ir_opt_is_pure_helper_name(const char *name);
 int ir_opt_sym_is_library_helper(struct Sym *sym);
 const char *ir_opt_helper_table_name(struct Sym *sym);
+const char *ir_opt_fold_name(struct Sym *sym);
 int ir_opt_is_readonly_str_helper_name(const char *name);
 int ir_opt_is_flag_cmp_helper_name(const char *name);
 int ir_opt_is_pure_fallthrough_instruction(struct TCCIRState *ir, int idx);

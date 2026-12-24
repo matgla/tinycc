@@ -195,6 +195,9 @@ tok_next:
     t = VT_SHORT | VT_UNSIGNED;
     goto push_tokc;
 #endif
+  case TOK_CCHAR16:
+    t = VT_SHORT | VT_UNSIGNED;
+    goto push_tokc;
   case TOK_CINT:
   case TOK_CCHAR:
     t = VT_INT;
@@ -204,6 +207,7 @@ tok_next:
     next();
     break;
   case TOK_CINT_I:
+  case TOK_CUINT_I:
   {
     /* GNU extension: integer imaginary constant (e.g., 200i).
      * Creates a _Complex int constant with real=0, imag=value.
@@ -211,11 +215,16 @@ tok_next:
     CValue cv;
     memset(&cv, 0, sizeof(cv));
     cv.i = (uint64_t)(uint32_t)tokc.i << 32;
-    type.t = VT_INT | VT_COMPLEX;
+    type.t = VT_INT | VT_COMPLEX | (tok == TOK_CUINT_I ? VT_UNSIGNED : 0);
     vsetc(&type, VT_CONST, &cv);
     next();
     break;
   }
+  case TOK_CLLONG_I:
+  case TOK_CULLONG_I:
+    gen_imaginary_llong(tok == TOK_CULLONG_I);
+    next();
+    break;
   case TOK_CFLOAT_I:
   {
     /* GNU extension: float imaginary constant (e.g., 1.0fi).
@@ -360,6 +369,12 @@ tok_next:
     t = VT_INT;
 #endif
     goto str_init;
+  case TOK_STR16:
+    t = VT_SHORT | VT_UNSIGNED;
+    goto str_init;
+  case TOK_STR32:
+    t = VT_INT | VT_UNSIGNED;
+    goto str_init;
   case TOK_STR:
   case_TOK_STR:
     /* string parsing */
@@ -449,9 +464,31 @@ tok_next:
     FeSpan sizeof_span = {0, 0};
     if (fe_tokfp_on)
       fe_span_begin(&sizeof_span); /* -Wsizeof-pointer-memaccess: the operand's tokens */
-    if (tok == '(')
-      tok = TOK_SOTYPE;
-    expr_type(&type, unary);
+    {
+      /* `sizeof(sizeof(int[n++]))`: the outer operand is a size_t */
+      int evaluates = t == TOK_SIZEOF;
+      if (evaluates)
+      {
+        if (tok == '(')
+        {
+          /* a look ahead: the token read again must not count twice in the
+             operand's tokens (fe_span_begin) */
+          const uint64_t h = fe_tokfp_h, prev = fe_tokfp_prev;
+          const unsigned n = fe_tokfp_n;
+          next();
+          evaluates = tok != TOK_SIZEOF && tok != TOK_ALIGNOF1 && tok != TOK_ALIGNOF2 && tok != TOK_ALIGNOF3;
+          unget_tok('(');
+          fe_tokfp_h = h, fe_tokfp_prev = prev, fe_tokfp_n = n;
+        }
+        else
+          evaluates = tok != TOK_SIZEOF && tok != TOK_ALIGNOF1 && tok != TOK_ALIGNOF2 && tok != TOK_ALIGNOF3;
+      }
+      if (tok == '(')
+        tok = TOK_SOTYPE;
+      vla_sizeof_operands += evaluates;
+      expr_type(&type, unary);
+      vla_sizeof_operands -= evaluates;
+    }
     if (fe_tokfp_on)
       fe_span_end(&sizeof_span);
     /* -Wpointer-arith: GNU C gives void and a function the size 1 */
@@ -610,11 +647,14 @@ tok_next:
     skip('(');
     c = expr_const64();
     skip(',');
+    IndirFolded chosen = indir_folded; /* the other operand's element is not `&`'s */
     if (!c)
     {
       nocode_wanted++;
     }
     expr_eq();
+    if (c)
+      chosen = indir_folded;
     if (!c)
     {
       vpop();
@@ -626,11 +666,14 @@ tok_next:
       nocode_wanted++;
     }
     expr_eq();
+    if (!c)
+      chosen = indir_folded;
     if (c)
     {
       vpop();
       nocode_wanted--;
     }
+    indir_folded = chosen;
     skip(')');
   }
   break;
@@ -1708,98 +1751,123 @@ tok_next:
     /* Map builtin to corresponding library function name */
     const char *func_name;
     CType *func_type = &func_old_type;
+    int proto = LC_NONE;
     switch (tok)
     {
     case TOK_builtin_strlen:
       func_name = "strlen";
+      proto = LC_s_P;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_strcpy:
       func_name = "strcpy";
+      proto = LC_c_pP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strncpy:
       func_name = "strncpy";
+      proto = LC_c_pPs;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strcat:
       func_name = "strcat";
+      proto = LC_c_pP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strncat:
       func_name = "strncat";
+      proto = LC_c_pPs;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strcmp:
       func_name = "strcmp";
+      proto = LC_i_PP;
       break;
     case TOK_builtin_strncmp:
       func_name = "strncmp";
+      proto = LC_i_PPs;
       break;
     case TOK_builtin_memcpy:
       func_name = "memcpy";
+      proto = LC_p_pPs;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_memmove:
       func_name = "memmove";
+      proto = LC_p_pPs;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_memset:
       func_name = "memset";
+      proto = LC_p_pis;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_bzero:
       func_name = "bzero";
+      proto = LC_v_ps;
       func_type = &func_old_void_type;
       break;
     case TOK_builtin_memcmp:
       func_name = "memcmp";
+      proto = LC_i_PPs;
       break;
     case TOK_builtin_memcmp_eq:
       func_name = "__builtin_memcmp_eq";
+      proto = LC_i_PPs;
       break;
     case TOK_builtin_memchr:
       func_name = "memchr";
+      proto = LC_p_Pis;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_strchr:
       func_name = "strchr";
+      proto = LC_c_Pi;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strrchr:
       func_name = "strrchr";
+      proto = LC_c_Pi;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strstr:
       func_name = "strstr";
+      proto = LC_c_PP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strpbrk:
       func_name = "strpbrk";
+      proto = LC_c_PP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_strspn:
       func_name = "strspn";
+      proto = LC_s_PP;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_strcspn:
       func_name = "strcspn";
+      proto = LC_s_PP;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_strnlen:
       func_name = "strnlen";
+      proto = LC_s_Ps;
       func_type = &func_old_size_t_type;
       break;
     case TOK_builtin_mempcpy:
       func_name = "mempcpy";
+      proto = LC_p_pPs;
       func_type = &func_old_void_pointer_type;
       break;
     case TOK_builtin_stpcpy:
       func_name = "stpcpy";
+      proto = LC_c_pP;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_stpncpy:
       func_name = "stpncpy";
+      proto = LC_c_pPs;
       func_type = &func_old_char_pointer_type;
       break;
     case TOK_builtin_fputs:
@@ -1815,7 +1883,15 @@ tok_next:
     if (func_name)
     {
       int func_tok = tok_alloc_const(func_name);
-      vpush_typed_helper_func(func_tok, func_type);
+      Sym *lib = library_call_sym(func_tok, func_type);
+      /* the arguments are converted to the parameters: the program's own
+         prototype, or the library's */
+      CType *called = func_type;
+      if ((lib->type.t & VT_BTYPE) == VT_FUNC && lib->type.ref->f.func_type != FUNC_OLD)
+        called = &lib->type;
+      else if (proto != LC_NONE)
+        called = &libcall_protos[proto];
+      vpushsym(called, lib);
     }
     /* Consume the builtin token; the caller will handle the following '(' */
     next();

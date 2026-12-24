@@ -1448,6 +1448,12 @@ void gc_unreferenced_statics(TCCState *s)
   for (Sym *g = global_stack; g; g = g->prev)
     if (g->a.used && g->c > 0 && g->c < nsyms && syms[g->c].st_shndx < nsec)
       GC_MARK(gc_node_at(nodes, sec_first, sec_count, syms[g->c].st_shndx, sym_section_addr(s, &syms[g->c])));
+  for (int k = 0; k < s->nb_gc_used_syms; k++)
+  {
+    const int c = s->gc_used_syms[k];
+    if (c < nsyms && syms[c].st_shndx < nsec)
+      GC_MARK(gc_node_at(nodes, sec_first, sec_count, syms[c].st_shndx, sym_section_addr(s, &syms[c])));
+  }
   while (nw)
   {
     int n = work[--nw];

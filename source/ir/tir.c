@@ -299,49 +299,78 @@ static void tir_vname(int32_t vreg, char *buf, int size)
   snprintf(buf, size, "%c%d", c, TCCIR_DECODE_VREG_POSITION(vreg));
 }
 
-/* C's spelling of the type, without extern/static/inline; type_to_str leaves
- * a function's name out */
-static void tir_decl_str(CType *t, const char *name, char *buf, int size)
+/* Append C's spelling of the type T around the declarator INNER, without
+ * extern/static/inline.  A function's, pointer's and array's parts are built
+ * here: type_to_str cuts them at its buffers' size and spells a parameter's
+ * enum by its name. */
+static void tir_declarator(CType *t, const char *inner, CString *out)
 {
   CType c = *t;
-  const int c_only = type_to_str_c_only;
-  type_to_str_c_only = 1;
   c.t &= ~(VT_STORAGE | VT_INLINE);
-  if ((c.t & VT_BTYPE) == VT_FUNC && name && c.ref)
+  const int bt = c.t & VT_BTYPE;
+  if ((bt == VT_FUNC || bt == VT_PTR) && c.ref)
   {
-    char d[1024], pb[512];
-    int n = 0;
-    pstrcpy(d, sizeof d, name);
-    pstrcat(d, sizeof d, "(");
-    for (Sym *p = c.ref->next; p; p = p->next, n++)
+    CString d;
+    cstr_new(&d);
+    if (bt == VT_PTR && !(c.t & (VT_ARRAY | VT_VLA)))
     {
-      tir_decl_str(&p->type, NULL, pb, sizeof pb);
-      pstrcat(d, sizeof d, n ? ", " : "");
-      pstrcat(d, sizeof d, pb);
+      cstr_printf(&d, "*%s%s%s%s", c.t & VT_CONSTANT ? "const " : "", c.t & VT_VOLATILE ? "volatile " : "",
+                  c.t & VT_RODATA_REL ? "__rodata_relative " : "", inner);
     }
-    if (c.ref->f.func_type == FUNC_ELLIPSIS)
-      pstrcat(d, sizeof d, n ? ", ..." : "...");
-    else if (!n && c.ref->f.func_type != FUNC_OLD)
-      pstrcat(d, sizeof d, "void");
-    pstrcat(d, sizeof d, ")");
-    tir_decl_str(&c.ref->type, d, buf, size);
+    else
+    {
+      cstr_printf(&d, *inner == '*' ? "(%s)" : "%s", inner);
+      if (bt == VT_FUNC)
+      {
+        CString pb;
+        cstr_new(&pb);
+        int n = 0;
+        cstr_ccat(&d, '(');
+        for (Sym *p = sym_first(c.ref); p; p = p->next, n++)
+        {
+          cstr_reset(&pb);
+          tir_declarator(&p->type, "", &pb);
+          cstr_ccat(&pb, 0);
+          cstr_printf(&d, "%s%s", n ? ", " : "", (char *)pb.data);
+        }
+        if (c.ref->f.func_type == FUNC_ELLIPSIS)
+          cstr_printf(&d, "%s...", n ? ", " : "");
+        else if (!n && c.ref->f.func_type != FUNC_OLD)
+          cstr_printf(&d, "void");
+        cstr_ccat(&d, ')');
+        cstr_free(&pb);
+      }
+      else if (c.ref->c < 0)
+        cstr_printf(&d, "[]"); /* a flexible array member */
+      else
+        cstr_printf(&d, "[%lld]", (long long)c.ref->c);
+    }
+    cstr_ccat(&d, 0);
+    tir_declarator(&c.ref->type, d.data, out);
+    cstr_free(&d);
+    return;
   }
-  else
-  {
-    if (IS_ENUM(c.t) && !(c.t & VT_BITFIELD))
-      c.t &= ~VT_STRUCT_MASK; /* an enum as the integer it is: its name may be a typedef of an anonymous one */
-    type_to_str(buf, size, &c, name);
-  }
-  type_to_str_c_only = c_only;
-  /* a flexible array member */
-  char *fl;
-  while ((fl = strstr(buf, "[-1]")))
-    memmove(fl + 1, fl + 3, strlen(fl + 3) + 1);
+  if (IS_ENUM(c.t) && !(c.t & VT_BITFIELD))
+    c.t &= ~VT_STRUCT_MASK; /* an enum as the integer it is: its name may be a typedef of an anonymous one */
+  int size = 1024;
+  if (bt == VT_STRUCT && c.ref)
+    size += (int)strlen(get_tok_str(c.ref->v & ~SYM_STRUCT, NULL));
+  char *base = tcc_malloc(size);
+  type_to_str(base, size, &c, NULL);
+  cstr_printf(out, "%s%s%s", base, *inner ? " " : "", inner);
+  tcc_free(base);
 }
 
-static void tir_type_str(CType *t, char *buf, int size)
+/* C's spelling of the declaration of NAME (or of the type alone), into OUT */
+static const char *tir_decl_str(CType *t, const char *name, CString *out)
 {
-  tir_decl_str(t, NULL, buf, size);
+  const int c_only = type_to_str_c_only;
+  type_to_str_c_only = 1;
+  cstr_reset(out);
+  tir_declarator(t, name ? name : "", out);
+  cstr_ccat(out, 0);
+  type_to_str_c_only = c_only;
+  return out->data;
 }
 
 static int tir_same_op(IROperand a, IROperand b)
@@ -460,9 +489,10 @@ static void tir_write_op(TirWriter *w, IROperand op, int kind)
   }
   if (f.btype == IROP_BTYPE_STRUCT)
   {
-    char tb[256];
-    tir_type_str(&f.ctype, tb, sizeof tb);
-    fprintf(o, ":ctype(%s)", tb);
+    CString tb;
+    cstr_new(&tb);
+    fprintf(o, ":ctype(%s)", tir_decl_str(&f.ctype, NULL, &tb));
+    cstr_free(&tb);
     if (f.uns)
       fprintf(o, "!u");
   }
@@ -509,7 +539,7 @@ static void tir_note_type(TirWriter *w, CType *t)
     if (!t->ref)
       return;
     tir_note_type(w, &t->ref->type);
-    for (Sym *p = t->ref->next; p; p = p->next)
+    for (Sym *p = (t->t & VT_BTYPE) == VT_FUNC ? sym_first(t->ref) : t->ref->next; p; p = p->next)
       tir_note_type(w, &p->type);
   }
   else if (bt == VT_STRUCT)
@@ -605,10 +635,11 @@ static void tir_emit_struct(TirWriter *w, int i)
     }
   }
   CType st = tir_struct_type(s);
-  char tb[256];
-  tir_type_str(&st, tb, sizeof tb);
   if (!tir_struct_complete(s))
     return; /* the forward declaration is all there is */
+  CString tb;
+  cstr_new(&tb);
+  tir_decl_str(&st, NULL, &tb);
   const int natural = tir_struct_natural(s);
   int pack = 0; /* bitfields under #pragma pack: C lays them out, under the same pragma */
   if (natural < 0)
@@ -630,11 +661,11 @@ static void tir_emit_struct(TirWriter *w, int i)
   }
   if (pack)
     fprintf(w->out, "#pragma pack(%d)\n", pack);
-  fprintf(w->out, "%s\n{\n", tb);
+  fprintf(w->out, "%s\n{\n", (char *)tb.data);
   int nanon = 0, npad = 0, cur = 0, last_is_flex = 0;
   for (Sym *m = s->next; m; m = m->next)
   {
-    char mb[512], an[32];
+    char an[32];
     if ((m->type.t & VT_BTYPE) == VT_VOID)
       continue;
     last_is_flex = (m->type.t & VT_ARRAY) && m->type.ref && m->type.ref->c < 0;
@@ -650,13 +681,26 @@ static void tir_emit_struct(TirWriter *w, int i)
     }
     /* an anonymous member gets a name: its type has one now (__tir_sN);
        a zero-width bitfield stays unnamed. */
-    tir_decl_str(&mt, (is_bf && bits == 0) ? NULL : anon ? an : get_tok_str(m->v & ~SYM_FIELD, NULL), mb, sizeof mb);
+    CString mcs;
+    cstr_new(&mcs);
+    const char *mb =
+        tir_decl_str(&mt, (is_bf && bits == 0) ? NULL : anon ? an : get_tok_str(m->v & ~SYM_FIELD, NULL), &mcs);
     if (!natural && !IS_UNION(s->type.t) && (int)m->c > cur)
       fprintf(w->out, "  char __tir_pad%d[%d];\n", npad++, (int)m->c - cur);
     if (is_bf)
-      fprintf(w->out, "  %s : %d;\n", mb, bits);
+      fprintf(w->out, "  %s : %d", mb, bits);
     else
-      fprintf(w->out, "  %s;\n", mb);
+      fprintf(w->out, "  %s", mb);
+    cstr_free(&mcs);
+    if (natural < 0)
+    {
+      /* C lays these out: the member's own attributes must be there */
+      if (m->a.packed)
+        fprintf(w->out, " __attribute__((packed))");
+      if (m->a.aligned)
+        fprintf(w->out, " __attribute__((aligned(%d)))", 1 << (m->a.aligned - 1));
+    }
+    fprintf(w->out, ";\n");
     if (!natural)
     {
       int a, sz = (int)type_size(&m->type, &a);
@@ -672,12 +716,21 @@ static void tir_emit_struct(TirWriter *w, int i)
       fprintf(w->out, "  char __tir_pad%d[%d];\n", npad++, (int)s->c - cur);
     fprintf(w->out, "} __attribute__((packed, aligned(%d)));\n", s->r > 0 ? (int)s->r : 1);
   }
+  else if (natural < 0)
+  {
+    fprintf(w->out, "}%s", s->a.packed ? " __attribute__((packed))" : "");
+    if (s->r > 1)
+      fprintf(w->out, " __attribute__((aligned(%d)))", (int)s->r);
+    fprintf(w->out, ";\n");
+  }
   else
-    fprintf(w->out, "}%s;\n", natural < 0 && s->a.packed ? " __attribute__((packed))" : "");
+    fprintf(w->out, "};\n");
   if (pack)
     fprintf(w->out, "#pragma pack()\n");
   /* s->c is a tcc_size_t: long long on a 64-bit target (x86_64-tcc) */
-  fprintf(w->out, "_Static_assert(sizeof(%s) == %lld, \"tir: %s has another layout\");\n", tb, (long long)s->c, tb);
+  fprintf(w->out, "_Static_assert(sizeof(%s) == %lld, \"tir: %s has another layout\");\n", (char *)tb.data,
+          (long long)s->c, (char *)tb.data);
+  cstr_free(&tb);
 }
 
 /* A vreg's facts as key=value. */
@@ -930,21 +983,24 @@ static void tir_write_decls(TirWriter *w, Sym *fsym)
   for (int i = 0; i < w->nstructs; i++)
   {
     CType st = tir_struct_type(w->structs[i]);
-    char tb[256];
-    tir_type_str(&st, tb, sizeof tb);
-    fprintf(o, "%s;\n", tb);
+    CString tb;
+    cstr_new(&tb);
+    fprintf(o, "%s;\n", tir_decl_str(&st, NULL, &tb));
+    cstr_free(&tb);
   }
   for (int i = 0; i < w->nstructs; i++)
     tir_emit_struct(w, i);
+  CString dcs;
+  cstr_new(&dcs);
   for (int i = 0; i < w->nsyms; i++)
   {
     Sym *s = w->syms[i];
-    char db[1024];
     if (s == fsym || tir_is_anon(s))
       continue;
     if (IS_ASM_SYM(s))
       continue; /* a helper the compiler calls on its own (__aeabi_memmove): the loader makes it */
-    tir_decl_str(&s->type, get_tok_str(s->v, NULL), db, sizeof db);
+    tir_decl_str(&s->type, get_tok_str(s->v, NULL), &dcs);
+    const char *db = dcs.data;
     Section *sec = tir_data_section(s);
     DeferredData *dd = sec ? NULL : tir_deferred(s);
     if (dd || (!sec && (s->type.t & VT_STATIC) && (s->type.t & VT_BTYPE) != VT_FUNC))
@@ -1014,6 +1070,7 @@ static void tir_write_decls(TirWriter *w, Sym *fsym)
     else
       fprintf(o, " = {0};\n");
   }
+  cstr_free(&dcs);
 }
 
 static void tir_write_anon(TirWriter *w)
@@ -1047,6 +1104,32 @@ static FILE *tir_open(const char *dir, const char *func)
   if (!f)
     fprintf(stderr, "tir: %s: %s\n", path, strerror(errno));
   return f;
+}
+
+/* Two objects under one name (block-scope statics) get two names while the
+ * file is written.  Returns the names to put back. */
+static int *tir_rename_statics(TirWriter *w)
+{
+  int *own = tcc_mallocz(sizeof(int) * (w->nsyms + 1));
+  for (int i = 0; i < w->nsyms; i++)
+  {
+    Sym *s = w->syms[i];
+    if (tir_is_anon(s) || !(s->type.t & VT_STATIC) || (s->type.t & VT_BTYPE) == VT_FUNC)
+      continue;
+    for (int j = 0; j < w->nsyms; j++)
+    {
+      Sym *o = w->syms[j];
+      if (j != i && o->v == s->v && (j < i || !(o->type.t & VT_STATIC)) && (!s->c || s->c != o->c))
+      {
+        char nb[32];
+        snprintf(nb, sizeof nb, "__tir_static%d", i);
+        own[i] = s->v;
+        s->v = tok_alloc_const(nb);
+        break;
+      }
+    }
+  }
+  return own;
 }
 
 void tcc_ir_tir_save(TCCIRState *ir, Sym *sym)
@@ -1096,27 +1179,32 @@ void tcc_ir_tir_save(TCCIRState *ir, Sym *sym)
   FILE *o = w.out;
 #endif
   fprintf(o, "/* tir: %s, the IR the frontend made, as the passes get it */\n", fname);
+  int *own_names = tir_rename_statics(&w);
   tir_write_decls(&w, sym);
   /* the definition: parameters named p0.. */
   {
     CType *ft = &sym->type;
-    char rb[1024], pb[1024];
-    Sym *p;
+    CString d, pb;
+    cstr_new(&d);
+    cstr_new(&pb);
     int n = 0;
-    tir_decl_str(&ft->ref->type, NULL, rb, sizeof rb);
-    fprintf(o, "\n__attribute__((tcc_ir))%s %s %s(", tir_fn_attrs(ft), rb, fname);
-    for (p = ft->ref->next; p; p = p->next, n++)
+    cstr_printf(&d, "%s(", fname);
+    for (Sym *p = sym_first(ft->ref); p; p = p->next, n++)
     {
       char pn[16];
       snprintf(pn, sizeof pn, "p%d", n);
-      tir_decl_str(&p->type, pn, pb, sizeof pb);
-      fprintf(o, "%s%s", n ? ", " : "", pb);
+      cstr_printf(&d, "%s%s", n ? ", " : "", tir_decl_str(&p->type, pn, &pb));
     }
     if (ft->ref->f.func_type == FUNC_ELLIPSIS)
-      fprintf(o, "%s...", n ? ", " : "");
+      cstr_printf(&d, "%s...", n ? ", " : "");
     else if (!n)
-      fprintf(o, "void");
-    fprintf(o, ")\n{\n");
+      cstr_printf(&d, "void");
+    cstr_printf(&d, ")");
+    cstr_ccat(&d, 0);
+    /* the return type goes around the name and its parameters */
+    fprintf(o, "\n__attribute__((tcc_ir))%s %s\n{\n", tir_fn_attrs(ft), tir_decl_str(&ft->ref->type, d.data, &pb));
+    cstr_free(&d);
+    cstr_free(&pb);
   }
   if (ir->inline_asm_count || ir->func_has_label_addr || ir->has_static_chain || ir->num_switch_value_tables ||
       ir->label_count || ir->nb_self_exp)
@@ -1251,6 +1339,10 @@ void tcc_ir_tir_save(TCCIRState *ir, Sym *sym)
     if (w.anon_v && w.anon_v[i])
       w.structs[i]->v = w.anon_v[i];
   tcc_free(w.anon_v);
+  for (int i = 0; i < w.nsyms; i++)
+    if (own_names[i])
+      w.syms[i]->v = own_names[i];
+  tcc_free(own_names);
   tcc_free(w.syms);
   tcc_free(w.structs);
   tcc_free(w.emitted);

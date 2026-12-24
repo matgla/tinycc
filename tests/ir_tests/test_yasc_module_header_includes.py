@@ -77,3 +77,19 @@ def test_part_include_and_umbrella_import_is_one_line(tmp_path):
     assert text.count("#include <stddef.h>") == 1, text
     assert "size_t u_len(void);" in text, text
     _gcc_reads(tmp_path, "u")
+
+
+def test_nonnull_stays_on_its_function_in_a_declarator_list(tmp_path):
+    _cc(tmp_path, "m", "module m;\nexport public {\n  int q1(const char *s), q2;\n  int v1, q4(const char *s);\n"
+        "  int f6(char *p, char *q), f7(char *r), q8;\n}\n")
+    flat = "".join(_header(tmp_path, "m").split()).replace("constchar", "char").replace("charconst", "char")
+    assert "q1(char*s)__attribute__((__nonnull__(1))),q2;" in flat
+    assert "q4(char*s)__attribute__((__nonnull__(1)));" in flat
+    assert ("f6(char*p,char*q)__attribute__((__nonnull__(1,2))),"
+            "f7(char*r)__attribute__((__nonnull__(1))),q8;") in flat
+    if GCC:
+        c = tmp_path / "m_c.c"
+        c.write_text('#include "m.h"\n')
+        r = subprocess.run([GCC, "-std=c11", "-Wall", "-Werror", "-fsyntax-only", f"-I{tmp_path / 'inc'}", str(c)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr

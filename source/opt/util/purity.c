@@ -122,6 +122,16 @@ const char *ir_opt_helper_table_name(Sym *sym)
   return ir_opt_sym_is_library_helper(sym) ? get_tok_str(sym->v, NULL) : NULL;
 }
 
+/* The name to fold a call by.  An asm label sends the call elsewhere, so it is
+ * never renamed or merged; a call computed at compile time is no call at all,
+ * and gcc folds those of a redirected string function too. */
+const char *ir_opt_fold_name(Sym *sym)
+{
+  if (sym && !(sym->type.t & (VT_STATIC | VT_INLINE)) && sym->asm_label)
+    return get_tok_str(sym->v, NULL);
+  return ir_opt_helper_table_name(sym);
+}
+
 /* "pure" helpers: read memory through their pointer args, so only an unused result is dead. */
 /* Never CSE two of these calls -- memory may have changed in between. */
 int ir_opt_is_readonly_str_helper_name(const char *name)

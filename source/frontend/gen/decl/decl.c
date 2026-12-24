@@ -1280,9 +1280,11 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CUINT:
         case TOK_CCHAR:
         case TOK_LCHAR:
+        case TOK_CCHAR16:
         case TOK_CFLOAT:
         case TOK_CFLOAT_I:
         case TOK_CINT_I:
+        case TOK_CUINT_I:
         case TOK_LINENUM:
         case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -1295,6 +1297,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CDOUBLE_I:
         case TOK_CLLONG:
         case TOK_CULLONG:
+        case TOK_CLLONG_I:
+        case TOK_CULLONG_I:
         case TOK_CBITINT:
         case TOK_CUBITINT:
 #if LONG_SIZE == 8
@@ -1315,6 +1319,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
           break;
         case TOK_STR:
         case TOK_LSTR:
+        case TOK_STR16:
+        case TOK_STR32:
         case TOK_PPNUM:
         case TOK_PPSTR:
         {
@@ -2043,7 +2049,7 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
      literal) is an error: said now, as the definition path says it (saved,
      the ',' after its first element would end it) */
   if ((type->t & VT_ARRAY || (type->t & VT_BTYPE) == VT_STRUCT) && !(type->t & VT_VECTOR) && tok != '{' &&
-      tok != TOK_STR && tok != TOK_LSTR && tok != '(')
+      !TOK_IS_STR(tok) && tok != '(')
     return 0;
   TokenString *init;
   int *pack = pp_pack_snapshot(tcc_state); /* the initializer replays at the end of the TU */
@@ -2439,6 +2445,22 @@ RecoverDeclResume recover_decl_resume;
    unwinds past them (decl_list_unwind). */
 static RecoverDeclList *decl_list_free;
 
+/* A function type Sym of one declaration's own, its parameter list shared. */
+static __attribute__((noinline)) Sym *sym_func_type_private(Sym *ref)
+{
+  Sym *s = sym_push2(&global_stack, SYM_FIELD, ref->type.t, ref->c);
+  Sym *const prev = s->prev;
+  *s = *ref;
+  s->prev = prev;
+  s->prev_tok = NULL;
+  if (ref->a.attr_facts)
+  {
+    const SymLocalFacts facts = *sym_facts_get(ref);
+    *sym_facts(s) = facts;
+  }
+  return s;
+}
+
 static __attribute__((noinline)) RecoverDeclList *decl_list_push(CType *btype, AttributeDef *adbase, int l)
 {
   RecoverDeclList *dl = decl_list_free;
@@ -2659,6 +2681,10 @@ int decl(int l)
       const int gb_decl = (yasc_global_decl == 1 && l == VT_CONST) || yasc_global_decl == 2;
       yasc_gborrow_clear_pending();
       type_decl(&type, &ad, &v, TYPE_DIRECT);
+      /* `A16 x __attribute__((aligned(4)))`: a variable's own alignment, and a
+         typedef's, replaces the named typedef's, lower too */
+      if (ad.own_aligned && (type.t & VT_BTYPE) != VT_FUNC)
+        ad.a.aligned = ad.own_aligned;
       yasc_global_decl = 0;
       yasc_alias_params = 0; /* an alias's parameter list is over (btype_no_auto) */
       recover_decl.l = 0;
@@ -2676,6 +2702,11 @@ int decl(int l)
         decl_auto_infer(&type, &btype, &ad, v, ndecl == 0);
       /* this declarator built the function type itself, not a typedef or typeof */
       const int own_functype = (type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == declarator_last_functype;
+      /* `F die;`: the function's attributes (noreturn) are merged into its
+         type's Sym, now or by a later redeclaration -- not the typedef's */
+      if ((type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == btype.ref &&
+          (!(type.t & VT_TYPEDEF) || ad.f.func_noreturn))
+        type.ref = sym_func_type_private(type.ref);
       /* yasc default arguments go to the function's name (default_arg.c) */
       yasc_default_bind(v, &type);
       if (!(type.t & VT_TYPEDEF) && (type.t & VT_BTYPE) != VT_FUNC)
@@ -2777,6 +2808,7 @@ int decl(int l)
       else if (gnu_ext && (tok == TOK_ASM1 || tok == TOK_ASM2 || tok == TOK_ASM3))
       {
         ad.asm_label = asm_label_instr();
+        ad.asm_label_written = 1;
         /* parse one last attribute list, after asm label */
         parse_attribute(&ad);
 #if 0
@@ -3241,7 +3273,21 @@ int decl(int l)
               unget_tok('=');
           }
           if (has_init && (type.t & VT_VLA))
-            tcc_error("variable length array cannot be initialized");
+          {
+            /* C23 / GNU `int a[n] = {};`: allocated, then cleared
+               (init/alloc.c).  No other initializer. */
+            next();
+            if (tok == '{')
+              next();
+            else
+              tcc_error("variable length array cannot be initialized");
+            if (tok != '}')
+              tcc_error("variable length array cannot be initialized");
+            next();
+            has_init = 0;
+            vla_zero_init = 1;
+            yasc_decl_undefined = 1;
+          }
 
           /* where this declaration of a file-scope name is: a later one that
              does not match says which one it conflicts with */

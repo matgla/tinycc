@@ -154,6 +154,28 @@ static int param_list_has(int v)
   return 0;
 }
 
+/* Whether a saved parameter bound has a side effect to perform at the
+   function's entry even though its value is a constant (`a[(i++, 3)]`):
+   an increment, a decrement, an assignment or a call. */
+static int bound_has_effects(const int *str)
+{
+  int prev = 0;
+  while (*str != TOK_EOF && *str != 0)
+  {
+    int t;
+    CValue cv;
+    tok_get(&t, &str, &cv);
+    if (t == TOK_LINENUM)
+      continue;
+    if (t == TOK_INC || t == TOK_DEC || t == '=' || TOK_ASSIGN(t))
+      return 1;
+    if (t == '(' && (prev >= TOK_UIDENT || prev == ')' || prev == ']'))
+      return 1;
+    prev = t;
+  }
+  return 0;
+}
+
 /* a saved token string that is one identifier (line markers aside): it */
 static int single_ident_tokens(const int *str)
 {
@@ -636,12 +658,16 @@ int post_type(CType *type, AttributeDef *ad, int storage, int td)
         /* VLAs (which can only happen with local_stack && !VT_STATIC)
            length must always be evaluated, even under nocode_wanted,
            so that its size slot is initialized (e.g. under sizeof
-           or typeof).  */
-        nocode_wanted = 0;
+           or typeof).  Not in an operand that is never evaluated: a
+           dead arm of ?:, _Alignof, sizeof of a non-VLA expression. */
+        if (NOEVAL_WANTED <= vla_sizeof_operands)
+          nocode_wanted = 0;
         gexpr();
       }
     check:
-      if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
+      /* a parameter's `a[(i++, 3)]` is not a constant expression: a VLA, its
+         bound evaluated at the function's entry */
+      if ((vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !(vla_array_str && bound_has_effects(vla_array_str)))
       {
         an = vtop->c.i;
         if (an < 0)
@@ -1458,6 +1484,25 @@ static int yasc_local_array_name(void)
   return after == '[';
 }
 
+/* A typedef's `aligned` is the type's: it stays with the declarator while the
+   type is that one or an array of it, not behind a pointer or as what a
+   function returns. */
+static void typedef_align_resolve(AttributeDef *ad, const CType *base, const CType *declared)
+{
+  while ((base->t & (VT_ARRAY | VT_VLA)) && (base->t & VT_BTYPE) == VT_PTR)
+    base = &base->ref->type;
+  while ((declared->t & (VT_ARRAY | VT_VLA)) && (declared->t & VT_BTYPE) == VT_PTR)
+    declared = &declared->ref->type;
+  if ((base->t & VT_BTYPE) != (declared->t & VT_BTYPE) || base->ref != declared->ref)
+  {
+    ad->typedef_aligned = 0;
+    return;
+  }
+  ad->own_aligned = ad->a.aligned;
+  if (ad->typedef_aligned > ad->a.aligned)
+    ad->a.aligned = ad->typedef_aligned;
+}
+
 /* a global's or static's name at tok: what follows ends its declarator
    (`;`, `,`, `=`, an attribute, asm("label")) or makes it an array of
    pointers (`[`) -- not `(`: a function's result says what it is */
@@ -1497,6 +1542,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
   storage = type->t & VT_STORAGE;
   type->t &= ~VT_STORAGE;
   post = ret = type;
+  const CType base_type = *type;
 
   /* Attributes may prefix a declarator inside a declaration list, e.g.
      'int a, __attribute__((unused)) b;'.  Consume them before looking for
@@ -1890,6 +1936,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     }
     *v = 0;
   }
+  const CType suffixed = *post; /* what this declarator's [ ] derive from */
   post_type(post, ad, post != ret ? 0 : storage,
             (td & ~(TYPE_DIRECT | TYPE_ABSTRACT | TYPE_NESTDECL)) | ((td & TYPE_PARAM) && post != type ? TYPE_NEST : 0));
   /* `int (* view a)[maybe]`: the array is pointed to, it never becomes a pointer */
@@ -1969,5 +2016,16 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
   type->t |= storage;
   if (su_tok)
     tcc_state->su_name_tok = su_tok, tcc_state->su_name_line = su_line, tcc_state->su_name_col = su_col;
+  if (ad->typedef_aligned && !(td & TYPE_NESTDECL))
+    typedef_align_resolve(ad, &base_type, type);
+  /* A nested declarator with no '*' of its own (`(a[2])`): an outer suffix
+     derives the element of the arrays built here, not the whole. */
+  if ((td & TYPE_NESTDECL) && ret == type)
+  {
+    ret = post;
+    while ((ret->t & (VT_ARRAY | VT_VLA)) && (ret->t & VT_BTYPE) == VT_PTR &&
+           ((ret->t & ~VT_STORAGE) != (suffixed.t & ~VT_STORAGE) || ret->ref != suffixed.ref))
+      ret = &ret->ref->type;
+  }
   return ret;
 }

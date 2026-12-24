@@ -24,6 +24,33 @@
 
 #include "gen_priv.h"
 
+/* the element size of a string literal token */
+static int literal_width(int t)
+{
+  return t == TOK_STR ? 1 : t == TOK_STR16 ? 2 : t == TOK_STR32 ? 4 : (int)sizeof(nwchar_t);
+}
+
+/* The widest element of the adjacent string literals starting at the current
+   token, which stays current (C11 6.4.5p5: any wide piece makes it wide) */
+static int str_run_width(void)
+{
+  TokenString *run = tok_str_alloc();
+  int width = 1;
+  while (TOK_IS_STR(tok))
+  {
+    if (literal_width(tok) > width)
+      width = literal_width(tok);
+    tok_str_add_tok(run);
+    next();
+  }
+  if (tok != TOK_EOF)
+    tok_str_add_tok(run);
+  tok_str_add(run, 0);
+  begin_macro(run, 1);
+  next();
+  return width;
+}
+
 /* 't' contains the type and storage info. 'c' is the offset of the
    object in section 'sec'. If 'sec' is NULL, it means stack based
    allocation. 'flags & DIF_FIRST' is true if array '{' must be read (multi
@@ -45,7 +72,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
       /* In case of strings we have special handling for arrays, so
          don't consume them as initializer value (which would commit them
          to some anonymous symbol).  */
-      tok != TOK_LSTR && tok != TOK_STR &&
+      !TOK_IS_STR(tok) &&
       (!(flags & DIF_SIZE_ONLY)
        /* a struct may be initialized from a struct of same type, as in
                struct {int x,y;} a = {1,2}, b = {3,4}, c[] = {a,b};
@@ -73,7 +100,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
     }
 
     no_oblock = 1;
-    if (((flags & DIF_FIRST) && tok != TOK_LSTR && tok != TOK_STR) || tok == '{')
+    if (((flags & DIF_FIRST) && !TOK_IS_STR(tok)) || tok == '{')
     {
       skip('{');
       no_oblock = 0;
@@ -94,24 +121,36 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
          (t1->t & VT_BTYPE) == VT_INT
 #endif
              ) ||
-        (tok == TOK_STR && (t1->t & VT_BTYPE) == VT_BYTE))
+        (tok == TOK_STR16 && (t1->t & VT_BTYPE) == VT_SHORT) || (tok == TOK_STR32 && (t1->t & VT_BTYPE) == VT_INT) ||
+        (tok == TOK_STR && (t1->t & VT_BTYPE) == VT_BYTE) ||
+        /* a wide array's literal whose first piece is narrow */
+        (tok == TOK_STR && (size1 == 2 || size1 == 4) && is_integer_btype(t1->t & VT_BTYPE) &&
+         str_run_width() == size1))
     {
       len = 0;
       cstr_reset(&initstr);
-      if (size1 != (tok == TOK_STR ? 1 : sizeof(nwchar_t)))
+      const int first_tok = tok;
+      if (size1 != literal_width(tok) && tok != TOK_STR)
         tcc_error("unhandled string literal merging");
-      while (tok == TOK_STR || tok == TOK_LSTR)
+      while (TOK_IS_STR(tok))
       {
-        int tok_width = (tok == TOK_STR) ? 1 : (int)sizeof(nwchar_t);
+        const int tok_width = literal_width(tok);
         if (initstr.size)
           initstr.size -= size1;
         if (tok_width == size1)
         {
-          if (tok == TOK_STR)
-            len += tokc.str.size - 1;
-          else
-            len += tokc.str.size / sizeof(nwchar_t) - 1;
+          len += tokc.str.size / tok_width - 1;
           cstr_cat(&initstr, tokc.str.data, tokc.str.size);
+        }
+        else if (size1 == 2 && tok == TOK_STR)
+        {
+          const unsigned char *np = (const unsigned char *)tokc.str.data;
+          len += tokc.str.size - 1;
+          for (int z = 0; z < tokc.str.size; z++)
+          {
+            const uint16_t u = np[z];
+            cstr_cat(&initstr, (const char *)&u, 2);
+          }
         }
         else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
         {
@@ -158,7 +197,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
       if (tok != ')' && tok != '}' && tok != ',' && tok != ';' && tok != TOK_EOF)
       {
         /* Not a lone literal but part of a bigger expression.  */
-        unget_tok(size1 == 1 ? TOK_STR : TOK_LSTR);
+        unget_tok(first_tok);
         tokc.str.size = initstr.size;
         tokc.str.data = initstr.data;
         goto do_init_array;
@@ -243,6 +282,8 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
             }
             else if (size1 == 1)
               ch = ((unsigned char *)initstr.data)[i];
+            else if (size1 == 2)
+              ch = ((uint16_t *)initstr.data)[i];
             else
               ch = ((nwchar_t *)initstr.data)[i];
             vpushi(ch);
@@ -302,6 +343,13 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         if (tok == '}')
           break;
         skip(',');
+        /* a designator names a member of the braced list's own object, not of
+           an aggregate whose braces were left out */
+        if (no_oblock && at_designator())
+        {
+          unget_tok(',');
+          break;
+        }
       }
     }
     if (!no_oblock)
@@ -389,7 +437,7 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         /* This should happen only when we haven't parsed
            the init element above for fear of committing a
            string constant to memory too early.  */
-        if (tok != TOK_STR && tok != TOK_LSTR)
+        if (!TOK_IS_STR(tok))
           expect("string constant");
         parse_init_elem(!p->sec ? EXPR_ANY : EXPR_CONST);
       }
@@ -754,6 +802,21 @@ static int type_is_va_list_array(CType *type)
          !strcmp(get_tok_str(e->ref->v & ~SYM_STRUCT, NULL), "__va_list_tag");
 }
 
+int vla_zero_init;
+
+/* The stack pointer a scope nested in this one comes back to: a slot of its
+   own, so that a later alloca can move it below its block (builtin/fp.c)
+   without moving the VLA's address. */
+static int vla_new_restore_point(void)
+{
+  const int slot = (loc -= PTR_SIZE);
+  if (tcc_state->ir)
+    tcc_ir_gen_vla_sp_save(tcc_state->ir, slot);
+  else
+    gen_vla_sp_save(slot);
+  return slot;
+}
+
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global)
 {
   tcc_size_t size; /* 64-bit on LP64 */
@@ -875,12 +938,25 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     {
       /* only get strings */
       init_str = tok_str_alloc();
-      while (tok == TOK_STR || tok == TOK_LSTR)
+      int wide = 0;
+      while (TOK_IS_STR(tok))
       {
+        if (tok != TOK_STR && !wide)
+          wide = tok;
         tok_str_add_tok(init_str);
         next();
       }
       tok_str_add(init_str, TOK_EOF);
+      /* a narrow first piece, a wide one later: the literal is wide (its
+         type, made of the first, is this literal's own) */
+      if (wide && (type->t & VT_ARRAY) && (type->ref->type.t & VT_BTYPE) == VT_BYTE)
+      {
+        const int cv = type->ref->type.t & VT_CONSTANT;
+        type->ref->type.t = cv | (wide == TOK_STR16   ? VT_SHORT | VT_UNSIGNED
+                                  : wide == TOK_STR32 ? VT_INT | VT_UNSIGNED
+                                  : sizeof(nwchar_t) == 2 ? VT_SHORT | VT_UNSIGNED
+                                                          : VT_INT);
+      }
     }
     else
       skip_or_save_block(&init_str);
@@ -1251,6 +1327,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       }
       /* update symbol definition */
       put_extern_sym(sym, sec, addr, size);
+      if (sym->a.used && local_stack && sym->c > 0)
+      {
+        TCCState *s1 = tcc_state;
+        s1->gc_used_syms = tcc_realloc(s1->gc_used_syms, (s1->nb_gc_used_syms + 1) * sizeof *s1->gc_used_syms);
+        s1->gc_used_syms[s1->nb_gc_used_syms++] = sym->c;
+      }
       if (tentative && !sym->a.tentative)
       {
         sym->a.tentative = 1;
@@ -1375,7 +1457,12 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     if (bcheck && v)
       bcheck_vla(sym, type, addr);
 #endif
-    cur_scope->vla.loc = addr;
+    if (vla_zero_init)
+    {
+      vla_zero_init = 0;
+      init_vla_zero(type, addr);
+    }
+    cur_scope->vla.loc = vla_new_restore_point();
     cur_scope->vla.num++;
   }
   else if ((r & VT_VALMASK) == VT_LOCAL && struct_has_vla_member(type) && !NODATA_WANTED)
@@ -1448,7 +1535,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     if (bcheck && v)
       bcheck_vla(sym, type, addr);
 #endif
-    cur_scope->vla.loc = addr;
+    cur_scope->vla.loc = vla_new_restore_point();
     cur_scope->vla.num++;
   }
   else if (has_init)
@@ -1502,7 +1589,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     /* The const_init buffer only records a brace list (or string literal)
      * element by element; an expression initializer (`v4 t = a;`) leaves its
      * bytes unknown. */
-    if (p.const_init_sym && tok != '{' && tok != TOK_STR && tok != TOK_LSTR)
+    if (p.const_init_sym && tok != '{' && !TOK_IS_STR(tok))
       sym_facts_peek(p.const_init_sym)->const_init_valid = 0;
 
     if (!templated)

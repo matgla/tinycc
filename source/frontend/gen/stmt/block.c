@@ -83,6 +83,7 @@ static void new_scope(struct scope *o)
 #endif
   }
   o->level = ++local_scope;
+  tcc_recover_scope_opened(o);
 }
 
 /* The value of a statement expression is an rvalue read at its end: still an

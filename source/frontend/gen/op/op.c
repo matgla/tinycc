@@ -1217,7 +1217,10 @@ redo:
    * one 64-bit value, the real half, and the backend's __divdc3 call read
    * that as the imaginary half too (`z / 2` divided by 2+2i).  Give it a
    * frame slot of its own (x86_64 names such constants in .rodata). */
-  if (op == '/' && ((t1 | t2) & VT_COMPLEX) && is_float(bt1) && is_float(bt2))
+  /* A static initializer's division of two constants is folded instead. */
+  if (op == '/' && ((t1 | t2) & VT_COMPLEX) && is_float(bt1) && is_float(bt2) &&
+      !(CONST_WANTED && (vtop[-1].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST &&
+        (vtop[0].r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST))
   {
     for (int k = -1; k <= 0; k++)
     {

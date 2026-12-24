@@ -78,9 +78,56 @@ _Static_assert(RECOVER_FUNC == RECOVER_CALL_FUNC, "tcc.h names RECOVER_FUNC");
 typedef struct RecoverLevel
 {
   Sym *lstk, *llstk;
+  Sym *pop_lstk; /* what its `}` pops: a for statement's declaration with its body */
   int level;
   unsigned char kind;
+  unsigned char in_loop, in_switch, can_break; /* what its statements may say */
 } RecoverLevel;
+
+/* What `break`, `continue` and `case` meant when the scope open at each level
+ * opened.  A table of its own: struct scope lives in block()'s frame, which the
+ * parser stack budget holds. */
+typedef struct ScopeEntry
+{
+  struct scope *loop;
+  struct switch_t *sw;
+  unsigned char has_bsym;
+} ScopeEntry;
+
+static ScopeEntry *scope_entries;
+static int scope_entries_cap;
+
+static ScopeEntry *scope_entry(int level)
+{
+  if (level >= scope_entries_cap)
+  {
+    const int cap = level < 16 ? 32 : 2 * level;
+    scope_entries = tcc_realloc(scope_entries, cap * sizeof(*scope_entries));
+    memset(scope_entries + scope_entries_cap, 0, (cap - scope_entries_cap) * sizeof(*scope_entries));
+    scope_entries_cap = cap;
+  }
+  return &scope_entries[level];
+}
+
+static void scope_entry_set(int level, int has_bsym, struct scope *loop, struct switch_t *sw)
+{
+  ScopeEntry *e = scope_entry(level);
+  e->has_bsym = has_bsym;
+  e->loop = loop;
+  e->sw = sw;
+}
+
+__attribute__((noinline)) void tcc_recover_scope_opened(const struct scope *o)
+{
+  scope_entry_set(o->level, o->bsym != NULL, loop_scope, cur_switch);
+}
+
+void tcc_recover_scopes_free(void)
+{
+  tcc_free(scope_entries);
+  scope_entries = NULL;
+  scope_entries_cap = 0;
+}
 
 struct TCCRecover
 {
@@ -89,7 +136,7 @@ struct TCCRecover
   unsigned char body;    /* RECOVER_* */
   unsigned char errored; /* an error was recovered from here */
   unsigned char heap;    /* tcc_malloc'ed (recover_call, gen_body_recovering), not a frame's */
-  unsigned char in_loop, in_switch, can_break;
+  unsigned char in_switch; /* a switch is open where the error is */
   int nb_errors;         /* when armed */
   /* the state when armed */
   TokenString *mstack;
@@ -409,6 +456,13 @@ ST_FUNC void tcc_recover_jump(TCCState *s1)
         continue;
       --i;
       r->lev[i].lstk = sc->lstk;
+      r->lev[i].pop_lstk = sc->prev && (sc->prev->kind & (SCOPE_FOR | SCOPE_BRACE | SCOPE_STMT_EXPR)) == SCOPE_FOR
+                               ? sc->prev->lstk
+                               : sc->lstk;
+      const ScopeEntry *entered = scope_entry(sc->level);
+      r->lev[i].in_loop = entered->loop != r->loop_scope;
+      r->lev[i].can_break = r->lev[i].in_loop || entered->has_bsym;
+      r->lev[i].in_switch = entered->sw != r->cur_switch;
       r->lev[i].llstk = sc->llstk;
       r->lev[i].level = sc->level;
       r->lev[i].kind = sc->kind;
@@ -421,8 +475,6 @@ ST_FUNC void tcc_recover_jump(TCCState *s1)
       return;
     r->closes = n - r->keep + (inj ? 0 : struct_body_depth - r->struct_depth);
     r->in_parens = r->keep == n && (inner_kind & (SCOPE_FOR | SCOPE_FOR_BODY)) == SCOPE_FOR;
-    r->in_loop = loop_scope != r->loop_scope;
-    r->can_break = r->in_loop || (cur_scope && cur_scope->bsym);
     r->in_switch = cur_switch != r->cur_switch;
   }
   else
@@ -953,6 +1005,7 @@ static void recover_skip_stmt(TCCRecover *r)
          in is closed, the statement goes on at this depth) or the
          compound's */
       next();
+      recover_leave_replay(r); /* the '}' was the last of an initializer's saved tokens */
       if (tok == ';' || tok == ',')
       {
         entered = in_init = 1;
@@ -1114,7 +1167,7 @@ static void recover_close_level(RecoverLevel *l)
   for (Sym *s = local_label_stack; s && s != l->llstk; s = s->prev)
     if (s->r == LABEL_FORWARD)
       s->r = LABEL_DEFINED;
-  sym_pop(&local_stack, l->lstk, 0);
+  sym_pop(&local_stack, l->pop_lstk, 0);
   label_pop(&local_label_stack, l->llstk, 0);
   nested_scope_end(l->level);
 }
@@ -1152,8 +1205,8 @@ static void recover_resume(TCCRecover *r)
     sc[i].kind = r->lev[i].kind;
     sc[i].mserial = 0;
     r->dummy_b = r->dummy_c = -1;
-    sc[i].bsym = r->can_break || r->in_switch ? &r->dummy_b : NULL;
-    sc[i].csym = r->in_loop ? &r->dummy_c : NULL;
+    sc[i].bsym = r->lev[i].can_break || r->lev[i].in_switch ? &r->dummy_b : NULL;
+    sc[i].csym = r->lev[i].in_loop ? &r->dummy_c : NULL;
     prev = &sc[i];
   }
   if (r->in_switch)
@@ -1167,7 +1220,14 @@ static void recover_resume(TCCRecover *r)
     sw->sv.type.t = VT_INT;
     cur_switch = sw;
   }
-  loop_scope = r->in_loop ? &sc[n - 1] : r->loop_scope;
+  for (i = 0; i < n; i++)
+  {
+    scope_entry_set(sc[i].level, sc[i].bsym != NULL, r->lev[i].in_loop ? &sc[i] : r->loop_scope,
+                    r->lev[i].in_switch ? r->dummy_sw : r->cur_switch);
+  }
+  if (r->in_switch && !r->lev[n - 1].in_switch)
+    cur_switch = r->cur_switch;
+  loop_scope = r->lev[n - 1].in_loop ? &sc[n - 1] : r->loop_scope;
   cur_scope = &sc[n - 1];
   local_scope = sc[n - 1].level;
   nocode_wanted = 0;
@@ -1195,8 +1255,9 @@ static void recover_resume(TCCRecover *r)
     r->keep = n;
     cur_scope = &sc[n - 1];
     local_scope = sc[n - 1].level;
-    if (r->in_loop)
-      loop_scope = cur_scope;
+    loop_scope = r->lev[n - 1].in_loop ? cur_scope : r->loop_scope;
+    if (r->dummy_sw)
+      cur_switch = r->lev[n - 1].in_switch ? r->dummy_sw : r->cur_switch;
     if (was_do)
     {
       /* the `while (cond) ;` that ends the do statement */
@@ -1215,8 +1276,11 @@ static void recover_resume(TCCRecover *r)
     }
   }
   recover_close_level(&r->lev[0]);
-  if (r->dummy_sw && cur_switch == r->dummy_sw)
+  if (r->dummy_sw && (cur_switch == r->dummy_sw || cur_switch == r->cur_switch))
+  {
+    cur_switch = r->dummy_sw;
     end_switch();
+  }
   r->dummy_sw = NULL;
   cur_scope = r->root_scope;
   loop_scope = r->loop_scope;
