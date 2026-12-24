@@ -20,6 +20,12 @@ struct box { char *?owned buf; int n; };
 struct box *borrows(b) id(struct box *b);
 int *borrows(b) count(struct box *b);
 int peek(struct box *b);
+int fill(out struct box *b);
+static int open_it(out struct box *b);
+static int open_it(out struct box *b)
+{
+  return fill(b);
+}
 int f(int c);
 int f(int c)
 {
@@ -47,6 +53,7 @@ CLEAN = {
     "freed": "  struct box *p = &b;\n  p->n = 1;\n  free(b.buf);\n  return p->n;\n",
     "freed_through": "  struct box *p = &b;\n  p->n = 1;\n  free(move(p->buf));\n  p->buf = nullptr;\n  return p->n;\n",
     "passed_on": "  struct box *p = &b;\n  int r = peek(p);\n  free(b.buf);\n  return r;\n",
+    "inlined_out": "  struct box e = undefined;\n  int r = open_it(&e);\n  free(b.buf);\n  free(e.buf);\n  return r;\n",
     "other_result": "  int *p = count(&b);\n  int r = *p;\n  free(b.buf);\n  return r;\n",
 }
 

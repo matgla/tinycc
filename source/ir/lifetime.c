@@ -14872,7 +14872,8 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
            call (a method's self) */
         if (escape && (ixsrc || q->op != TCCIR_OP_FUNCPARAMVAL))
           say = 1;
-        if (escape && !ixsrc && dv >= 0 && dpos < 0 && (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA))
+        if (escape && !ixsrc && dv >= 0 && dpos < 0 &&
+            (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA || q->op == TCCIR_OP_STORE))
         {
           int f = sc_ptr_followed(&c, dv, a);
           if (f == 1 && c.npv < SC_MAX_PV)
