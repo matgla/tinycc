@@ -667,23 +667,18 @@ static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec,
 
 static void add_init_array_defines(TCCState *s1, const char *section_name)
 {
-  Section *s;
-  addr_t end_offset;
+  Section *first, *last;
+  addr_t end_offset = 0;
   char buf[1024];
-  s = have_section(s1, section_name);
-  if (!s || !(s->sh_flags & SHF_ALLOC))
-  {
-    end_offset = 0;
-    s = text_section;
-  }
+
+  if (tcc_array_bounds(s1, section_name, &first, &last))
+    end_offset = last->data_offset;
   else
-  {
-    end_offset = s->data_offset;
-  }
+    first = last = text_section;
   snprintf(buf, sizeof(buf), "__%s_start", section_name + 1);
-  set_default_linker_sym(s1, buf, s, 0);
+  set_default_linker_sym(s1, buf, first, 0);
   snprintf(buf, sizeof(buf), "__%s_end", section_name + 1);
-  set_default_linker_sym(s1, buf, s, end_offset);
+  set_default_linker_sym(s1, buf, last, end_offset);
 }
 
 ST_FUNC void add_array(TCCState *s1, const char *sec, int c)

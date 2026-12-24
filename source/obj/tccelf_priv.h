@@ -129,6 +129,7 @@ void section_add_deferred(TCCState *s1, Section *sec, const char *path, unsigned
                                  unsigned long size, unsigned long dest_off);
 ST_FUNC void section_ensure_loaded(TCCState *s1, Section *sec);
 int section_write_streaming(TCCState *s1, Section *sec, FILE *f);
+ST_FUNC int tcc_array_bounds(TCCState *s1, const char *name, Section **first, Section **last);
 ST_FUNC void tcc_free_lazy_objfiles(TCCState *s1);
 ST_FUNC int tcc_load_object_file_lazy(TCCState *s1, int fd, unsigned long file_offset);
 ST_FUNC void tcc_gc_mark_phase(TCCState *s1);
