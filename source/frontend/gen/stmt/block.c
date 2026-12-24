@@ -144,6 +144,9 @@ static void prev_scope(struct scope *o, int is_expr)
      tables, though.  sym_pop will do that.  */
 
   /* pop locally defined symbols */
+  if (tcc_state && tcc_state->ir && !is_expr && !tcc_state->in_inline_expansion && local_scope > 1 &&
+      (tcc_ir_dp_wanted() || tcc_state->ir->lt_on))
+    tcc_ir_dp_scope_vars(tcc_state->ir, local_stack, o->lstk, o->first_insn, tcc_state->ir->next_instruction_index);
   pop_local_syms(o->lstk, is_expr);
   /* and unbind the names of the nested functions the block defined */
   nested_auto_check(local_scope);

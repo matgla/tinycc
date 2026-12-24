@@ -1172,6 +1172,9 @@ typedef struct TCCIRState
   /* ... and the frame's arrays and structs: frame offset, name (pairs) */
   int32_t *dp_fnames;
   int dp_nb_fnames;
+  /* ... and inner-block scalar variables: (vreg, tok, start, end) tuples */
+  int32_t *dp_vscopes;
+  int dp_nb_vscopes;
   /* ... and the slots alloca keeps its pointer in: a load of one is a frame address */
   int32_t *dp_alloca_slots;
   int dp_nb_alloca_slots;
@@ -1589,6 +1592,7 @@ void tcc_ir_lt_note_init_store(TCCIRState *ir, int from, int to, int tok);
 void tcc_ir_lt_note_assign_store(TCCIRState *ir, int from, int to, int tok, int deref);
 void tcc_ir_dp_add_name(TCCIRState *ir, int32_t vreg, struct Sym *sym);
 void tcc_ir_dp_add_frame_name(TCCIRState *ir, struct Sym *sym);
+void tcc_ir_dp_scope_vars(TCCIRState *ir, struct Sym *top, struct Sym *bottom, int start, int end);
 void tcc_ir_dp_add_alloca_slot(TCCIRState *ir, int32_t off);
 int tcc_ir_flow_checks_wanted(void);
 int tcc_ir_get_vreg_param(TCCIRState *ir);
