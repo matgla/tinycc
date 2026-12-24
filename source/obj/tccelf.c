@@ -421,18 +421,10 @@ ST_FUNC int section_spill_flush(TCCState *s1, Section *s)
   return 0;
 }
 
-/* The bytes at section offset `off`, to be read and written in place until the
- * next call.  NULL with the error reported if they cannot be had. */
-ST_FUNC unsigned char *section_spill_ptr(TCCState *s1, Section *s, unsigned long off)
+/* The piece holding section offset `off`, or -1 */
+static int spill_piece_at(const SectionSpill *sp, unsigned long off)
 {
-  SectionSpill *sp = s->spill;
-  int lo, hi, k;
-  if (off >= s->data_base)
-    return s->data + off - s->data_base;
-  if (sp->cur >= 0 && off - sp->pieces[sp->cur].base < sp->pieces[sp->cur].size)
-    return sp->buf + off - sp->pieces[sp->cur].base;
-  if (spill_open(s1, sp) < 0 || section_spill_flush(s1, s) < 0)
-    return NULL;
+  int lo, hi;
   for (lo = 0, hi = sp->nb_pieces - 1; lo < hi;)
   {
     int mid = (lo + hi + 1) / 2;
@@ -441,8 +433,64 @@ ST_FUNC unsigned char *section_spill_ptr(TCCState *s1, Section *s, unsigned long
     else
       hi = mid - 1;
   }
-  k = lo;
-  if (k >= sp->nb_pieces || off - sp->pieces[k].base >= sp->pieces[k].size)
+  return lo < sp->nb_pieces && off - sp->pieces[lo].base < sp->pieces[lo].size ? lo : -1;
+}
+
+/* Copy the 4 bytes at section offset `off` to `out`, wherever they are: in
+ * memory or still in an object file.  Leaves the section as it is, and is only
+ * for one nothing has been relocated in.  *fd stays open on *fd_path for the
+ * next call, as in deferred_chunks_read.  -1 if they cannot be had. */
+ST_FUNC int section_peek4(Section *s, unsigned long off, unsigned char *out, int *fd, const char **fd_path)
+{
+  const DeferredChunk *c = s->deferred_head;
+  const unsigned char *data = s->data;
+  unsigned long in_memory = s->data_offset;
+  if (s->spill && off < s->data_base)
+  {
+    const int k = spill_piece_at(s->spill, off);
+    if (k < 0)
+      return -1;
+    const SpillPiece *p = &s->spill->pieces[k];
+    off -= p->base;
+    data = p->data, in_memory = p->data_size, c = p->chunks;
+  }
+  else if (s->spill)
+    off -= s->data_base, in_memory -= s->data_base;
+  for (; c; c = c->next)
+    if (off >= c->dest_offset && off + 4 <= (unsigned long)c->dest_offset + c->size)
+    {
+      if (*fd_path != c->source_path)
+      {
+        if (*fd >= 0)
+          close(*fd);
+        *fd = open(c->source_path, O_RDONLY | O_BINARY);
+        *fd_path = c->source_path;
+      }
+      if (*fd < 0)
+        return -1;
+      lseek(*fd, c->file_offset + (off - c->dest_offset), SEEK_SET);
+      return full_read(*fd, out, 4) == 4 ? 0 : -1;
+    }
+  if (!data || off + 4 > in_memory)
+    return -1;
+  memcpy(out, data + off, 4);
+  return 0;
+}
+
+/* The bytes at section offset `off`, to be read and written in place until the
+ * next call.  NULL with the error reported if they cannot be had. */
+ST_FUNC unsigned char *section_spill_ptr(TCCState *s1, Section *s, unsigned long off)
+{
+  SectionSpill *sp = s->spill;
+  int k;
+  if (off >= s->data_base)
+    return s->data + off - s->data_base;
+  if (sp->cur >= 0 && off - sp->pieces[sp->cur].base < sp->pieces[sp->cur].size)
+    return sp->buf + off - sp->pieces[sp->cur].base;
+  if (spill_open(s1, sp) < 0 || section_spill_flush(s1, s) < 0)
+    return NULL;
+  k = spill_piece_at(sp, off);
+  if (k < 0)
   {
     tcc_error_noabort("relocation at 0x%lx of '%s' is outside its code", off, s->name);
     return NULL;
