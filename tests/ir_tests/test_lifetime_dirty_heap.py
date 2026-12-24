@@ -46,10 +46,27 @@ int unset(void) {
 """
 
 
-def compile_dirty(tmp_path, src, opt):
+# the inlined `p` is set from a temporary; the scan for plain copies of an out
+# parameter looked the temporary up in a table not filled yet (generation
+# 0 == 0), and a zero there meant variable 0: `p` was taken for a copy of `z`
+# (libc time/zone.yc)
+NOT_A_COPY = """\
+#pragma yasc
+struct zi { long off; int isdst; };
+const unsigned char *types;
+static inline unsigned be16(unsigned char *p) { return cast<as(unsigned)>(p[0]) << 8 | p[1]; }
+void ztype(out struct zi *z, unsigned long type);
+void ztype(out struct zi *z, unsigned long type) {
+  z->off = cast<bits(int)>(be16(types + type * 6));
+  z->isdst = 0;
+}
+"""
+
+
+def compile_dirty(tmp_path, src, opt, perturb=85):
     path = tmp_path / "t.yc"
     path.write_text(src)
-    env = dict(os.environ, GLIBC_TUNABLES="glibc.malloc.tcache_count=0:glibc.malloc.perturb=85")
+    env = dict(os.environ, GLIBC_TUNABLES="glibc.malloc.tcache_count=0:glibc.malloc.perturb=%d" % perturb)
     return subprocess.run([str(TCC), opt, "-c", str(path), "-o", str(tmp_path / "t.o")],
                           capture_output=True, text=True, env=env, timeout=60)
 
@@ -65,3 +82,9 @@ def test_out_argument_is_not_a_read(tmp_path, opt):
 def test_read_of_an_unset_variable_is_reported(tmp_path, opt):
     r = compile_dirty(tmp_path, UNSET, opt)
     assert r.returncode != 0 and "'b'" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_pointer_from_a_temporary_is_no_copy_of_the_out_parameter(tmp_path, opt):
+    r = compile_dirty(tmp_path, NOT_A_COPY, opt, perturb=255)  # fresh memory reads as 0
+    assert r.returncode == 0, r.stderr
