@@ -1439,3 +1439,37 @@ def test_out_param_plain_copy_tracked(tmp_path, opt):
     assert "the lifetime check does not follow 'x'" in r.stderr
     assert "'p_copy_inout'" not in r.stderr
     assert "'p_copy_write_ok'" not in r.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_owned_target_of_param_followed(tmp_path, opt):
+    """`*r` of an `inout char *?owned *r` or `out char *?owned *r` parameter
+    is tracked like an owned member at offset 0 of what `r` points at."""
+    src = (
+        "#pragma yasc\n"
+        "char *?owned malloc(unsigned long n);\n"
+        "void free(drop char *?owned p);\n"
+        "void use(char *? p);\n"
+        "void drop_it(inout char *?owned *r);\n"
+        "void use_after(inout char *?owned *r);\n"
+        "void leak(inout char *?owned *r);\n"
+        "void twice(out char *?owned *r);\n"
+        "void ok_inout(inout char *?owned *r);\n"
+        "void ok_out(out char *?owned *r);\n"
+        "void drop_it(inout char *?owned *r) { free(*r); }\n"
+        "void use_after(inout char *?owned *r) { free(*r); use(*r); }\n"
+        "void leak(inout char *?owned *r) { use(*r); *r = nullptr; }\n"
+        "void twice(out char *?owned *r) { *r = malloc(1); *r = malloc(2); }\n"
+        "void ok_inout(inout char *?owned *r) { free(*r); *r = malloc(1); }\n"
+        "void ok_out(out char *?owned *r) { *r = malloc(1); }\n"
+    )
+    p = tmp_path / "owned_target.yc"
+    p.write_text(src)
+    r = subprocess.run([str(TCC), "-Wlifetime", "-c", opt, str(p), "-o", str(tmp_path / "owned_target.o")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "'*r' is freed when 'drop_it' returns: 'r' still owns it" in r.stderr
+    assert "'*r' is used after it was freed" in r.stderr
+    assert r.stderr.count("'*r' leaks: it still owns memory when it is assigned again") == 2
+    assert "ok_inout" not in r.stderr
+    assert "ok_out" not in r.stderr

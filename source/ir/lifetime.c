@@ -250,7 +250,9 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   if (TCCIR_DECODE_VREG_TYPE(vreg) == TCCIR_VREG_TYPE_PARAM && !v->silent && sym->type.ref &&
       (sym->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (q & YASC_VIEW) &&
       !(type_yasc(&sym->type) & (YASC_UNCHECKED | YASC_OWNED | YASC_OUT)) && (type_yasc(&sym->type) & YASC_VIEW) &&
-      (sym->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && !type_pointee_owned(&sym->type))
+      (((sym->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && !type_pointee_owned(&sym->type)) ||
+       ((sym->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR &&
+        (type_yasc(&sym->type.ref->type) & YASC_OWNED) && !(type_yasc(&sym->type.ref->type) & YASC_UNCHECKED))))
   {
     int drop = (type_yasc(&sym->type) & YASC_DROP) != 0;
     int ro = (sym->type.ref->type.t & VT_CONSTANT) != 0;
@@ -258,7 +260,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
     ir->lt_selfp[2 * ir->lt_nb_selfp] = vreg;
     ir->lt_selfp[2 * ir->lt_nb_selfp + 1] = drop | ro << 1; /* bit 1: its target is read-only */
     ir->lt_nb_selfp++;
-    if (drop && sym->type.ref->type.ref)
+    if (drop && (sym->type.ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT && sym->type.ref->type.ref)
       lt_add_drop_members(ir, vreg, &sym->type.ref->type, 0, "", 0);
   }
   /* a restrict local: its borrow is checked while it is in use */
@@ -2794,6 +2796,8 @@ static int lt_path(LtCtx *c, int b, int off, int tok, int ntok, int owned, int i
     c->pwhole[k] = (owned & LT_MEMBER_WHOLE) != 0;
   if (owned & LT_MEMBER_WHOLE)
     strcpy(c->pname[k], bn); /* the global itself */
+  else if (tok == '*')
+    sprintf(c->pname[k], "*%s", bn);
   else
     sprintf(c->pname[k], "%s%s%s", bn, idx >= 0 || (j >= 0 && c->okind[j] != LT_OK_GPTR) ? "." : "->", mn);
   /* a path is a maybe variable; an inlined body's are its callee's to report */
@@ -4832,9 +4836,9 @@ static void lt_instr(LtCtx *c, int i)
            `!T`: if it is an error.  A null p too (`realloc(nullptr, n)`, a
            loop's first trip): given back as it was, null */
         if ((call->taken & (1u << k)) && (call->ret_maybe || call->ret_err || call->ret_status) &&
-            (was & (LT_OWN | LT_NULL)))
+            ((was & (LT_OWN | LT_NULL)) || (v >= c->nvars && (was & LT_UNINIT))))
         {
-          c->cur[v] |= was & (LT_OWN | LT_NULL);
+          c->cur[v] |= (was & (LT_OWN | LT_NULL)) ? (was & (LT_OWN | LT_NULL)) : LT_OWN;
           c->take_call[v] = call_id;
         }
       }
@@ -5298,7 +5302,7 @@ static void lt_instr(LtCtx *c, int i)
   if (q->op == TCCIR_OP_FUNCCALLVAL)
   {
     int cid = TCCIR_DECODE_CALL_ID(irop_get_imm64_ex(ir, src2));
-    for (int p = 0; p < c->nvars; p++)
+    for (int p = 0; p < c->nvars + c->npaths; p++)
       if (c->take_call[p] == cid)
         c->taken_by[p] = v;
   }
@@ -5308,13 +5312,13 @@ static void lt_instr(LtCtx *c, int i)
     int s1p = s1v >= 0 && TCCIR_DECODE_VREG_TYPE(s1v) == TCCIR_VREG_TYPE_TEMP ? TCCIR_DECODE_VREG_POSITION(s1v) : -1;
     int tc = s1p >= 0 ? lt_tcall(c, s1p) : -1;
     if (tc >= 0)
-      for (int p = 0; p < c->nvars; p++)
+      for (int p = 0; p < c->nvars + c->npaths; p++)
         if (c->take_call[p] == tc)
           c->taken_by[p] = v;
   }
   else if (is_copy && copy >= 0 && copy < c->nvars && lt_silent(c, copy) && (ir->lt_vars[copy].kind & LTV_RESULT))
   {
-    for (int p = 0; p < c->nvars; p++)
+    for (int p = 0; p < c->nvars + c->npaths; p++)
       if (c->taken_by[p] == copy)
         c->taken_by[p] = v;
   }
@@ -6185,7 +6189,7 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
         *st = own | LT_N_SET | w;
       }
       /* takes(p): the result null, p is still the caller's; valid, it moved */
-      for (int p = 0; p < c->nvars; p++)
+      for (int p = 0; p < c->nvars + c->npaths; p++)
         if (c->taken_by[p] == zv && p != zv)
         {
           uint8_t *ps = &out[s * c->nv + p];
@@ -6292,7 +6296,7 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
     if (ec >= 0 && fail_taken >= 0)
     {
       int taken_block = target >= 0 && target < c->n ? c->cfg->instr_to_block[target] : -1;
-      for (int v = 0; v < c->nvars; v++)
+      for (int v = 0; v < c->nvars + c->npaths; v++)
         if (c->take_call[v] == ec)
           for (int s = 0; s <= bb->num_succs; s++)
           {
@@ -6324,7 +6328,7 @@ static void lt_block(LtCtx *c, int b, const uint8_t *in, uint8_t *out)
       else if (k0 == 0 && cond == TOK_GE)
         on_fall = 0, on_taken = okst == 2 ? 1 : -1;
       int taken_block = target >= 0 && target < c->n ? c->cfg->instr_to_block[target] : -1;
-      for (int v = 0; v < c->nvars; v++)
+      for (int v = 0; v < c->nvars + c->npaths; v++)
         if (c->take_call[v] == tcs[k])
           for (int s = 0; s <= bb->num_succs; s++)
           {

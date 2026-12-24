@@ -76,6 +76,22 @@ void indir(void)
   }
   if ((tcc_state->sanitize & (SAN_NULL | SAN_ALIGN)) && !indir_keep_lvalue)
     ubsan_deref();
+  /* yasc: `*r` where `r` points at an owned pointer (`inout char *?owned *r`,
+     `out char *?owned *r`): record the dereference as the owned member at
+     offset 0 of `*r` so lifetime.c follows its ownership like `s->p`. */
+  if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && !indir_keep_lvalue &&
+      (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
+  {
+    const CType *pt = pointed_type(&vtop->type);
+    int pq = pt ? type_yasc(pt) : 0;
+    if (pt && !(pq & YASC_UNCHECKED) && (pq & YASC_OWNED) && (pt->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR)
+    {
+      int pkind = LT_MEMBER_OWNED | (type_is_handle(pt) ? LT_MEMBER_HANDLE : 0) |
+                  (!(pq & YASC_MAYBE) ? LT_MEMBER_NOTMAYBE : 0);
+      int palign, pesize = type_size(pt, &palign);
+      tcc_ir_lt_note_member(tcc_state->ir, vtop->vr, 0, '*', 0, pkind, pesize);
+    }
+  }
   vtop->type = *pointed_type(&vtop->type);
   /* After pointer dereference, the result represents the pointed-to object,
    * not the original parameter.  Clear VT_PARAM so that a subsequent
