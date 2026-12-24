@@ -481,7 +481,7 @@ double get_const_double(SValue *sv)
   case VT_SHORT:
     return (double)(short)sv->c.i;
   case VT_BYTE:
-    return (double)(char)sv->c.i;
+    return (double)(signed char)sv->c.i;
   case VT_LLONG:
     return (double)(long long)sv->c.i;
   default:
@@ -510,7 +510,7 @@ float get_const_float(SValue *sv)
   case VT_SHORT:
     return (float)(short)sv->c.i;
   case VT_BYTE:
-    return (float)(char)sv->c.i;
+    return (float)(signed char)sv->c.i;
   case VT_LLONG:
     return (float)(long long)sv->c.i;
   default:

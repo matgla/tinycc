@@ -1,6 +1,7 @@
 """C23's keywords as names: identifiers before C23 (`constexpr` was a keyword at
 every -std=, which refused zig's generated C), refused as a declared name in
-C23.  `int b, thread_local;` in a struct crashed the compiler.
+C23.  tcc keeps `constexpr int X` before C23 as an extension.
+`int b, thread_local;` in a struct crashed the compiler.
 """
 
 import subprocess
@@ -40,3 +41,8 @@ def test_constexpr_names_a_type_before_c23(tmp_path):
 def test_a_keyword_is_no_name(tmp_path, decl, word):
     proc = _compile(tmp_path, "gnu23", decl.format(word) + "\n")
     assert proc.returncode == 1 and "error: " in proc.stderr, (proc.returncode, proc.stderr)
+
+
+def test_a_keyword_is_no_parameter_name(tmp_path):
+    proc = _compile(tmp_path, "gnu23", "void f(int a, int if);\n")
+    assert proc.returncode == 1 and "identifier expected" in proc.stderr, proc.stderr

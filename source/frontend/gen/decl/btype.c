@@ -453,7 +453,9 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       }
       break;
     case TOK_constexpr:
-      if (!tcc_state->yasc) /* an identifier before C23 */
+      /* before C23 an identifier: behind a type, or once declared; else C23's
+         word as an extension */
+      if (!tcc_state->yasc && (typespec_found || sym_find(TOK_constexpr)))
         goto name;
       /* yasc `constexpr` (kept as its own token in yasc mode, tccpp.c): this
          declaration is a compile-time constant — no storage, and its name

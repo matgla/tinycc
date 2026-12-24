@@ -1928,7 +1928,8 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
   else
   {
   abstract:
-    if (!(td & TYPE_ABSTRACT))
+    /* `f(int if)`: a keyword where a parameter's name may stand */
+    if (!(td & TYPE_ABSTRACT) || ((td & TYPE_DIRECT) && tok >= TOK_IDENT && tok < TOK_UIDENT))
     {
       if (tcc_state->yasc && tok >= TOK_owned && tok <= TOK_maybe)
         yasc_keyword_as_name(tok);
