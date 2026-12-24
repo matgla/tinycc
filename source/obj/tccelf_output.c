@@ -22,6 +22,7 @@
 /* ELF: writing executables, shared objects, raw binaries and objects,
  * including section garbage collection and function-section coalescing. */
 
+#include <sys/stat.h>
 #include "tccelf_priv.h"
 
 /* Create an ELF file on disk.
@@ -205,6 +206,15 @@ static int tcc_output_binary(TCCState *s1, FILE *f)
   return 0;
 }
 
+/* removes output file FILENAME; `-o /dev/null` or a pipe is written, and
+   stays (as root unlink would take it away) */
+static void output_unlink(const char *filename)
+{
+  struct stat st;
+  if (stat(filename, &st) != 0 || S_ISREG(st.st_mode))
+    unlink(filename);
+}
+
 /* Write an elf, coff or "binary" file */
 static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, ElfW(Phdr) * phdr)
 {
@@ -216,7 +226,7 @@ static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, Elf
     mode = 0666;
   else
     mode = 0777;
-  unlink(filename);
+  output_unlink(filename);
   fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, mode);
   if (fd < 0 || (f = fdopen(fd, "wb")) == NULL)
     return tcc_error_noabort("could not write '%s: %s'", filename, strerror(errno));
@@ -246,7 +256,7 @@ static int tcc_write_elf_file(TCCState *s1, const char *filename, int phnum, Elf
   /* A writer that reported errors left a half-valid image; never leave it
      where a build would install it. */
   if (ret < 0 || (ret && s1->nb_errors))
-    unlink(filename);
+    output_unlink(filename);
 
   return ret;
 }

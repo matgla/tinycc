@@ -7,6 +7,7 @@
 - numeric predefines keep their spelling: stringizing __FLT_MAX__ is its text.
 """
 
+import os
 import subprocess
 
 import pytest
@@ -105,3 +106,17 @@ def test_pragma_option_mfpu_saves_the_clobbered_vfp_registers(tcc, tmp_path):
     assert r.returncode == 0, r.stderr
     asm = subprocess.run(["arm-none-eabi-objdump", "-d", str(tmp_path / "t.o")], capture_output=True, text=True).stdout
     assert "vpush\t{s16}" in asm and "vpop\t{s16}" in asm, asm
+
+
+def test_output_to_a_pipe_leaves_the_pipe(tcc, tmp_path):
+    """the output is unlinked before it is written: run as root, `-o /dev/null` removed the device"""
+    pipe = tmp_path / "out"
+    os.mkfifo(pipe)
+    fd = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        r = run(tcc, ["-c", "-o", str(pipe)], "int f(int x) { return x + 1; }\n", tmp_path)
+        assert r.returncode == 0, r.stderr
+        assert pipe.is_fifo()
+        assert os.read(fd, 4) == b"\x7fELF"
+    finally:
+        os.close(fd)

@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from cross_includes import INCLUDE_FLAGS
 from test_codegen_asm import OBJDUMP, ROOT, TCC
 
 SRC = ROOT / "tests/ir_tests"
@@ -149,7 +150,7 @@ FIRES = [
 @pytest.mark.parametrize("name,file,flags", FIRES, ids=[f[0] for f in FIRES])
 def test_pass_is_exercised(name, file, flags, tmp_path, monkeypatch):
     def obj():
-        subprocess.run([str(TCC), "-w", "-ccompat", "-O2", *flags, "-c", file, "-o", str(tmp_path / "t.o")], cwd=SRC, check=True,
+        subprocess.run([str(TCC), "-w", "-ccompat", *INCLUDE_FLAGS, "-O2", *flags, "-c", file, "-o", str(tmp_path / "t.o")], cwd=SRC, check=True,
                        capture_output=True, timeout=60)
         # objdump does not know R_ARM_YASOS_LOCAL_CALL (the link-time check on a call to a runtime helper such as
         # __aeabi_i2f): it warns and exits 1 with the whole disassembly written, as for the other codegen tests
