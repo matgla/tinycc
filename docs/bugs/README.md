@@ -19,7 +19,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
 - [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
 - [drop-unused-statics drops a static named only in a static inline function's VLA parameter bound (undefined symbol at link)](prune-drops-static-named-only-in-vla-param-bound.md) (-O1 up)
-- [-mfloat-abi=hard: a call through a pointer to a variadic function passes doubles in d0/d1](hardfloat-indirect-variadic-call-uses-vfp.md) (every level (-mfloat-abi=hard only))
 - [A stack-passed struct or `_Complex` parameter captured by a nested function is only partly copied into its frame home](nested-captured-stack-composite-param-partly-copied.md) (every level)
 - [Inline asm %Q0 / %R0 / %H0 (Arm 64-bit operand halves) are refused: invalid operand reference after %](inline-asm-arm-q-r-h-operand-modifiers-rejected.md) (every level (front end))
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
@@ -101,7 +100,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wlifetime` (`un_agg_check`): `&s` of an `= undefined` aggregate passed to an inlined `in`/`inout` parameter is not reported](lifetime-un-agg-inlined-in-param-not-reported.md) (diagnostics, -O1 up)
 - [`-Wnull-dereference` (`tcc_ir_null_deref_check`): `NULL + offset` (`p->b`, `p[1]`) silently disappears](lifetime-null-deref-folded-offset-missed-opt.md) (diagnostics, -O1 up)
 - [`attr_format_end` leaks the `$`-operand table when a `-Werror=format` error ends the compilation inside `fmt_run`](format-run-used-array-leaked-when-error-unwinds.md) (memory leak, fatal-error path)
-- [x86_64 inline asm rejects a matching constraint in a non-first alternative (`"r,0"`)](x86-asm-multi-alt-matching-constraint-rejected.md) (x86_64 backend, every level)
 - [`diag_state_at_ex` misses active `#pragma GCC diagnostic` after a `#line` directive moves `line_num` backwards](diag-state-at-misses-pragma-after-backward-line-directive.md) (diagnostics, every level)
 - [`tcc_load_alacarte` extracts static archive members for weak undefined (`STB_WEAK`) symbols](tcc-load-alacarte-pulls-weak-undefs.md) (linker, every level)
 

@@ -582,6 +582,7 @@ typedef struct IRQuadCompact
    * Set by ssa:loop_bottom_test on the heads it makes bottom-tested, and by
    * tcc_ir_codegen_generate on every backward-branch target (TCC_ALIGN_LOOPS). */
   IR_QUAD_FLAG align_target : 1;
+  IR_QUAD_FLAG is_variadic_call : 1; /* FUNCCALL*: callee type is variadic (indirect calls too) */
 #if TCC_IR_SMALL_QUAD
   uint16_t orig_index;
   uint16_t line_num;

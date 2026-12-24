@@ -3426,6 +3426,8 @@ static void unary_funcall_body(void)
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVOID, &call_target, &call_id_sv, NULL);
       tcc_state->regpair_direct_call = NULL;
+      if (s && s->f.func_type == FUNC_ELLIPSIS && tcc_state->ir && tcc_state->ir->next_instruction_index > 0)
+        tcc_state->ir->compact_instructions[tcc_state->ir->next_instruction_index - 1].is_variadic_call = 1;
       --vtop;
     }
     else
@@ -3462,6 +3464,8 @@ static void unary_funcall_body(void)
       tcc_state->regpair_direct_call = regpair_callee;
       tcc_ir_put(tcc_state->ir, TCCIR_OP_FUNCCALLVAL, &call_target, &call_id_sv, &dest);
       tcc_state->regpair_direct_call = NULL;
+      if (s && s->f.func_type == FUNC_ELLIPSIS && tcc_state->ir && tcc_state->ir->next_instruction_index > 0)
+        tcc_state->ir->compact_instructions[tcc_state->ir->next_instruction_index - 1].is_variadic_call = 1;
       --vtop;
     }
 

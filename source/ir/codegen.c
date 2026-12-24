@@ -4560,6 +4560,8 @@ void tcc_ir_codegen_generate(TCCIRState *ir)
         const IROperand callee = tcc_ir_get_src1(ir, i);
         tcc_gen_machine_call_layout_abi_flags(&layout,
                                               irop_get_tag(callee) == IROP_TAG_SYMREF ? irop_get_sym_ex(ir, callee) : NULL);
+        if (ir->compact_instructions[i].is_variadic_call)
+          layout.is_variadic = 1;
       }
 
       TCCAbiArgLoc *heap_locs = NULL;

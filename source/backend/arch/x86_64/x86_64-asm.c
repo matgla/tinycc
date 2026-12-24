@@ -1325,21 +1325,39 @@ static const uint8_t asm_any_regs[] = {0, 1, 2, 6, 7, 8, 9, 3, 12, 13, 14, 15};
 
 ST_FUNC void asm_check_constraints(ASMOperand *operands, int nb_operands, int nb_outputs)
 {
-    unsigned char referenced[MAX_ASM_OPERANDS] = {0};
+    uint32_t referenced[MAX_ASM_OPERANDS] = {0};
     for (int i = 0; i < nb_operands; i++) {
         const char *str = operands[i].constraint, *p;
         for (p = str; *p; p++)
             if ((*p == '+' || *p == '&') && i >= nb_outputs)
                 tcc_error("'%c' modifier can only be applied to outputs", *p);
         str = skip_constraint_modifiers(str);
-        if (isnum(*str) || *str == '[') {
-            int k = find_constraint(operands, nb_operands, str, NULL);
-            if ((unsigned)k >= i || i < nb_outputs)
-                tcc_error("invalid reference in constraint %d ('%s')", i, str);
-            if (referenced[k]++)
-                tcc_error("cannot reference twice the same operand");
-        } else
-            constraint_priority(str);
+        int alt_idx = 0;
+        for (p = str; *p; alt_idx++) {
+            const char *end = strchr(p, ',');
+            char abuf[64];
+            size_t alen = end ? (size_t)(end - p) : strlen(p);
+            if (alen >= sizeof(abuf))
+                alen = sizeof(abuf) - 1;
+            memcpy(abuf, p, alen);
+            abuf[alen] = '\0';
+            const char *ap = skip_constraint_modifiers(abuf);
+            if (isnum(*ap) || *ap == '[') {
+                int k = find_constraint(operands, nb_operands, ap, NULL);
+                if ((unsigned)k >= (unsigned)i || i < nb_outputs)
+                    tcc_error("invalid reference in constraint %d ('%s')", i, ap);
+                if (alt_idx < 32) {
+                    if (referenced[k] & (1u << alt_idx))
+                        tcc_error("cannot reference twice the same operand");
+                    referenced[k] |= 1u << alt_idx;
+                }
+            } else {
+                constraint_priority(ap);
+            }
+            if (!end)
+                break;
+            p = end + 1;
+        }
     }
 }
 
@@ -1382,7 +1400,18 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
             op->priority = 1;
             op->reg = op->regvar - 1;
         } else {
-            op->priority = constraint_priority(str);
+            const char *end = strchr(str, ',');
+            if (end) {
+                char abuf[64];
+                size_t alen = (size_t)(end - str);
+                if (alen >= sizeof(abuf))
+                    alen = sizeof(abuf) - 1;
+                memcpy(abuf, str, alen);
+                abuf[alen] = '\0';
+                op->priority = constraint_priority(abuf);
+            } else {
+                op->priority = constraint_priority(str);
+            }
         }
     }
 
