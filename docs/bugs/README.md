@@ -203,6 +203,7 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [mem-SSA load forwarding steps over a store through a second block-scope `extern` of the same variable](mem-ssa-fwd-ignores-block-extern.md) (-O1 up, only with `TCC_MEM_SSA_FWD`)
 - [tcc_ir_mem_ssa_load_fwd forwards a store over a store through an `alias` of the variable](mem-ssa-fwd-ignores-alias-symbol.md) (only with `TCC_MEM_SSA_FWD=1`)
 - [Constant complex cast to an integer / _Bool type writes the wrong CValue field](complex-const-cast-to-integer-type-wrong.md) (every level, -O0 included)
+- [ssa:gvn counts a pointee write through a PARAM as a write to its own cell](gvn-param-mutated-counts-pointee-writes.md) (missed optimisation)
 - [A struct-typed operand stores its symref/ctype/I64 pool index in 16 bits: past 65535 entries it names the wrong symbol](struct-operand-pool-index-16bit.md) (every level, -O0 included)
 - [A written 64-bit parameter is moved into r0:r1 before the earlier parameter in r0 is last read](wide-param-home-overlaps-live-param.md) (-O1 up)
 - [known_bits forwards a stored constant over a call that gets `&a[3] - k` in a VAR](known-bits-var-address-lost-over-call.md) (-O1 up)
@@ -276,6 +277,7 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
+- [asm symbol names cannot contain `$` (`.global $g` is rejected)](asm-symbol-name-dollar-rejected.md) (low)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 - [`-Walloc-mul-overflow` is silent for malloc/realloc from the yasc libc module](alloc-mul-overflow-misses-module-libc.md) (missing diagnostic)
 

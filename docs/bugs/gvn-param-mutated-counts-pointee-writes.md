@@ -1,6 +1,6 @@
 # ssa:gvn counts a pointee write through a PARAM as a write to its own cell
 
-**Status:** closed (fixed 2026-12-24: `gvn_param_scan` ignores `STORE_INDEXED` and deref `STORE` (`IROP_TAG_VREG && is_lval`) dests since they write the pointee, not the PARAM's own cell) · **Severity:** performance (missed optimisation) · **Found:** 2026-12-04 (while fixing
+**Status:** open · **Severity:** performance (missed optimisation) · **Found:** 2026-12-04 (while fixing
 [gvn-local-cache-keeps-address-taken-param-over-store](gvn-local-cache-keeps-address-taken-param-over-store.md)) · **Reported by:** qwen4-35b-iq4_xs
 
 ## Summary
