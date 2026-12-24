@@ -891,3 +891,11 @@ int section_range_relocated(struct Section *sec, unsigned off, unsigned len) /* 
   (void)len;
   return 0;
 }
+
+/* tccld.c: a symbol of the input objects read by an ASSERT; none here. */
+int find_elf_sym(struct Section *s, const char *name)
+{
+  (void)s;
+  (void)name;
+  return 0;
+}

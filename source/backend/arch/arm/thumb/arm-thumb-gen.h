@@ -548,6 +548,7 @@ void mach_load_slot(int dest_reg, const MachineOperand *op);
 int mach_slot_load_width(const MachineOperand *op);
 int mach_slot_store_width(const MachineOperand *op);
 int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uint32_t excl);
+void mach_chain_addr(int reg, const MachineOperand *op);
 uint32_t mach_reg_excl(const MachineOperand *op);
 int mach_ensure_imm_or_reg(MachineCodegenContext *ctx, const MachineOperand *op, uint32_t excl,
                                   thumb_imm_handler_t imm_handler, int dest_reg, int src1_reg,

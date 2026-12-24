@@ -929,6 +929,8 @@ static XVal xv_phys_val(IROperand op)
   case MACH_OP_FRAME_ADDR:
     return xv_phys_addr(op);
   case MACH_OP_PARAM_STACK: /* whatever needs_deref says: mach_ensure_in_reg */
+    if (m.is_addr)
+      return xv_phys_addr(op);
     return xv_load(xv_phys_addr(op), op);
   default:
     return m.needs_deref ? xv_load(xv_phys_addr(op), op)

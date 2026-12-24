@@ -176,6 +176,7 @@ MachineOperand machine_op_from_ir(TCCIRState *ir, const IROperand *op)
       m.u.chain.offset = chain_off;
       m.u.chain.chain_index = ci;
       m.needs_deref = (bool)op->is_lval;
+      m.is_addr = !op->is_lval && !m.is_64bit;
       return m;
     }
 
@@ -184,6 +185,7 @@ MachineOperand machine_op_from_ir(TCCIRState *ir, const IROperand *op)
       m.kind = MACH_OP_PARAM_STACK;
       m.u.param.offset = stack_off;
       m.needs_deref = (bool)op->is_lval;
+      m.is_addr = !op->is_lval && !m.is_64bit;
       return m;
     }
 

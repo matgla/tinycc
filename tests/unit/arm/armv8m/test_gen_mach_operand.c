@@ -100,6 +100,23 @@ static MachineOperand mop_param_stack(int32_t offset, int btype)
   return m;
 }
 
+static MachineOperand mop_chain(int32_t offset, bool is_addr)
+{
+  static IRCapture cap;
+  static TCCIRState ir;
+  MachineOperand m;
+  cap.chain_depth = 1;
+  ir.captures = &cap;
+  tcc_state->ir = &ir; /* the test sets it back */
+  architecture_config.static_chain_reg = R10;
+  memset(&m, 0, sizeof(m));
+  m.kind = MACH_OP_CHAIN_REL;
+  m.btype = IROP_BTYPE_INT32;
+  m.u.chain.offset = offset;
+  m.is_addr = is_addr;
+  return m;
+}
+
 static MachineOperand mop_reg64(int r0, int r1, int btype)
 {
   MachineOperand m = mop_reg(r0, btype);
@@ -421,6 +438,39 @@ UT_TEST(test_mach_assign_param_stack_to_reg_emits_ldr)
 
   UT_ASSERT_EQ(ind, 2);
   UT_ASSERT(bytes_match_opcode(ind, th_ldr_imm(R0, R_FP, 8, 6 /* add */, ENFORCE_ENCODING_NONE)));
+
+  return 0;
+}
+
+/* A slot named as an address is computed, not read. */
+UT_TEST(test_mach_load_param_stack_address_emits_add)
+{
+  setup_gen();
+  tcc_state->need_frame_pointer = 1;
+  offset_to_args = 0;
+
+  MachineOperand m = mop_param_stack(8, IROP_BTYPE_INT32);
+  m.is_addr = true;
+  tcc_gen_mach_load_to_reg(R0, &m);
+
+  UT_ASSERT(bytes_match_opcode(ind, th_add_imm(R0, R_FP, 8, FLAGS_BEHAVIOUR_NOT_IMPORTANT, ENFORCE_ENCODING_NONE)));
+
+  return 0;
+}
+
+UT_TEST(test_mach_load_chain_rel_value_and_address)
+{
+  setup_gen();
+  TCCIRState *const ir = tcc_state->ir;
+  MachineOperand m = mop_chain(-12, false);
+  tcc_gen_mach_load_to_reg(R0, &m);
+  UT_ASSERT(bytes_match_opcode(ind, th_ldr_imm(R0, R10, 12, 4 /* sub */, ENFORCE_ENCODING_NONE)));
+
+  setup_gen();
+  m = mop_chain(-12, true);
+  tcc_gen_mach_load_to_reg(R0, &m);
+  UT_ASSERT(bytes_match_opcode(ind, th_sub_imm(R0, R10, 12, FLAGS_BEHAVIOUR_NOT_IMPORTANT, ENFORCE_ENCODING_NONE)));
+  tcc_state->ir = ir;
 
   return 0;
 }

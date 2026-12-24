@@ -549,6 +549,37 @@ static void mach_store_slot(int src_reg, const MachineOperand *op)
   else
     th_store16_imm_or_reg(src_reg, base, abs_off, sign);
 }
+
+/* REG = the address of captured variable OP (MACH_OP_CHAIN_REL).  The chain is
+ * chased through REG itself: a scratch could be another inline-asm input. */
+void mach_chain_addr(int reg, const MachineOperand *op)
+{
+  int base = architecture_config.static_chain_reg;
+  const int depth = tcc_state->ir->captures[op->u.chain.chain_index].chain_depth;
+  const int off = op->u.chain.offset, sign = off < 0, abs_off = sign ? -off : off;
+  for (int hop = 1; hop < depth; hop++, base = reg)
+    load_from_base(reg, PREG_REG_NONE, IROP_BTYPE_INT32, 0, 4, 1, (uint32_t)base);
+  if (!abs_off)
+  {
+    if (reg != base)
+      ot_check_mov_reg((uint32_t)reg, (uint32_t)base, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE,
+                       false);
+    return;
+  }
+  thumb_opcode ins = sign ? th_sub_imm(reg, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE)
+                          : th_add_imm(reg, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE);
+  if (ins.size)
+  {
+    ot_check(ins);
+    return;
+  }
+  ScratchRegAlloc sc = get_scratch_reg_with_save((1u << (uint32_t)reg) | (1u << (uint32_t)base));
+  load_full_const(sc.reg, PREG_NONE, LFC_SPLIT(abs_off));
+  ot_check(sign ? th_sub_reg(reg, base, sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE)
+                : th_add_reg(reg, base, sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT, ENFORCE_ENCODING_NONE));
+  restore_scratch_reg(&sc);
+}
+
 int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uint32_t excl)
 {
   switch (op->kind)
@@ -657,6 +688,11 @@ int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uin
      * for 64-bit split operands), but the load is still required — needs_deref=false
      * in this context means "not a pointer-to-follow", not "compute address". */
     int r = mach_alloc_scratch(ctx, excl);
+    if (op->is_addr)
+    {
+      tcc_machine_addr_of_stack_slot(r, op->u.param.offset, 1);
+      return r;
+    }
     const int adjusted = param_frame_offset(op->u.param.offset);
     const int base_reg = tcc_state->need_frame_pointer ? R_FP : R_SP;
     const int sign = (adjusted < 0);
@@ -667,6 +703,12 @@ int mach_ensure_in_reg(MachineCodegenContext *ctx, const MachineOperand *op, uin
 
   case MACH_OP_CHAIN_REL:
   {
+    if (op->is_addr)
+    {
+      int r = mach_alloc_scratch(ctx, excl);
+      mach_chain_addr(r, op);
+      return r;
+    }
     /* Captured variable: load from parent frame via static chain. */
     ScratchRegAlloc chain_scratch = {0};
     int chain_used = 0;
@@ -940,6 +982,11 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
 
   case MACH_OP_PARAM_STACK:
   {
+    if (op->is_addr)
+    {
+      tcc_machine_addr_of_stack_slot(dest_reg, op->u.param.offset, 1);
+      return;
+    }
     const int adjusted = param_frame_offset(op->u.param.offset);
     const int base_reg = tcc_state->need_frame_pointer ? R_FP : R_SP;
     const int sign = (adjusted < 0);
@@ -950,6 +997,11 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op)
 
   case MACH_OP_CHAIN_REL:
   {
+    if (op->is_addr)
+    {
+      mach_chain_addr(dest_reg, op);
+      return;
+    }
     int depth = tcc_state->ir->captures[op->u.chain.chain_index].chain_depth;
     int32_t off = op->u.chain.offset;
     int sign = (off < 0);

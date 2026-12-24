@@ -155,3 +155,38 @@ def test_errors_name_the_line(tmp_path):
     src.write_text("__attribute__((tcc_ir)) int f(int a)\n{\n  0: ADD T0:i32, P0:i32;\n  1: RETURNVALUE T0:i32;\n}\n")
     r = compile_(src, tmp_path, "-O1")
     assert r.returncode != 0 and "e.c:3:" in r.stderr, r.stderr
+
+
+# `&f` folded into the AND as a bare slot of the caller's argument area: its address, not the word in it
+STACK_ARG_ADDRESS = """\
+__attribute__((tcc_ir)) int g(int a, int b, int c, int d, int e, int f)
+{
+  .counts 3, 0, 6;
+  .ir leaf=1 argregbytes=16 argstackbytes=8 maxorig=3;
+  .iv P0 r0=255 r1=255;
+  .iv P1 r0=255 r1=255;
+  .iv P2 r0=255 r1=255;
+  .iv P3 r0=255 r1=255;
+  .iv P4 stack=1 r0=255 r1=255;
+  .iv P5 addr=1 stack=1 off=4 r0=63 aoff=4;
+  .pform 0, 1, 0, P0, 0, 0, 0, 0;
+  .pform 1, 1, 0, P1, 0, 0, 0, 0;
+  .pform 2, 1, 0, P2, 0, 0, 0, 0;
+  .pform 3, 1, 0, P3, 0, 0, 0, 0;
+  .pform 4, 2, 0, P4, 0, 0, 0, 0;
+  .pform 5, 2, 0, P5, 4, 0, 0, 0;
+  0: AND T1:u32, stack(4):u32!p, imm(-16):u32;
+  1: ADD T2:i32, T1:i32, *stack(0, P4):i32!p!nv!a4;
+  2: RETURNVALUE T2:i32;
+}
+"""
+
+
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_stack_argument_address_is_not_loaded(tmp_path, level):
+    src = tmp_path / "a.c"
+    src.write_text(STACK_ARG_ADDRESS)
+    r = compile_(src, tmp_path, level)
+    assert r.returncode == 0, r.stderr
+    dis = subprocess.run(["arm-none-eabi-objdump", "-d", str(tmp_path / "a.o")], capture_output=True, text=True).stdout
+    assert len(re.findall(r"\bldr", dis)) == 1 and re.search(r"\badd(\.w|w)?\s+\w+, sp, #", dis), dis

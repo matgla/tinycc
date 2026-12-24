@@ -398,6 +398,12 @@ static void thumb_emit_arg_move(const ThumbArgMove *m)
 
       case MACH_OP_PARAM_STACK:
       {
+        if (mop->is_addr)
+        {
+          tcc_machine_addr_of_stack_slot(dst, mop->u.param.offset, 1);
+          handled = 1;
+          break;
+        }
         const int adjusted = param_frame_offset(mop->u.param.offset);
         const int base_reg = tcc_state->need_frame_pointer ? R_FP : R_SP;
         const int sign = (adjusted < 0);

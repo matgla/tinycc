@@ -173,6 +173,11 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
 
   case MACH_OP_PARAM_STACK:
   {
+    if (src.is_addr)
+    {
+      tcc_machine_addr_of_stack_slot(dest_reg, src.u.param.offset, 1);
+      break;
+    }
     const int adj = param_frame_offset(src.u.param.offset);
     const int sign = (adj < 0), abs_off = sign ? -adj : adj;
     const uint32_t base = (uint32_t)(tcc_state->need_frame_pointer ? R_FP : R_SP);
@@ -243,6 +248,11 @@ ST_FUNC void tcc_gen_machine_load_mop(MachineOperand src, MachineOperand dest, T
 
   case MACH_OP_CHAIN_REL:
   {
+    if (src.is_addr)
+    {
+      mach_chain_addr(dest_reg, &src);
+      break;
+    }
     /* Captured variable: load from parent frame via static chain. */
     ScratchRegAlloc chain_scratch = {0};
     int chain_used = 0;

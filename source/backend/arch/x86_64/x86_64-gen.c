@@ -701,6 +701,12 @@ static void load_value(int reg, const MachineOperand *m)
     load_from(reg, mem_of(m, reg), size, sgn, 1);
     return;
   case MACH_OP_CHAIN_REL:
+    if (m->is_addr)
+    {
+      MemRef r = mem_of(m, reg);
+      emit_lea_mem(reg, r.base, r.disp);
+      return;
+    }
     load_from(reg, mem_of(m, reg), size, sgn, 1);
     return;
   case MACH_OP_FRAME_ADDR:

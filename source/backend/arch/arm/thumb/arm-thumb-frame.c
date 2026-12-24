@@ -1172,50 +1172,9 @@ ST_FUNC void tcc_gen_machine_lea_mop(MachineOperand dest, MachineOperand src)
     break;
   }
   case MACH_OP_CHAIN_REL:
-  {
-    /* Compute address in parent frame via static chain. */
-    ScratchRegAlloc chain_scratch = {0};
-    int chain_used = 0;
-    uint32_t excl = 0;
-    int base = resolve_chain_base(tcc_state->ir, src.u.chain.chain_index, excl, &chain_scratch, &chain_used);
-    /* dest_reg only usable if it doesn't collide with the chain base */
-    if (dest_reg >= 0 && dest_reg != base && !(excl & (1u << (uint32_t)dest_reg)))
-      r = dest_reg;
-    else
-      r = mach_alloc_scratch(&ctx, excl | (1u << (uint32_t)base));
-    int32_t off = src.u.chain.offset;
-    int sign = (off < 0);
-    int abs_off = sign ? (int)(-off) : (int)off;
-    if (abs_off == 0)
-    {
-      if (r != base)
-        ot_check_mov_reg((uint32_t)r, (uint32_t)base, flags_safe(), THUMB_SHIFT_DEFAULT,
-                         ENFORCE_ENCODING_NONE, false);
-    }
-    else
-    {
-      thumb_opcode ins = sign ? th_sub_imm(r, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE)
-                              : th_add_imm(r, base, abs_off, flags_safe(), ENFORCE_ENCODING_NONE);
-      if (ins.size != 0)
-      {
-        ot_check(ins);
-      }
-      else
-      {
-        /* Large offset: load into a scratch and use register ADD/SUB */
-        ScratchRegAlloc off_sc = get_scratch_reg_with_save(excl | (1u << (uint32_t)r) | (1u << (uint32_t)base));
-        load_full_const(off_sc.reg, PREG_NONE, LFC_SPLIT(abs_off));
-        ot_check(sign ? th_sub_reg(r, base, off_sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT,
-                                   ENFORCE_ENCODING_NONE)
-                      : th_add_reg(r, base, off_sc.reg, flags_safe(), THUMB_SHIFT_DEFAULT,
-                                   ENFORCE_ENCODING_NONE));
-        restore_scratch_reg(&off_sc);
-      }
-    }
-    if (chain_used)
-      restore_scratch_reg(&chain_scratch);
+    r = (dest_reg >= 0) ? dest_reg : mach_alloc_scratch(&ctx, 0);
+    mach_chain_addr(r, &src);
     break;
-  }
   case MACH_OP_FRAME_ADDR:
     /* Address of a local stack slot: ADD dest, sp, #offset. */
     r = (dest_reg >= 0) ? dest_reg : mach_alloc_scratch(&ctx, 0);
