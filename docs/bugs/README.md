@@ -28,7 +28,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A local declared _Alignas(16) / aligned(16) is only 4-byte aligned: the frame never realigns past AAPCS 8 bytes](overaligned-local-slot-not-aligned.md) (every level)
 - [-Wlifetime: `= undefined` declared at the start of a do-while body is not re-declared on the back edge, a read before any write is not reported; also a declaration at the start of a `switch` case, plain C -Wuninitialized included](ua-decl-not-reapplied-on-loop-back-edge.md) (every level (IR check))
 - [-Wlifetime: a `?:` with an arm that points elsewhere is accepted into a `borrows(member)` member](lifetime-field-borrow-ternary-wrong-arm-accepted.md) (every level)
-- [-Wlifetime: &y given to an inlined callee's owned out-parameter is a false 'address goes where it may be written' error at -O1 up](lifetime-inlined-out-param-address-untracked.md) (-O1 up)
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))

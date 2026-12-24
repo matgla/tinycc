@@ -6779,7 +6779,8 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
                  dv >= 0 && irop_dest_defines_vreg(d) && TCCIR_DECODE_VREG_TYPE(dv) == TCCIR_VREG_TYPE_VAR)
         {
           int pv = lt_var_by_vreg(ir, dv);
-          ok = pv >= 0 && ir->lt_vars[pv].arg_index >= 0 && !(ir->lt_vars[pv].kind & LTV_MUT);
+          ok = pv >= 0 && ir->lt_vars[pv].arg_index >= 0 &&
+               (!(ir->lt_vars[pv].kind & LTV_MUT) || ir->lt_vars[pv].outarg);
         }
         outok[v] |= ok ? 1 : 2;
         if (!ok && !escline[v])
@@ -6795,8 +6796,9 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
     if (lt_vreg_addrtaken(ir, vreg) && outok[v] != 1)
     {
       ir->lt_vars[v].untracked = 1;
-      /* an owned variable the check stops following: said, not silent */
-      if ((ir->lt_vars[v].kind & LTV_OWNED) && !ir->lt_vars[v].silent && !(ir->lt_vars[v].kind & LTV_RESULT))
+      /* an owned or out variable the check stops following: said, not silent */
+      if (((ir->lt_vars[v].kind & LTV_OWNED) || (ir->lt_vars[v].outarg && !ir->lt_vars[v].out_maybe)) &&
+          !ir->lt_vars[v].silent && !(ir->lt_vars[v].kind & LTV_RESULT))
       {
         const char *name = get_tok_str(ir->lt_vars[v].tok, NULL);
         tcc_state->diag_noabort++;
