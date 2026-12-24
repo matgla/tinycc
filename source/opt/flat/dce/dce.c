@@ -76,6 +76,9 @@ static int tcc_ir_opt_dce__timed(TCCIRState *ir)
   /* This instruction worklist does not enumerate the CFG's asm-goto edges. */
   if (ir->func_has_asm_goto)
     return 0;
+  /* Keep address-taken label blocks distinct (e.g. `&&L != &&M`). */
+  if (ir->func_has_label_addr)
+    return 0;
 
   uint8_t *reachable = tcc_mallocz((n + 7) / 8);
   int *worklist = tcc_malloc(n * sizeof(int));

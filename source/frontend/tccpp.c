@@ -6628,7 +6628,14 @@ static void parse_number(const char *p)
           {
             ch = *p++;
             tok = TOK_CFLOAT_I;
-            tokc.f = strtof(token_buf, NULL);
+            if (ch == '1' && p[0] == '6')
+            {
+              p++;
+              ch = *p++;
+              tokc.f = tcc_half_bits_to_float(tcc_float_to_half_bits(strtof(token_buf, NULL)));
+            }
+            else
+              tokc.f = strtof(token_buf, NULL);
           }
           else if (t2 == 'L')
           {

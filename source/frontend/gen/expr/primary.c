@@ -967,9 +967,11 @@ tok_next:
   case TOK_builtin_isnanl:
   case TOK_builtin_inf:
   case TOK_builtin_inff:
+  case TOK_builtin_inff16:
   case TOK_builtin_infl:
   case TOK_builtin_nan:
   case TOK_builtin_nanf:
+  case TOK_builtin_nanf16:
   case TOK_builtin_nanl:
   case TOK_builtin_huge_val:
   case TOK_builtin_huge_valf:
@@ -984,6 +986,7 @@ tok_next:
     break;
   case TOK_builtin_fabs:
   case TOK_builtin_fabsf:
+  case TOK_builtin_fabsf16:
   case TOK_builtin_fabsl:
   case TOK_builtin_copysignl:
   case TOK_builtin_isfinite:

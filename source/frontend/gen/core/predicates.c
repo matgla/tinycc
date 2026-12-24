@@ -126,7 +126,7 @@ ST_FUNC int ieee_finite(double d)
 
 ST_FUNC void test_lvalue(void)
 {
-  if (!(vtop->r & VT_LVAL))
+  if (!(vtop->r & VT_LVAL) || vtop->not_lvalue)
     expect("lvalue");
 }
 

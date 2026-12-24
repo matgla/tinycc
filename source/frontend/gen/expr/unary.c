@@ -1504,6 +1504,11 @@ ST_FUNC HOT void unary(void)
         gv(RC_TYPE(vtop->type.t));
       vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
     }
+    else
+    {
+      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
+      vtop->not_lvalue = 1;
+    }
     uv_last = UV_VALUE;
     goto postfix;
   case '&':

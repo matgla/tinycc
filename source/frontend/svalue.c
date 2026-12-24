@@ -38,6 +38,7 @@ void svalue_init(SValue *sv)
   sv->type.ref = NULL;
   sv->c.i = 0;
   sv->sym = NULL;
+  sv->not_lvalue = 0;
 }
 
 SValue svalue_const_i64(int64_t v)

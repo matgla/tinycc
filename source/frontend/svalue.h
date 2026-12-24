@@ -127,6 +127,7 @@ typedef struct SValue
     }; /* VT_CMP operation */
     struct Sym *sym; /* symbol, if (VT_SYM | VT_CONST), or if */
   }; /* result of unary() for an identifier. */
+  uint8_t not_lvalue; /* set by unary '+' on _Complex rvalues stored as VT_LOCAL|VT_LVAL */
 } SValue;
 
 /* Initialize an SValue to a clean state with pr0/pr1 set to PREG_NONE */

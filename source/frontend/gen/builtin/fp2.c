@@ -312,9 +312,10 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
 {
   switch (tok)
   {
-  /* __builtin_fabs / __builtin_fabsf / __builtin_fabsl */
+  /* __builtin_fabs / __builtin_fabsf / __builtin_fabsf16 / __builtin_fabsl */
   case TOK_builtin_fabs:
   case TOK_builtin_fabsf:
+  case TOK_builtin_fabsf16:
   case TOK_builtin_fabsl:
   {
     int tok1 = tok;
@@ -327,7 +328,7 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
      * folding: fabsf takes a float, fabs a double, fabsl a long double. */
     {
       CType pt;
-      pt.t = (tok1 == TOK_builtin_fabsf) ? VT_FLOAT : (tok1 == TOK_builtin_fabsl) ? VT_LDOUBLE : VT_DOUBLE;
+      pt.t = (tok1 == TOK_builtin_fabsf || tok1 == TOK_builtin_fabsf16) ? VT_FLOAT : (tok1 == TOK_builtin_fabsl) ? VT_LDOUBLE : VT_DOUBLE;
       pt.ref = NULL;
       if ((vtop->type.t & VT_BTYPE) != pt.t)
         gen_cast(&pt);
@@ -373,10 +374,15 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
     else
     {
       /* Runtime: generate call to fabs/fabsf (long double is double here) */
-      int is_float = tok1 == TOK_builtin_fabsf;
+      int is_float = (tok1 == TOK_builtin_fabsf || tok1 == TOK_builtin_fabsf16);
       gen_builtin_libcall(is_float ? TOK___fabsf : TOK___fabs, 1, is_float ? VT_FLOAT : VT_DOUBLE);
       if (tok1 == TOK_builtin_fabsl)
         vtop->type.t = VT_LDOUBLE;
+    }
+    if (tok1 == TOK_builtin_fabsf16)
+    {
+      CType ht = {.t = VT_HALF, .ref = NULL};
+      gen_cast(&ht);
     }
     break;
   }
