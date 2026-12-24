@@ -224,7 +224,7 @@ static void mi_emit_at(TCCIRState *ir, int slot, int insert, int op, IROperand d
   if (insert)
   {
     memset(&fresh, 0, sizeof(fresh));
-    fresh.orig_index = slot;
+    fresh.orig_index = tcc_ir_fresh_orig_index(ir);
     q = &fresh;
   }
   else

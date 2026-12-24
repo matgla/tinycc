@@ -1,6 +1,6 @@
 # Instructions still share an orig_index when the orig_index-keyed side tables are filled
 
-**Status:** open · **Severity:** correctness (latent; no miscompile shown) · **Found:** 2026-12-11 (instrumentation while fixing the phi-copy and CSE-insert orig_index aliases) · **Reported by:** claude-opus-5-5
+**Status:** open (partial fix 2026-12-24: gave `tcc_ir_fresh_orig_index(ir)` to four remaining zero/`slot` inserters in `licm.c` global-load and field-load hoist, `mem_inline.c:mi_emit_at`, and `stack_param_promote.c:create_assign_instr`; non-zero clone duplicates and `ir_check` remain open) · **Severity:** correctness (latent; no miscompile shown) · **Found:** 2026-12-11 (instrumentation while fixing the phi-copy and CSE-insert orig_index aliases) · **Reported by:** claude-opus-5-5
 
 ## Summary
 `zero_half64`, `shift64_dead_half`, `bfi_params` and the barrel-shift table key their verdicts by
