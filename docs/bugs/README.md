@@ -121,6 +121,8 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
 - [#pragma comment(option, "-mfloat-abi=soft") in a hard-float build: float ops become __aeabi calls the allocator does not model](pragma-float-abi-soft-after-hard-fpu-ops-become-unmodelled-calls.md) (every level)
 - [Link without -T (x86_64): a variable named end is overwritten by the layout end, references to end/__bss_start fail with undefined symbol](link-without-script-boundary-symbols-end-bss-start.md) (every level (link step))
+- [Linker script: ASSERT(expr, "message") is accepted and never checked](ld-script-assert-ignored.md) (every level (link step))
+- [Linker script: `. = . + N` / `. = ALIGN(n)` after input sections is lost in the symbols that follow](ld-script-dot-advance-after-inputs-lost.md) (every level (link step))
 - [A nested function reads a parent VLA's hidden size slot from its own frame (sizeof garbage, 2-D indexing faults)](nested-sizeof-parent-vla-garbage.md) (-O0 (a1.c also -O1))
 - [A file-scope tentative definition of an incomplete struct or unsized array gets no storage: undefined symbol at link](tentative-incomplete-object-never-defined.md) (every level)
 - [yasc export: a struct member or parameter named like a private typedef or enumerator is refused as a use of it](module-export-private-name-as-member-or-param-rejected.md) (every level (compile error))

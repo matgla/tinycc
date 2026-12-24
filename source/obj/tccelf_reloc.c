@@ -663,6 +663,7 @@ static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec,
   if (sec && offs == -1)
     offs = sec->data_offset;
   set_elf_sym(symtab_section, offs, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), STV_HIDDEN, shn, name);
+  ld_script_adopt_symbol(s1, name);
 }
 
 static void add_init_array_defines(TCCState *s1, const char *section_name)

@@ -782,6 +782,20 @@ int ld_script_defines_symbol(TCCState *s1, const char *name)
   return 0;
 }
 
+/* The linker itself has just defined `name`, before layout.  When the script
+ * leaves `name` to the standard defaults, that definition is not an input's:
+ * the late ld_apply_symbols gives it the final address. */
+void ld_script_adopt_symbol(TCCState *s1, const char *name)
+{
+  LDScript *ld = s1->ld_script;
+  int i;
+  if (!ld)
+    return;
+  for (i = 0; i < ld->nb_symbols; i++)
+    if (!strcmp(ld->symbols[i].name, name))
+      ld->symbols[i].applied = 1;
+}
+
 /* Update linker script symbol values based on actual section layout */
 void ld_update_symbol_values(TCCState *s1, LDScript *ld)
 {
@@ -1035,20 +1049,6 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     }
   }
 
-  /* Resolve LOADADDR() symbols using computed LMA addresses */
-  for (j = 0; j < ld->nb_symbols; j++)
-  {
-    LDSymbol *sym = &ld->symbols[j];
-    if (sym->has_loadaddr && sym->loadaddr_section_idx < 0 && sym->loadaddr_name[0])
-      sym->loadaddr_section_idx = ld_script_find_output_section(ld, sym->loadaddr_name);
-    if (sym->has_loadaddr && sym->loadaddr_section_idx >= 0 && sym->loadaddr_section_idx < ld->nb_output_sections)
-    {
-      addr_t lma = output_section_loadaddrs[sym->loadaddr_section_idx];
-      sym->value = lma + sym->loadaddr_addend;
-      sym->defined = 1;
-    }
-  }
-
   /* Second pass: update standard section boundary symbols.
    * For boundary symbols like __data_start__/__data_end__, always use
    * the computed values based on actual section layout, because the
@@ -1107,6 +1107,22 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     else if (!strcmp(sym->name, "__end__") || !strcmp(sym->name, "_end") || !strcmp(sym->name, "end"))
     {
       sym->value = end_addr;
+      sym->defined = 1;
+    }
+  }
+
+  ld_script_eval_deferred(s1, ld);
+
+  /* Resolve LOADADDR() symbols using computed LMA addresses */
+  for (j = 0; j < ld->nb_symbols; j++)
+  {
+    LDSymbol *sym = &ld->symbols[j];
+    if (sym->has_loadaddr && sym->loadaddr_section_idx < 0 && sym->loadaddr_name[0])
+      sym->loadaddr_section_idx = ld_script_find_output_section(ld, sym->loadaddr_name);
+    if (sym->has_loadaddr && sym->loadaddr_section_idx >= 0 && sym->loadaddr_section_idx < ld->nb_output_sections)
+    {
+      addr_t lma = output_section_loadaddrs[sym->loadaddr_section_idx];
+      sym->value = lma + sym->loadaddr_addend;
       sym->defined = 1;
     }
   }

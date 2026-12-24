@@ -229,6 +229,7 @@ ST_FUNC int tcc_group_has_satisfiable_undefs(TCCState *s1);
 ST_FUNC int tcc_load_linker_script(TCCState *s1, const char *filename);
 void ld_apply_symbols(TCCState *s1, LDScript *ld);
 int ld_script_defines_symbol(TCCState *s1, const char *name);
+void ld_script_adopt_symbol(TCCState *s1, const char *name);
 void ld_update_symbol_values(TCCState *s1, LDScript *ld);
 ST_FUNC void ld_export_standard_symbols(TCCState *s1);
 #endif

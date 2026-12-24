@@ -115,6 +115,9 @@ typedef struct LDSymbol
                                may name an output section defined later */
   int patterns_before;      /* input-section statements before it in its output
                                section: `KEEP(*(.romfs)) __romfs_end__ = .;` */
+  char *expr;               /* the assigned expression, when it reads a symbol that
+                               layout places: evaluated again after layout */
+  addr_t dot;               /* '.' at that expression, after layout */
 } LDSymbol;
 
 typedef struct LDScript
@@ -171,6 +174,9 @@ int ld_script_apply(struct TCCState *s1, LDScript *ld);
 
 /* Add standard symbols (__end__, _end, __bss_start__, etc) */
 int ld_script_add_standard_symbols(struct TCCState *s1, LDScript *ld);
+
+/* Evaluate the assignments that had to wait for the layout */
+void ld_script_eval_deferred(struct TCCState *s1, LDScript *ld);
 
 /* Find memory region by name */
 int ld_script_find_memory_region(LDScript *ld, const char *name);
