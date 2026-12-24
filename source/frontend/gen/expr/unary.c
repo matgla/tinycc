@@ -1080,6 +1080,13 @@ static __attribute__((noinline)) int unary_member(int addr_operand)
   const int lt_cum = lt_base_cum + cumofs;
   /* in an element at a variable index (`v->arr[i].p`): the element's size */
   const int lt_ix = lt_in_chain ? lt_chain.ixsize : 0;
+  if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted &&
+      (struct_type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT)
+  {
+    int ma, ms = type_size(&s->type, &ma);
+    if (ms > 0)
+      tcc_ir_lt_note_rmember(tcc_state->ir, tcc_state->ir->next_instruction_index, cumofs, ms);
+  }
   if (tcc_state->ir && tcc_state->ir->lt_on && !nocode_wanted && lt_followed &&
       (vtop->r & VT_VALMASK) < VT_CONST && TCCIR_DECODE_VREG_TYPE(vtop->vr) == TCCIR_VREG_TYPE_TEMP)
     tcc_ir_lt_note_member(tcc_state->ir, vtop->vr, lt_cum, s->v & ~SYM_FIELD,
