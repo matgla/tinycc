@@ -51,7 +51,6 @@ Wrong code in correct C unless it says otherwise; see [../ir_checks.md](../ir_ch
 [../plans/formal_checks.md](../plans/formal_checks.md).
 Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 
-- [SSA: no phi in the entry block when it is a loop header](cfg-entry-loop-header-misses-phi.md) (-O1 up)
 - [ssa:dead_loop (proven and rotated arm) and useless_function_body delete endless loops](dead-loop-endless-loops-proven-and-rotated-arm.md) (-O1 up)
 - [ssa:gvn counts a pointee write through a PARAM as a write to its own cell](gvn-param-mutated-counts-pointee-writes.md) (missed optimisation)
 - [SIGSEGV of the compiler on six gcc.dg files](crashes-on-gcc-dg.md)
