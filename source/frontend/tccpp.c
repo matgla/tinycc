@@ -56,9 +56,10 @@ static void tokfp_add(void)
   uint64_t v = (unsigned)tok + 1;
   if (TOK_HAS_VALUE(tok))
   {
-    if (tok <= TOK_CULONG || tok == TOK_CINT_I || tok >= TOK_CUINT_I || (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
+    if (tok <= TOK_CULONG || tok == TOK_CINT_I || (tok >= TOK_CUINT_I && tok <= TOK_CULLONG_I) ||
+        (tok >= TOK_CBITINT && tok <= TOK_CUBITINT))
       v ^= tokc.i * 0x9E3779B97F4A7C15ull;
-    else if (tok == TOK_CFLOAT || tok == TOK_CFLOAT_I)
+    else if (tok == TOK_CFLOAT || tok == TOK_CFLOAT_I || tok == TOK_CHALF || tok == TOK_CBF16)
     {
       uint32_t b;
       memcpy(&b, &tokc.f, 4);
@@ -1547,6 +1548,9 @@ ST_FUNC const char *get_tok_str(int v, CValue *cv)
 
   case TOK_CFLOAT:
     return strcpy(p, "<float>");
+  case TOK_CHALF:
+  case TOK_CBF16:
+    return strcpy(p, v == TOK_CHALF ? "<_Float16>" : "<__bf16>");
   case TOK_CDOUBLE:
     return strcpy(p, "<double>");
   case TOK_CLDOUBLE:
@@ -2966,6 +2970,8 @@ static int tok_str_word_count(const int *p)
   case TOK_CUINT:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
     return 2;
   case TOK_STR:
   case TOK_LSTR:
@@ -3184,6 +3190,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CCHAR16:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
   case TOK_CINT_I:
   case TOK_CUINT_I:
   case TOK_LINENUM:
@@ -3247,6 +3255,8 @@ ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv)
   case TOK_CCHAR16:
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
   case TOK_CINT_I:
   case TOK_CUINT_I:
   case TOK_LINENUM:
@@ -3410,6 +3420,8 @@ ST_FUNC HOT void tok_get(int *t, const int **pp, CValue *cv)
     break;
   case TOK_CFLOAT:
   case TOK_CFLOAT_I:
+  case TOK_CHALF:
+  case TOK_CBF16:
     tab[0] = *p++;
     break;
   case TOK_STR:
@@ -6651,13 +6663,11 @@ static void parse_number(const char *p)
            (the same formats on Arm) */
         if (ch == '1' && p[0] == '6')
         {
-          /* _Float16 literal: the value rounded to binary16.  It stays a float
-             constant -- the type a half is converted to in an expression -- so
-             only its value is the half's (sizeof of such a literal is 4). */
+          /* _Float16 literal: the value rounded to binary16 */
           p++;
           ch = *p++;
-          tok = TOK_CFLOAT;
-          tokc.f = tcc_half_bits_to_float(tcc_float_to_half_bits((float)d));
+          tok = TOK_CHALF;
+          tokc.f = tcc_half_bits_to_float(tcc_double_to_half_bits(d));
         }
         else if (ch == '3' && p[0] == '2')
         {
@@ -6692,12 +6702,10 @@ static void parse_number(const char *p)
       }
       else if (t == 'B' && toup(p[0]) == 'F' && p[1] == '1' && p[2] == '6')
       {
-        /* bf16 literal: the value rounded to bfloat16.  It stays a float
-           constant -- the type a bf16 is converted to in an expression --
-           so only its value is the bf16's (sizeof of such a literal is 4). */
+        /* __bf16 literal: the value rounded to bfloat16 */
         p += 3;
         ch = *p++;
-        tok = TOK_CFLOAT;
+        tok = TOK_CBF16;
         tokc.f = tcc_bf16_bits_to_float(tcc_double_to_bf16_bits(d));
       }
       else if (t == 'L')
@@ -6812,13 +6820,11 @@ static void parse_number(const char *p)
            (the same formats on Arm) */
         if (ch == '1' && p[0] == '6')
         {
-          /* _Float16 literal: the value rounded to binary16.  It stays a float
-             constant -- the type a half is converted to in an expression -- so
-             only its value is the half's (sizeof of such a literal is 4). */
+          /* _Float16 literal: the value rounded to binary16 */
           p++;
           ch = *p++;
-          tok = TOK_CFLOAT;
-          tokc.f = tcc_half_bits_to_float(tcc_float_to_half_bits(strtof(token_buf, NULL)));
+          tok = TOK_CHALF;
+          tokc.f = tcc_half_bits_to_float(tcc_double_to_half_bits(strtod(token_buf, NULL)));
         }
         else if (ch == '3' && p[0] == '2')
         {
@@ -6891,12 +6897,10 @@ static void parse_number(const char *p)
       }
       else if (t == 'B' && toup(p[0]) == 'F' && p[1] == '1' && p[2] == '6')
       {
-        /* bf16 literal: the value rounded to bfloat16.  It stays a float
-           constant -- the type a bf16 is converted to in an expression --
-           so only its value is the bf16's (sizeof of such a literal is 4). */
+        /* __bf16 literal: the value rounded to bfloat16 */
         p += 3;
         ch = *p++;
-        tok = TOK_CFLOAT;
+        tok = TOK_CBF16;
         tokc.f = tcc_bf16_bits_to_float(tcc_double_to_bf16_bits(strtod(token_buf, NULL)));
       }
       else
@@ -6923,7 +6927,7 @@ static void parse_number(const char *p)
             {
               p++;
               ch = *p++;
-              tokc.f = tcc_half_bits_to_float(tcc_float_to_half_bits(strtof(token_buf, NULL)));
+              tokc.f = tcc_half_bits_to_float(tcc_double_to_half_bits(strtod(token_buf, NULL)));
             }
             else
               tokc.f = strtof(token_buf, NULL);
@@ -6943,7 +6947,7 @@ static void parse_number(const char *p)
             tok = TOK_CDOUBLE_I;
           }
         }
-        else if (tok == TOK_CFLOAT)
+        else if (tok == TOK_CFLOAT || tok == TOK_CHALF || tok == TOK_CBF16)
           tok = TOK_CFLOAT_I;
         else if (tok == TOK_CLDOUBLE)
           tok = TOK_CLDOUBLE_I;

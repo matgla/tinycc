@@ -441,7 +441,7 @@ static void yasc_const_float_decl(CType *type, int v, int exported)
     type_to_str(b1, sizeof b1, &et, NULL);
     type_to_str(b2, sizeof b2, &dt, NULL);
     tcc_error("'constexpr' constant '%s': its value is a '%s', not '%s' (C reads the spelling: write the type's "
-              "suffix, f or L, or the type's own constants)",
+              "suffix, f, L, f16 or bf16, or the type's own constants)",
               n, b1, b2);
   }
 
@@ -781,7 +781,8 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
     yasc_const_aggr_decl(type, v, exported);
     return;
   }
-  if ((bt == VT_FLOAT || bt == VT_DOUBLE || bt == VT_LDOUBLE) && !(type->t & (VT_ARRAY | VT_BITFIELD)))
+  if ((bt == VT_FLOAT || bt == VT_DOUBLE || bt == VT_LDOUBLE || bt == VT_HALF || bt == VT_BF16) &&
+      !(type->t & (VT_ARRAY | VT_BITFIELD)))
   {
     yasc_const_float_decl(type, v, exported);
     return;
@@ -790,13 +791,6 @@ void yasc_const_decl(CType *type, int v, int l, int exported)
   {
     tcc_error("'constexpr' constant '%s': a complex constant is a floating one (float, double or long double "
               "_Complex)",
-              get_tok_str(v, NULL));
-    return;
-  }
-  if (bt == VT_HALF || bt == VT_BF16)
-  {
-    /* C reads `1.5f16` as a float: no macro has the type */
-    tcc_error("'constexpr' constant '%s': a _Float16 or __bf16 has no constant of its own, write a float one",
               get_tok_str(v, NULL));
     return;
   }
@@ -1281,6 +1275,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CCHAR16:
         case TOK_CFLOAT:
         case TOK_CFLOAT_I:
+        case TOK_CHALF:
+        case TOK_CBF16:
         case TOK_CINT_I:
         case TOK_CUINT_I:
         case TOK_LINENUM:

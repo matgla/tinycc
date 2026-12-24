@@ -5549,6 +5549,8 @@ static void yasc_ymi_tokens(YBuf *strings, uint32_t *nb_strings, YBuf *words, ui
       break;
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
+    case TOK_CHALF:
+    case TOK_CBF16:
       yb_u32(words, (uint32_t)cv.tab[0]), count++;
       break;
 #if LONG_SIZE == 8
@@ -5993,6 +5995,11 @@ static void yasc_c_token(CString *cs, int t, CValue *cv)
   case TOK_CFLOAT:
     snprintf(num, sizeof num, "%.9g", (double)cv->f);
     suffix = "f";
+    break;
+  case TOK_CHALF:
+  case TOK_CBF16:
+    snprintf(num, sizeof num, "%.9g", (double)cv->f);
+    suffix = t == TOK_CHALF ? "f16" : "bf16";
     break;
   case TOK_CDOUBLE:
     snprintf(num, sizeof num, "%.17g", cv->d);
@@ -8030,6 +8037,8 @@ static TokenString *yr_tokens(YRead *r, int *ids, uint32_t nb_ids)
     }
     case TOK_CFLOAT:
     case TOK_CFLOAT_I:
+    case TOK_CHALF:
+    case TOK_CBF16:
       cv.tab[0] = yr_u32(r);
       break;
 #if LONG_SIZE == 8

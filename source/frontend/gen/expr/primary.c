@@ -339,6 +339,18 @@ tok_next:
   case TOK_CFLOAT:
     t = VT_FLOAT;
     goto push_tokc;
+  case TOK_CHALF:
+  case TOK_CBF16:
+  {
+    const int half = tok == TOK_CHALF ? VT_HALF : VT_BF16;
+    type.t = VT_FLOAT;
+    vsetc(&type, VT_CONST, &tokc);
+    next();
+    type.t = half;
+    type.ref = NULL;
+    gen_cast(&type);
+    break;
+  }
   case TOK_CDOUBLE:
     t = VT_DOUBLE;
     goto push_tokc;

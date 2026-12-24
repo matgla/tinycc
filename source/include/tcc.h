@@ -3980,7 +3980,11 @@ static inline int bitint_literal_width(uint64_t v, int uns)
 #define TOK_CLLONG_I 0xdb
 #define TOK_CULLONG_I 0xdc
 
-#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CULLONG_I)
+/* _Float16 and __bf16 constants: the rounded value, as a float in tokc.f */
+#define TOK_CHALF 0xdd
+#define TOK_CBF16 0xde
+
+#define TOK_HAS_VALUE(t) (t >= TOK_CCHAR && t <= TOK_CBF16)
 #define TOK_IS_STR(t) ((t) == TOK_STR || (t) == TOK_LSTR || (t) == TOK_STR16 || (t) == TOK_STR32)
 
 #define TOK_EOF (-1)    /* end of file */

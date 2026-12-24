@@ -2834,6 +2834,7 @@ TEST_FILES = [
     ("bug_asm_big_endian_bitfield_output.c", 0),
     ("bug_overaligned_compound_literal.c", 0),
     ("bug_bf16_type.c", 0),                 # bf16-type.md
+    ("bug_half_literal_type.c", 0),
     ("bug_int64_to_bf16_rounding.c", 0),    # int64-to-bf16-rounds-twice.md
     ("bug_bitint_up_to_64.c", 0),           # bitint-up-to-64.md
     ("bug_bitint_wide.c", 0),               # wide _BitInt regression

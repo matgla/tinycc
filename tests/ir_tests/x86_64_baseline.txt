@@ -1,7 +1,7 @@
 # Tests passing on x86_64 (scripts/x86_64_gate.py --update).  Generated;
 # the gate fails when one of them stops passing.
 # exclusions: 61
-# passing: 19785
+# passing: 19789
 test_gcc_torture_ir.py::test_gcc_compile_ir[103818-O0]
 test_gcc_torture_ir.py::test_gcc_compile_ir[103818-O1]
 test_gcc_torture_ir.py::test_gcc_compile_ir[103818-O2]
@@ -16748,6 +16748,10 @@ test_qemu.py::test_qemu_execution[bug_half_float_types-O0]
 test_qemu.py::test_qemu_execution[bug_half_float_types-O1]
 test_qemu.py::test_qemu_execution[bug_half_float_types-O2]
 test_qemu.py::test_qemu_execution[bug_half_float_types-Os]
+test_qemu.py::test_qemu_execution[bug_half_literal_type-O0]
+test_qemu.py::test_qemu_execution[bug_half_literal_type-O1]
+test_qemu.py::test_qemu_execution[bug_half_literal_type-O2]
+test_qemu.py::test_qemu_execution[bug_half_literal_type-Os]
 test_qemu.py::test_qemu_execution[bug_half_round_carry_into_exponent-O0]
 test_qemu.py::test_qemu_execution[bug_half_round_carry_into_exponent-O1]
 test_qemu.py::test_qemu_execution[bug_half_round_carry_into_exponent-O2]

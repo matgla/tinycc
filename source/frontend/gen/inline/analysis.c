@@ -1592,7 +1592,8 @@ void inline_scan_body_features(TokenString *func_str, int *has_addr_of_label, in
       int is_logical_and =
           (prev2_tok_val >= TOK_UIDENT || prev2_tok_val == TOK_PPNUM || prev2_tok_val == TOK_CINT ||
            prev2_tok_val == TOK_CUINT || prev2_tok_val == TOK_CCHAR || prev2_tok_val == TOK_LCHAR || prev2_tok_val == TOK_CCHAR16 ||
-           prev2_tok_val == TOK_CFLOAT || prev2_tok_val == TOK_CDOUBLE || prev2_tok_val == TOK_CLDOUBLE ||
+           prev2_tok_val == TOK_CFLOAT || prev2_tok_val == TOK_CHALF || prev2_tok_val == TOK_CBF16 ||
+           prev2_tok_val == TOK_CDOUBLE || prev2_tok_val == TOK_CLDOUBLE ||
            prev2_tok_val == TOK_CLLONG || prev2_tok_val == TOK_CULLONG || prev2_tok_val == ']' ||
            (prev2_tok_val == ')' && !last_closed_is_cast));
       if (!is_logical_and)

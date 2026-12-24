@@ -23,7 +23,8 @@ def _cc(tmp_path, body, *flags):
     ("constexpr unsigned _BitInt(4) X = 20;\n", "does not fit"),
     ("constexpr _Bool T = 5;\n", "does not fit"),
     ("constexpr int A = 1.0f;\n", "not an integer"),
-    ("constexpr _Float16 H = 3;\n", "no constant of its own"),
+    ("constexpr _Float16 H = 3;\n", "its value is a 'int', not '_Float16'"),
+    ("constexpr float F = 1.5f16;\n", "its value is a '_Float16', not 'float'"),
     ("constexpr int X = 0xffffffffffffffffULL;\n", "does not fit"),
     ("static ![]int get(void) { return 5; }\nint f(void) { return get() catch 0; }\n", "an error union holds"),
     ("static int f([]!int s) { return s[0]; }\n", "slice of error unions"),
@@ -37,6 +38,12 @@ def _cc(tmp_path, body, *flags):
 def test_refused(tmp_path, body, says):
     proc = _cc(tmp_path, body)
     assert proc.returncode != 0 and says in proc.stderr, proc.stderr
+
+
+def test_half_constants_are_accepted(tmp_path):
+    proc = _cc(tmp_path, "constexpr _Float16 H = 1.5f16;\nconstexpr __bf16 B = 2.0bf16;\n"
+                         "_Static_assert(sizeof(H) == 2 && sizeof(B) == 2, \"size\");\n")
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_storing_an_int_into_an_error_union_is_no_sign_conversion(tmp_path):
