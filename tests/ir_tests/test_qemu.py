@@ -2846,6 +2846,7 @@ TEST_FILES = [
     ("bug_asm_park_two_cycles.c", 0),
     ("bug_asm_ifc.c", 0),
     ("bug_asm_wide_operands.c", 0),
+    ("bug_gv_dup_wide_temp.c", 0),
     ("bug_overaligned_local_slot.c", 0),
     ("1001_mla_fusion_two_def_mul_result.c", 0),
     ("1001_addr_hoist_drops_underalign.c", 0),
