@@ -1376,6 +1376,8 @@ static void gen_function_body(Sym *sym)
   /* -Wlifetime: yasc ownership on the IR as the frontend wrote it, so that
    * what it reports does not depend on -O (lifetime.c) */
   tcc_ir_flow_checks(ir, sym);
+  if (TCC_OPT(tcc_state, optimize) > 0 && (tcc_state->warn_null_dereference & WARN_ON) && !tcc_state->warn_none)
+    tcc_ir_null_deref_check(ir);
   /* The temps the frontend made that nothing names (a quarter of the Zig
    * kernel's largest function) go before the passes size tables by them. */
   if (TCC_OPT(tcc_state, optimize) > 0)

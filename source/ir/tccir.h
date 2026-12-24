@@ -1095,6 +1095,7 @@ typedef struct TCCIRState
   int *lt_astores; /* [from, to, tok, deref]: `a[i] = v` / `*p = v` (deref) into a pointer that is not maybe,
                       tok the name it starts from (0: none) -- the value must not be null */
   int lt_nb_astores;
+  int nd_lines[16], nd_nlines; /* -Wnull-dereference: the lines (the last 16) said already */
   IRLtSlot *lt_slots;     /* owned items of local structs and arrays */
   int lt_nb_slots;
   IRLtSobj *lt_sobjs;     /* local structs whose values borrow */

@@ -17008,9 +17008,10 @@ int tcc_ir_flow_checks_wanted(void)
 
 /* ------------------------------------------------------------------------ */
 /* -Wnull-dereference: memory read or written at a constant address below
- * 4096 -- null, or a member through null -- after optimisation, which turns a
- * pointer it proved null into such an address.  The second kind of check:
- * on the optimised IR, so -O2 may find what -O0 does not. */
+ * 4096 -- null, or a member through null.  Checked twice: on the IR as the
+ * frontend wrote it, where null plus an offset is still that (folded, it
+ * looks like the MMIO idiom), and after optimisation, which proves more
+ * pointers null.  A line is reported once. */
 
 /* vreg -> the address it holds in the block being walked, when that is a
    null pointer plus an offset (0, &((struct S *)0)->m, ...) */
@@ -17053,8 +17054,7 @@ static int nd_null(TCCIRState *ir, NdMap *m, IROperand op, int64_t *out)
 
 void tcc_ir_null_deref_check(TCCIRState *ir)
 {
-  int total, nlines = 0;
-  int lines[16]; /* reported already: once per line (the last 16) */
+  int total;
   NdMap m;
   IRCFG *cfg = tcc_ir_cfg_build(ir);
   if (!cfg)
@@ -17133,11 +17133,11 @@ void tcc_ir_null_deref_check(TCCIRState *ir)
         int seen = 0;
         if (!known || addr < 0 || addr >= 4096)
           continue;
-        for (int l = 0; l < nlines && l < 16; l++)
-          seen |= lines[l] == (int)q->line_num;
+        for (int l = 0; l < ir->nd_nlines && l < 16; l++)
+          seen |= ir->nd_lines[l] == (int)q->line_num;
         if (seen)
           continue;
-        lines[nlines++ % 16] = q->line_num;
+        ir->nd_lines[ir->nd_nlines++ % 16] = q->line_num;
         tcc_warning_c(warn_null_dereference)("%i:a null pointer is dereferenced", q->line_num);
         break;
       }

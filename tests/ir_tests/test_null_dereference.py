@@ -1,7 +1,7 @@
 """-Wnull-dereference: a dereference the compiler proves to be of null.
 
-The second kind of check: it runs after optimisation, on what the optimizer
-proved, so -O2 may find what -O0 does not.  A memory access at address 0, or
+It runs on the IR as written and again after optimisation, on what the
+optimizer proved, so -O2 may find what -O0 does not.  A memory access at address 0, or
 through a value known to be null plus a constant offset (a member through
 null), is reported once per line.  A literal non-zero address is the MMIO
 idiom (`*(volatile T *)0x40`) and is left alone; a pointer null on only some
@@ -40,9 +40,12 @@ def test_everywhere(tmp_path, opt):
     assert _lines(_run(tmp_path, body, "-Wnull-dereference", opt)) == [4, 8]
 
 
-def test_member_through_null_at_o0(tmp_path):
-    body = "int f(void)\n{\n  struct S *s = 0;\n  return s->b;\n}\n"
-    assert _lines(_run(tmp_path, body, "-Wnull-dereference", "-O0")) == [4]
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_offset_from_null(tmp_path, opt):
+    """null + 4 folds to 4, which alone looks like the MMIO idiom"""
+    body = ("int f(void)\n{\n  struct S *s = 0;\n  return s->b;\n}\nint g(void)\n{\n  int *p = 0;\n  return p[1];\n}\n"
+            "int h(void)\n{\n  volatile int *r = (volatile int *)0x40;\n  return r[1];\n}\n")
+    assert _lines(_run(tmp_path, body, "-Wnull-dereference", opt)) == [4, 9]
 
 
 @pytest.mark.parametrize("opt", ["-O1", "-O2"])
