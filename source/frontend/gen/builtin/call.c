@@ -155,6 +155,8 @@ ST_FUNC int gen_vfp_ret_transfer(const SValue *ptr, int words, int load)
  * stream to ir_idx_before_args if no params were emitted yet. */
 void nop_or_rollback_call_params(int call_id, int ir_idx_before_first_param, int ir_idx_before_args)
 {
+  if (!tcc_state->ir)
+    return;
   if (ir_idx_before_first_param >= 0)
   {
     int current_end = tcc_state->ir->next_instruction_index;
@@ -181,6 +183,8 @@ void nop_or_rollback_call_params(int call_id, int ir_idx_before_first_param, int
 static __attribute__((noinline)) void funcall_drop_folded_call(int call_id, int ir_idx_before_first_param,
                                                               int ir_idx_before_args, int sret_param_idx)
 {
+  if (!tcc_state->ir)
+    return;
   if (sret_param_idx >= 0 && sret_param_idx < tcc_state->ir->next_instruction_index &&
       tcc_state->ir->compact_instructions[sret_param_idx].op == TCCIR_OP_FUNCPARAMVAL)
     tcc_state->ir->compact_instructions[sret_param_idx].op = TCCIR_OP_NOP;
