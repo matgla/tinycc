@@ -31,7 +31,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [-Wlifetime: &y given to an inlined callee's owned out-parameter is a false 'address goes where it may be written' error at -O1 up](lifetime-inlined-out-param-address-untracked.md) (-O1 up)
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
-- [-Wtautological-compare misses `n + __real__ z == n + __real__ z` (a __real__/__imag__/__extension__ operand after a binary operator)](self-comparison-missed-after-real-imag-extension.md) (every level (front end))
 - [x86_64 asm: "+m"(*p) with p in a clobbered register is refused ("could not be satisfied") when the free registers hold live values](x86-asm-mem-operand-address-reg-refused-when-free-regs-hold-live-values.md) (-O0 (rw4.c); -O1 up with more live values (rw1.c))
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 

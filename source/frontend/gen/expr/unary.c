@@ -1583,7 +1583,8 @@ ST_FUNC HOT void unary(void)
     if (t0 < TOK_UIDENT ? !TOK_HAS_VALUE(t0) : uv_ident != t0)
     {
       if (t0 == TOK_SIZEOF || t0 == TOK_ALIGNOF1 || t0 == TOK_ALIGNOF2 || t0 == TOK_ALIGNOF3 || t0 == TOK_GENERIC ||
-          t0 == TOK_LAND || t0 == TOK_builtin_constant_p || t0 == TOK_builtin_types_compatible_p)
+          t0 == TOK_LAND || t0 == TOK_builtin_constant_p || t0 == TOK_builtin_types_compatible_p ||
+          t0 == TOK_REAL || t0 == TOK_REAL_GCC || t0 == TOK_IMAG || t0 == TOK_IMAG_GCC || t0 == TOK_EXTENSION)
         uv_last = UV_VALUE;
       else
         uv_effects++, uv_last = UV_EFFECT;
