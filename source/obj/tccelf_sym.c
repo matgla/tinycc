@@ -885,6 +885,11 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size, int info, 
     else
     {
       esym->st_other = other;
+      /* one strong reference keeps the symbol strong; the first one asks the archives again */
+      if (shndx == SHN_UNDEF && sym_bind == STB_WEAK && ELFW(ST_BIND)(esym->st_info) == STB_GLOBAL)
+        sym_bind = STB_GLOBAL;
+      else if (shndx == SHN_UNDEF && sym_bind == STB_GLOBAL && ELFW(ST_BIND)(esym->st_info) == STB_WEAK)
+        s1->new_undef_sym = 1;
     do_patch:
       esym->st_info = ELFW(ST_INFO)(sym_bind, sym_type);
       esym->st_shndx = shndx;

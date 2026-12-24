@@ -30,6 +30,12 @@
 #define LDTOK_NAME 256
 #define LDTOK_NUM 257
 #define LDTOK_STRING 258
+#define LDTOK_LE 259
+#define LDTOK_GE 260
+#define LDTOK_EQ 261
+#define LDTOK_NE 262
+#define LDTOK_LAND 263
+#define LDTOK_LOR 264
 
 /* Parser state */
 typedef struct LDParser
@@ -62,6 +68,7 @@ typedef struct LDParser
                             or one the script has not assigned yet */
   int expr_reads_self;   /* ... or the symbol being assigned (assign_idx) */
   int assign_idx;
+  int final;       /* layout is done: symbols and LOADADDR() have their addresses */
   CString *rec;    /* collects the text of the tokens consumed, if set */
   int dot_section; /* between output sections: the one '.' follows, -1 once
                       '.' was set to an absolute address */
@@ -305,6 +312,23 @@ static int ld_lex_token(LDParser *p)
   p->tok_buf[1] = '\0';
 
   /* Check for multi-character operators */
+  {
+    static const struct { char c1, c2; short tok; } pairs[] = {
+        {'<', '=', LDTOK_LE}, {'>', '=', LDTOK_GE},   {'=', '=', LDTOK_EQ},
+        {'!', '=', LDTOK_NE}, {'&', '&', LDTOK_LAND}, {'|', '|', LDTOK_LOR},
+    };
+    int c2 = ld_getc(p);
+    int i;
+    for (i = 0; i < (int)(sizeof pairs / sizeof pairs[0]); i++)
+      if (c == pairs[i].c1 && c2 == pairs[i].c2)
+      {
+        p->tok_buf[1] = c2;
+        p->tok_buf[2] = '\0';
+        p->tok = pairs[i].tok;
+        return p->tok;
+      }
+    ld_ungetc(p, c2);
+  }
   if (c == '>')
   {
     int c2 = ld_getc(p);
@@ -409,7 +433,29 @@ static void ld_free_patterns(LDOutputSection *os)
 
 static addr_t ld_parse_expr(LDParser *p);
 
-static addr_t ld_parse_or(LDParser *p);
+static addr_t ld_parse_cond(LDParser *p);
+
+static int ld_parse_assert(LDParser *p, LDOutputSection *os, addr_t *val);
+
+/* An ASSERT may also read a symbol an input object defines. */
+static addr_t ld_final_symbol_value(LDParser *p, const LDSymbol *sym)
+{
+  TCCState *s1 = p->s1;
+  int sym_idx;
+  if (sym->defined)
+    return sym->value;
+  sym_idx = find_elf_sym(s1->symtab, sym->name);
+  if (sym_idx)
+  {
+    const ElfW(Sym) *esym = &((ElfW(Sym) *)s1->symtab->data)[sym_idx];
+    if (esym->st_shndx == SHN_ABS)
+      return esym->st_value;
+    if (esym->st_shndx != SHN_UNDEF && esym->st_shndx < SHN_LORESERVE)
+      return s1->sections[esym->st_shndx]->sh_addr + esym->st_value;
+  }
+  tcc_error_noabort("linker script: undefined symbol '%s' in ASSERT", sym->name);
+  return 0;
+}
 
 static addr_t ld_parse_primary(LDParser *p)
 {
@@ -438,16 +484,16 @@ static addr_t ld_parse_primary(LDParser *p)
       addr_t base = p->ld->location_counter;
       ld_next_token(p);
       ld_expect(p, '(');
-      /* ld_parse_or, not ld_parse_expr: a nested expression must not reset
+      /* ld_parse_cond, not ld_parse_expr: a nested expression must not reset
          the enclosing expression's LOADADDR / '.' state. */
-      align = ld_parse_or(p);
+      align = ld_parse_cond(p);
       if (p->expr_coef)
         p->expr_loadaddr_nonlinear = 1;
       if (p->tok == ',')
       {
         base = align;
         ld_next_token(p);
-        align = ld_parse_or(p);
+        align = ld_parse_cond(p);
         if (p->expr_coef)
           p->expr_loadaddr_nonlinear = 1;
       }
@@ -526,6 +572,17 @@ static addr_t ld_parse_primary(LDParser *p)
       /* LOADADDR is resolved after layout: 0 here, coefficient 1. */
       val = 0;
       coef = 1;
+      if (p->final)
+      {
+        coef = 0;
+        if (p->expr_loadaddr_section_idx >= 0)
+          val = p->ld->output_section_loadaddrs[p->expr_loadaddr_section_idx];
+      }
+    }
+    else if (!strcmp(p->tok_buf, "ASSERT"))
+    {
+      ld_parse_assert(p, NULL, &val);
+      coef = p->expr_coef;
     }
     else if (!strcmp(p->tok_buf, "DEFINED"))
     {
@@ -551,7 +608,9 @@ static addr_t ld_parse_primary(LDParser *p)
         if (!ref->defined || ref->section_idx >= 0 || ref->expr)
           p->expr_reads_layout = 1;
       }
-      if (idx >= 0 && p->ld->symbols[idx].defined)
+      if (p->final && idx >= 0)
+        val = ld_final_symbol_value(p, &p->ld->symbols[idx]);
+      else if (idx >= 0 && p->ld->symbols[idx].defined)
       {
         LDSymbol *sym = &p->ld->symbols[idx];
         val = sym->value;
@@ -573,10 +632,10 @@ static addr_t ld_parse_primary(LDParser *p)
   }
   else if (p->tok == '(')
   {
-    /* ld_parse_or, not ld_parse_expr: a nested expression must not reset
+    /* ld_parse_cond, not ld_parse_expr: a nested expression must not reset
        what the enclosing one has seen (`LOADADDR(.x) + (4)`). */
     ld_next_token(p);
-    val = ld_parse_or(p);
+    val = ld_parse_cond(p);
     coef = p->expr_coef;
     ld_expect(p, ')');
   }
@@ -698,14 +757,50 @@ static addr_t ld_parse_shift(LDParser *p)
   return val;
 }
 
-static addr_t ld_parse_and(LDParser *p)
+static addr_t ld_parse_relational(LDParser *p)
 {
   addr_t val = ld_parse_shift(p);
+  addr_t coef = p->expr_coef;
+  while (p->tok == LDTOK_LE || p->tok == LDTOK_GE || p->tok == '<' || p->tok == '>')
+  {
+    int op = p->tok;
+    addr_t val2;
+    ld_next_token(p);
+    val2 = ld_parse_shift(p);
+    val = op == LDTOK_LE ? val <= val2 : op == LDTOK_GE ? val >= val2 : op == '<' ? val < val2 : val > val2;
+    ld_expr_nonlinear_if(p, coef, p->expr_coef);
+    coef = 0;
+  }
+  p->expr_coef = coef;
+  return val;
+}
+
+static addr_t ld_parse_equality(LDParser *p)
+{
+  addr_t val = ld_parse_relational(p);
+  addr_t coef = p->expr_coef;
+  while (p->tok == LDTOK_EQ || p->tok == LDTOK_NE)
+  {
+    int op = p->tok;
+    addr_t val2;
+    ld_next_token(p);
+    val2 = ld_parse_relational(p);
+    val = (val == val2) == (op == LDTOK_EQ);
+    ld_expr_nonlinear_if(p, coef, p->expr_coef);
+    coef = 0;
+  }
+  p->expr_coef = coef;
+  return val;
+}
+
+static addr_t ld_parse_and(LDParser *p)
+{
+  addr_t val = ld_parse_equality(p);
   addr_t coef = p->expr_coef;
   while (p->tok == '&')
   {
     ld_next_token(p);
-    val &= ld_parse_shift(p);
+    val &= ld_parse_equality(p);
     ld_expr_nonlinear_if(p, coef, p->expr_coef);
     coef = 0;
   }
@@ -743,6 +838,58 @@ static addr_t ld_parse_or(LDParser *p)
   return val;
 }
 
+static addr_t ld_parse_land(LDParser *p)
+{
+  addr_t val = ld_parse_or(p);
+  addr_t coef = p->expr_coef;
+  while (p->tok == LDTOK_LAND)
+  {
+    addr_t val2;
+    ld_next_token(p);
+    val2 = ld_parse_or(p);
+    val = val && val2;
+    ld_expr_nonlinear_if(p, coef, p->expr_coef);
+    coef = 0;
+  }
+  p->expr_coef = coef;
+  return val;
+}
+
+static addr_t ld_parse_lor(LDParser *p)
+{
+  addr_t val = ld_parse_land(p);
+  addr_t coef = p->expr_coef;
+  while (p->tok == LDTOK_LOR)
+  {
+    addr_t val2;
+    ld_next_token(p);
+    val2 = ld_parse_land(p);
+    val = val || val2;
+    ld_expr_nonlinear_if(p, coef, p->expr_coef);
+    coef = 0;
+  }
+  p->expr_coef = coef;
+  return val;
+}
+
+static addr_t ld_parse_cond(LDParser *p)
+{
+  addr_t val = ld_parse_lor(p), yes, no;
+  addr_t yes_coef;
+  if (p->tok != '?')
+    return val;
+  if (p->expr_coef)
+    p->expr_loadaddr_nonlinear = 1;
+  ld_next_token(p);
+  yes = ld_parse_cond(p);
+  yes_coef = p->expr_coef;
+  ld_expect(p, ':');
+  no = ld_parse_cond(p);
+  if (val)
+    p->expr_coef = yes_coef;
+  return val ? yes : no;
+}
+
 static addr_t ld_parse_expr(LDParser *p)
 {
   p->expr_has_loadaddr = 0;
@@ -753,7 +900,7 @@ static addr_t ld_parse_expr(LDParser *p)
   p->expr_reads_self = 0;
   p->expr_coef = 0;
   p->expr_loadaddr_nonlinear = 0;
-  return ld_parse_or(p);
+  return ld_parse_cond(p);
 }
 
 /* `sym = <expr holding LOADADDR(x)>`: keep x and the expression's value
@@ -804,7 +951,7 @@ static int ld_parse_symbol_value(LDParser *p, int idx, LDOutputSection *os)
      `size = stop - start`, `size = . - start`) has no value yet: keep it for
      ld_script_eval_deferred.  One that reads the symbol's own previous value
      cannot be evaluated a second time. */
-  if (p->expr_reads_layout && !p->expr_reads_self)
+  if ((p->expr_reads_layout || (os && p->expr_uses_dot)) && !p->expr_reads_self)
   {
     cstr_ccat(&text, 0);
     sym->expr = tcc_strdup(text.data);
@@ -821,6 +968,7 @@ static int ld_parse_symbol_value(LDParser *p, int idx, LDOutputSection *os)
        evaluated after layout wants the offset of '.' itself. */
     sym->section_offset = (sym->expr ? p->ld->location_counter : val) - os->start_lc;
     sym->patterns_before = os->nb_patterns;
+    sym->dots_before = os->nb_dots;
   }
   sym->defined = 1;
   return 0;
@@ -853,6 +1001,185 @@ static int ld_parse_provide(LDParser *p, LDOutputSection *os)
   return 0;
 }
 
+/* A parser over a kept expression, '.' being dot. */
+static void ld_parser_on_text(LDParser *p, TCCState *s1, LDScript *ld, const char *text, addr_t dot)
+{
+  memset(p, 0, sizeof(*p));
+  p->s1 = s1;
+  p->ld = ld;
+  p->fd = -1;
+  p->str = text;
+  p->cc = p->cc2 = -1;
+  p->assign_idx = -1;
+  ld->location_counter = dot;
+  ld_next_token(p);
+}
+
+/* The right side of `. = expr`, the '=' consumed.  Returns its value while the script is parsed. */
+static addr_t ld_parse_dot_value(LDParser *p, LDOutputSection *os, int outside)
+{
+  LDDotAssign *d;
+  CString text;
+  addr_t val;
+
+  cstr_new(&text);
+  p->rec = &text;
+  val = ld_parse_expr(p);
+  p->rec = NULL;
+  if (os && (!outside || p->expr_uses_dot))
+  {
+    cstr_ccat(&text, 0);
+    if (os->nb_dots == os->dots_capacity)
+    {
+      os->dots_capacity = os->dots_capacity ? os->dots_capacity * 2 : 4;
+      os->dots = tcc_realloc(os->dots, os->dots_capacity * sizeof(*os->dots));
+    }
+    d = &os->dots[os->nb_dots++];
+    memset(d, 0, sizeof(*d));
+    d->expr = tcc_strdup(text.data);
+    d->patterns_before = os->nb_patterns;
+    d->outside = outside;
+    d->reads_layout = p->expr_reads_layout;
+    if (!outside)
+      os->nb_dots_inside = os->nb_dots;
+  }
+  cstr_free(&text);
+  return val;
+}
+
+/* `ASSERT(expr, "message")`, the keyword being the current token: keep it for ld_script_check_asserts. */
+static int ld_parse_assert(LDParser *p, LDOutputSection *os, addr_t *val)
+{
+  TCCState *s1 = p->s1;
+  LDScript *ld = p->ld;
+  CString text, *outer = p->rec;
+  LDAssert *a;
+
+  p->rec = NULL;
+  ld_next_token(p);
+  ld_expect(p, '(');
+  cstr_new(&text);
+  p->rec = &text;
+  *val = ld_parse_cond(p);
+  p->rec = NULL;
+  cstr_ccat(&text, 0);
+  if (p->tok == ',')
+    ld_next_token(p);
+  if (p->tok != LDTOK_STRING)
+  {
+    cstr_free(&text);
+    return tcc_error_noabort("linker script: expected a message string in ASSERT");
+  }
+  if (ld->nb_asserts == ld->asserts_capacity)
+  {
+    ld->asserts_capacity = ld->asserts_capacity ? ld->asserts_capacity * 2 : 4;
+    ld->asserts = tcc_realloc(ld->asserts, ld->asserts_capacity * sizeof(*ld->asserts));
+  }
+  a = &ld->asserts[ld->nb_asserts++];
+  memset(a, 0, sizeof(*a));
+  a->expr = tcc_strdup(text.data);
+  a->message = tcc_strdup(p->tok_buf);
+  a->section_idx = os ? (int)(os - ld->output_sections) : -1;
+  a->patterns_before = os ? os->nb_patterns : 0;
+  a->dots_before = os ? os->nb_dots : 0;
+  a->dot = ld->location_counter;
+  ld_next_token(p);
+  ld_expect(p, ')');
+  /* the enclosing expression, evaluated again after layout, keeps only the value's text */
+  if (outer)
+  {
+    cstr_cat(outer, "( ", 2);
+    cstr_cat(outer, text.data, -1);
+    cstr_cat(outer, ") ", 2);
+  }
+  p->rec = outer;
+  cstr_free(&text);
+  return 0;
+}
+
+static int ld_parse_assert_statement(LDParser *p, LDOutputSection *os)
+{
+  addr_t val;
+  if (ld_parse_assert(p, os, &val))
+    return -1;
+  if (p->tok == ';')
+    ld_next_token(p);
+  return 0;
+}
+
+void ld_script_check_asserts(TCCState *s1, LDScript *ld)
+{
+  LDParser parser;
+  int i;
+  for (i = 0; i < ld->nb_asserts; i++)
+  {
+    LDAssert *a = &ld->asserts[i];
+    addr_t dot = a->dot;
+    if (a->section_idx >= 0)
+      dot = ld_script_dot_at(s1, ld, a->section_idx, a->patterns_before, a->dots_before);
+    ld_parser_on_text(&parser, s1, ld, a->expr, dot);
+    parser.final = 1;
+    if (!ld_parse_expr(&parser))
+      tcc_error_noabort("linker script: %s", a->message);
+  }
+}
+
+/* The end of what the first `patterns` input statements of os_idx placed, 0 if nothing.  data_offset, not
+ * sh_size: layout pads sh_size to the alignment, and __init_array_end counted the pad as one more entry. */
+static addr_t ld_inputs_end(TCCState *s1, int os_idx, int patterns)
+{
+  addr_t end = 0;
+  int k;
+  for (k = 1; patterns > 0 && k < s1->nb_sections; k++)
+  {
+    Section *in = s1->sections[k];
+    int pat = -1;
+    if (!in->sh_addr || !(in->sh_flags & SHF_ALLOC))
+      continue;
+    if (ld_find_output_section(s1->ld_script, in->name, &pat) == os_idx && pat >= 0 && pat < patterns &&
+        in->sh_addr + in->data_offset > end)
+      end = in->sh_addr + in->data_offset;
+  }
+  return end;
+}
+
+addr_t ld_script_dot_at(TCCState *s1, LDScript *ld, int os_idx, int patterns, int dots)
+{
+  LDOutputSection *os = &ld->output_sections[os_idx];
+  LDParser parser;
+  addr_t dot = os->start_vma, end;
+  int i, j;
+
+  for (i = 0; i < dots; i++)
+  {
+    LDDotAssign *d = &os->dots[i];
+    if (!d->done)
+    {
+      addr_t val;
+      end = ld_inputs_end(s1, os_idx, d->patterns_before);
+      if (end > dot)
+        dot = end;
+      /* `. = start + 0x100`: the symbols set on the way here take their addresses first */
+      for (j = 0; d->reads_layout && j < ld->nb_symbols; j++)
+      {
+        LDSymbol *sym = &ld->symbols[j];
+        if (sym->section_idx == os_idx && sym->dots_before <= i && sym->patterns_before <= d->patterns_before)
+          sym->value = ld_script_dot_at(s1, ld, os_idx, sym->patterns_before, sym->dots_before);
+      }
+      ld_parser_on_text(&parser, s1, ld, d->expr, dot);
+      val = ld_parse_expr(&parser);
+      /* inside a section a plain number counts from its start; '.' never moves backwards */
+      if (!parser.expr_uses_dot && val < os->start_vma)
+        val += os->start_vma;
+      d->value = val > dot ? val : dot;
+      d->done = 1;
+    }
+    dot = d->value;
+  }
+  end = ld_inputs_end(s1, os_idx, patterns);
+  return end > dot ? end : dot;
+}
+
 /* Evaluate the assignments over symbols that layout placed, now that those
  * have their addresses.  One may name another assigned further down the
  * script, so repeat until nothing changes; a cycle ends with the bound. */
@@ -872,15 +1199,7 @@ void ld_script_eval_deferred(TCCState *s1, LDScript *ld)
       addr_t val;
       if (!sym->expr)
         continue;
-      memset(&parser, 0, sizeof(parser));
-      parser.s1 = s1;
-      parser.ld = ld;
-      parser.fd = -1;
-      parser.str = sym->expr;
-      parser.cc = parser.cc2 = -1;
-      parser.assign_idx = -1;
-      ld->location_counter = sym->dot;
-      ld_next_token(&parser);
+      ld_parser_on_text(&parser, s1, ld, sym->expr, sym->dot);
       val = ld_parse_expr(&parser);
       if (sym->has_loadaddr)
       {
@@ -1196,7 +1515,7 @@ static int ld_parse_output_section_contents(LDParser *p, LDOutputSection *os)
             continue;
           }
         }
-        p->ld->location_counter = ld_parse_expr(p);
+        p->ld->location_counter = ld_parse_dot_value(p, os, 0);
         /* Track relative offset from section start */
         os->current_offset = p->ld->location_counter - os->start_lc;
         if (p->tok == ';')
@@ -1215,6 +1534,11 @@ static int ld_parse_output_section_contents(LDParser *p, LDOutputSection *os)
       else if (!strcmp(p->tok_buf, "PROVIDE") || !strcmp(p->tok_buf, "PROVIDE_HIDDEN"))
       {
         if (ld_parse_provide(p, os))
+          return -1;
+      }
+      else if (!strcmp(p->tok_buf, "ASSERT"))
+      {
+        if (ld_parse_assert_statement(p, os))
           return -1;
       }
       else if (strchr(p->tok_buf, '*') || p->tok_buf[0] == '*')
@@ -1382,7 +1706,7 @@ static int ld_parse_sections(LDParser *p)
       {
         /* Location counter assignment at top level */
         ld_next_token(p);
-        p->ld->location_counter = ld_parse_expr(p);
+        p->ld->location_counter = ld_parse_dot_value(p, ld_dot_section(p), 1);
         if (!p->expr_uses_dot)
           p->dot_section = -1;
         if (p->tok == ';')
@@ -1401,6 +1725,11 @@ static int ld_parse_sections(LDParser *p)
     else if (p->tok == LDTOK_NAME && (!strcmp(p->tok_buf, "PROVIDE") || !strcmp(p->tok_buf, "PROVIDE_HIDDEN")))
     {
       if (ld_parse_provide(p, ld_dot_section(p)))
+        return -1;
+    }
+    else if (p->tok == LDTOK_NAME && !strcmp(p->tok_buf, "ASSERT"))
+    {
+      if (ld_parse_assert_statement(p, ld_dot_section(p)))
         return -1;
     }
     else if (p->tok == LDTOK_NAME)
@@ -1473,8 +1802,22 @@ void ld_script_cleanup(LDScript *ld)
   
   /* Free dynamically allocated patterns for each output section */
   for (int i = 0; i < ld->nb_output_sections; i++) {
-    ld_free_patterns(&ld->output_sections[i]);
+    LDOutputSection *os = &ld->output_sections[i];
+    ld_free_patterns(os);
+    for (int d = 0; d < os->nb_dots; d++)
+      tcc_free(os->dots[d].expr);
+    tcc_free(os->dots);
+    os->dots = NULL;
+    os->nb_dots = os->dots_capacity = 0;
   }
+  for (int i = 0; i < ld->nb_asserts; i++)
+  {
+    tcc_free(ld->asserts[i].expr);
+    tcc_free(ld->asserts[i].message);
+  }
+  tcc_free(ld->asserts);
+  ld->asserts = NULL;
+  ld->nb_asserts = ld->asserts_capacity = 0;
   for (int i = 0; i < ld->nb_symbols; i++)
   {
     tcc_free(ld->symbols[i].expr);
@@ -1543,6 +1886,10 @@ int ld_script_parse(TCCState *s1, LDScript *ld, int fd)
       else if (!strcmp(parser.tok_buf, "PROVIDE") || !strcmp(parser.tok_buf, "PROVIDE_HIDDEN"))
       {
         ret = ld_parse_provide(&parser, NULL);
+      }
+      else if (!strcmp(parser.tok_buf, "ASSERT"))
+      {
+        ret = ld_parse_assert_statement(&parser, NULL);
       }
       else
       {

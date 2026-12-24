@@ -914,6 +914,19 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     }
   }
 
+  /* '.' moves count too: the section starts where layout started it and ends at its last '.' */
+  for (j = 0; j < ld->nb_output_sections; j++)
+  {
+    LDOutputSection *os = &ld->output_sections[j];
+    addr_t dot_end;
+    if (!os->placed || !output_section_has_addr[j])
+      continue;
+    output_section_addrs[j] = os->start_vma;
+    dot_end = ld_script_dot_at(s1, ld, j, os->nb_patterns, os->nb_dots_inside);
+    if (dot_end > output_section_vma_end[j])
+      output_section_vma_end[j] = dot_end;
+  }
+
   /* Compute output section load addresses (LMA) */
   if (ld)
   {
@@ -1005,6 +1018,14 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
     }
   }
 
+  for (j = 0; j < ld->nb_output_sections; j++)
+  {
+    int mr = ld->output_sections[j].memory_region_idx;
+    if (ld->output_sections[j].placed && !ld->output_sections[j].has_address && mr >= 0 &&
+        mr < ld->nb_memory_regions && output_section_vma_end[j] > mr_end[mr])
+      mr_end[mr] = output_section_vma_end[j];
+  }
+
   /* For regions with no sections, start from their origin */
   for (i = 0; i < ld->nb_memory_regions; i++)
   {
@@ -1023,12 +1044,15 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
         mr = 0;
       if (mr >= 0 && mr < ld->nb_memory_regions)
       {
-        addr_t al = ld->output_sections[j].align;
+        LDOutputSection *os = &ld->output_sections[j];
+        addr_t al = os->align;
         if (al > 1 && (al & (al - 1)) == 0)
           mr_end[mr] = (mr_end[mr] + al - 1) & ~(al - 1);
         output_section_addrs[j] = mr_end[mr];
         output_section_has_addr[j] = 1;
-        mr_end[mr] += ld->output_sections[j].current_offset;
+        os->start_vma = mr_end[mr];
+        os->placed = 1;
+        mr_end[mr] = ld_script_dot_at(s1, ld, j, os->nb_patterns, os->nb_dots_inside);
       }
     }
   }
@@ -1043,30 +1067,10 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
       addr_t section_addr = output_section_addrs[sym->section_idx];
       if (output_section_has_addr[sym->section_idx])
       {
-        /* Symbol value = section base address + offset within section.  The
-         * offset was taken at parse time, when input sections had no size:
-         * a symbol after input statements (`KEEP(*(.romfs)) __romfs_end__ =
-         * .;`) is at least past the inputs those statements placed --
-         * otherwise __romfs_end__ equalled __romfs_start__. */
+        addr_t dot = ld_script_dot_at(s1, ld, sym->section_idx, sym->patterns_before, sym->dots_before);
         addr_t v = section_addr + sym->section_offset;
-        if (sym->patterns_before > 0)
-        {
-          int k;
-          for (k = 1; k < s1->nb_sections; k++)
-          {
-            Section *in = s1->sections[k];
-            int pat = -1;
-            if (!in->sh_addr || !(in->sh_flags & SHF_ALLOC))
-              continue;
-            /* data_offset, not sh_size: layout pads sh_size to the
-             * section alignment, and an end symbol counting the pad made
-             * __init_array_end one (null) entry long. */
-            if (ld_find_output_section_idx(s1, in->name, &pat) == sym->section_idx && pat >= 0 &&
-                pat < sym->patterns_before && in->sh_addr + in->data_offset > v)
-              v = in->sh_addr + in->data_offset;
-          }
-        }
-        sym->value = v;
+        /* an expression gets '.' here, its value in ld_script_eval_deferred */
+        sym->value = sym->expr || dot > v ? dot : v;
       }
     }
   }
@@ -1148,6 +1152,7 @@ void ld_update_symbol_values(TCCState *s1, LDScript *ld)
       sym->defined = 1;
     }
   }
+  ld_script_check_asserts(s1, ld);
 }
 
 /* Provide a global symbol: only where nobody defined it. A definition of an

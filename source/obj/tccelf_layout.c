@@ -787,6 +787,52 @@ static ElfW(Phdr) * fill_phdr(ElfW(Phdr) * ph, int type, Section *s)
   return ph;
 }
 
+/* Where the next input of output section os_idx, placed by pattern pat, goes: past the '.' moves before it. */
+static addr_t ld_layout_dot_before(TCCState *s1, int os_idx, int pat, addr_t addr, addr_t align_mask)
+{
+  LDOutputSection *os = &s1->ld_script->output_sections[os_idx];
+  addr_t dot;
+  int k = 0;
+  if (!os->placed)
+  {
+    if (os->align > align_mask + 1 && (os->align & (os->align - 1)) == 0)
+      align_mask = os->align - 1;
+    addr = (addr + align_mask) & ~align_mask;
+    os->start_vma = addr;
+    os->placed = 1;
+  }
+  while (k < os->nb_dots_inside && os->dots[k].patterns_before <= pat)
+    k++;
+  if (!k)
+    return addr;
+  dot = ld_script_dot_at(s1, s1->ld_script, os_idx, os->dots[k - 1].patterns_before, k);
+  return dot > addr ? dot : addr;
+}
+
+/* The last input of output section os_idx (-1: none) is placed: keep the room its trailing '.' moves ask for. */
+static void ld_layout_close_section(TCCState *s1, int os_idx, addr_t *addr, int *file_offset, addr_t *file_end,
+                                    ElfW(Phdr) *ph)
+{
+  LDOutputSection *os;
+  addr_t dot;
+  if (os_idx < 0)
+    return;
+  os = &s1->ld_script->output_sections[os_idx];
+  if (!os->nb_dots_inside)
+    return;
+  dot = ld_script_dot_at(s1, s1->ld_script, os_idx, os->nb_patterns, os->nb_dots_inside);
+  if (dot <= *addr)
+    return;
+  if (file_end)
+  {
+    *file_offset += (int)(dot - *addr);
+    *file_end = *file_offset;
+    ph->p_filesz = *file_end - ph->p_offset;
+  }
+  *addr = dot;
+  ph->p_memsz = dot - ph->p_vaddr;
+}
+
 /* Assign sections to segments and decide how are sections laid out when loaded
    in memory. This function also fills corresponding program headers. */
 int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
@@ -909,6 +955,7 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
      its p_filesz ends there, not after the padding before a NOBITS section
      (a page-aligned .bss made 8 bytes of .data 0x1000 bytes of file) */
   addr_t ph_file_end = 0;
+  int cur_os = -1, os_idx, os_pat, after_nobits = 0;
   int explicit_started[LD_MAX_OUTPUT_SECTIONS] = {0};
   if (s1->ld_script && s1->ld_script->nb_memory_regions > 0)
   {
@@ -965,6 +1012,15 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
       if (s->sh_type != SHT_NOBITS)
         file_offset += s->sh_size;
       continue;
+    }
+
+    os_idx = os_pat = -1;
+    if (s1->ld_script && s1->ld_script->nb_output_sections > 0)
+      os_idx = ld_find_output_section_idx(s1, s->name, &os_pat);
+    if (os_idx != cur_os)
+    {
+      ld_layout_close_section(s1, cur_os, &addr, &file_offset, after_nobits ? NULL : &ph_file_end, ph);
+      cur_os = os_idx;
     }
 
     /* Check if this section should be placed in a different memory region */
@@ -1032,10 +1088,13 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
     }
 
     tmp = addr;
+    if (os_idx >= 0)
+      addr = ld_layout_dot_before(s1, os_idx, os_pat, addr, align);
     addr = (addr + align) & ~align;
     file_offset += (int)(addr - tmp);
     s->sh_offset = file_offset;
     s->sh_addr = addr;
+    after_nobits = s->sh_type == SHT_NOBITS;
     /* padding in an array of constructors is a NULL one more of them */
     if (s->sh_type != SHT_INIT_ARRAY && s->sh_type != SHT_FINI_ARRAY && s->sh_type != SHT_PREINIT_ARRAY &&
         strncmp(s->name, ".init_array.", 12) && strncmp(s->name, ".fini_array.", 12))
@@ -1111,6 +1170,8 @@ int layout_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
       ph->p_memsz = addr - ph->p_vaddr;
     }
   }
+
+  ld_layout_close_section(s1, cur_os, &addr, &file_offset, after_nobits ? NULL : &ph_file_end, ph);
 
   /* Fill other headers.  They take the slots after the PT_LOADs -- counted
    * by n, not found through `ph`, which is still NULL when nothing

@@ -37,7 +37,6 @@ Alarms not explained yet: [../plans/queue_gcc_dg.md](../plans/queue_gcc_dg.md).
 - [-Wlifetime `lt_sobj_prepare`: a use after free through `c ? span_of(b1) : span_of(b2)` is missed](lifetime-lt-sobj-prepare-drops-multi-def-ternary.md) (false negative)
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
 - [`-Wnull-dereference` (`tcc_ir_null_deref_check`): `NULL + offset` (`p->b`, `p[1]`) silently disappears](lifetime-null-deref-folded-offset-missed-opt.md) (diagnostics, -O1 up)
-- [`tcc_load_alacarte` extracts static archive members for weak undefined (`STB_WEAK`) symbols](tcc-load-alacarte-pulls-weak-undefs.md) (linker, every level)
 
 ## Open reports — code-size corpus gaps (2026-12-04)
 
@@ -51,8 +50,6 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 - [asm symbol names cannot contain `$` (`.global $g` is rejected)](asm-symbol-name-dollar-rejected.md) (low)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
-- [Linker script: ASSERT(expr, "message") is accepted and never checked](ld-script-assert-ignored.md) (every level (link step))
-- [Linker script: `. = . + N` / `. = ALIGN(n)` after input sections is lost in the symbols that follow](ld-script-dot-advance-after-inputs-lost.md) (every level (link step))
 - [Inline asm operand on a big-endian `scalar_storage_order` bit-field reads and writes the wrong bits](asm-operand-big-endian-bitfield-read-as-little-endian.md) (every level)
 - [x86_64: `asm goto` with an output is refused with `unknown opcode 'b'`](x86-asm-goto-outputs-emit-arm-branch.md) (x86_64)
 - [A block-scope compound literal of an over-aligned type is not aligned to it](compound-literal-over-aligned-type-not-aligned.md) (every level)

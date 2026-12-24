@@ -76,6 +76,17 @@ typedef struct LDSectionPattern
                      0 claims nothing. */
 } LDSectionPattern;
 
+/* `. = expr` in, or right after, an output section: replayed in order once the inputs before it are placed. */
+typedef struct LDDotAssign
+{
+  char *expr;
+  int patterns_before; /* input-section statements before it in the section */
+  int outside;         /* after the closing '}': moves the symbols that follow, reserves nothing */
+  int reads_layout;    /* reads a symbol that layout places */
+  int done;
+  addr_t value; /* '.' after it, valid once done */
+} LDDotAssign;
+
 typedef struct LDOutputSection
 {
   char name[64];
@@ -90,6 +101,12 @@ typedef struct LDOutputSection
   addr_t load_address;        /* AT(lma) in the section header: explicit load address */
   int has_load_address;       /* 1 if load_address is set */
   int noload;                 /* (NOLOAD): occupies memory, no file contents */
+  LDDotAssign *dots;
+  int nb_dots;
+  int dots_capacity;
+  int nb_dots_inside; /* the first ones, up to the closing '}' */
+  addr_t start_vma;   /* where layout started the section, its leading '.' moves not counted */
+  int placed;         /* start_vma is set */
 
   /* Section patterns to include - dynamically allocated */
   LDSectionPattern *patterns;
@@ -115,10 +132,21 @@ typedef struct LDSymbol
                                may name an output section defined later */
   int patterns_before;      /* input-section statements before it in its output
                                section: `KEEP(*(.romfs)) __romfs_end__ = .;` */
+  int dots_before;          /* '.' assignments before it there */
   char *expr;               /* the assigned expression, when it reads a symbol that
                                layout places: evaluated again after layout */
   addr_t dot;               /* '.' at that expression, after layout */
 } LDSymbol;
+
+typedef struct LDAssert
+{
+  char *expr;
+  char *message;
+  int section_idx; /* as in LDSymbol: what '.' is, -1 if absolute */
+  int patterns_before;
+  int dots_before;
+  addr_t dot;
+} LDAssert;
 
 typedef struct LDScript
 {
@@ -137,6 +165,10 @@ typedef struct LDScript
   /* Symbols (PROVIDE, assignments, etc) */
   LDSymbol symbols[LD_MAX_SYMBOLS];
   int nb_symbols;
+
+  LDAssert *asserts;
+  int nb_asserts;
+  int asserts_capacity;
 
   /* Entry point */
   char entry_point[128];
@@ -177,6 +209,12 @@ int ld_script_add_standard_symbols(struct TCCState *s1, LDScript *ld);
 
 /* Evaluate the assignments that had to wait for the layout */
 void ld_script_eval_deferred(struct TCCState *s1, LDScript *ld);
+
+/* '.' in output section os_idx after its first `patterns` input statements and `dots` '.' assignments. */
+addr_t ld_script_dot_at(struct TCCState *s1, LDScript *ld, int os_idx, int patterns, int dots);
+
+/* Check every ASSERT() against the final addresses. */
+void ld_script_check_asserts(struct TCCState *s1, LDScript *ld);
 
 /* Find memory region by name */
 int ld_script_find_memory_region(LDScript *ld, const char *name);
