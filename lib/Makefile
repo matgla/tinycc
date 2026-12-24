@@ -4,7 +4,7 @@
 
 TOP = ..
 include $(TOP)/Makefile
-VPATH = $(TOPSRC)/lib $(TOPSRC)/win32/lib
+VPATH = $(TOPSRC)/lib $(TOPSRC)/win32/lib $(TOPSRC)/lib/fp/soft
 T = $(or $(CROSS_TARGET),$(NATIVE_TARGET),unknown)
 X = $(if $(CROSS_TARGET),$(CROSS_TARGET)-)
 XCFG = $(or $(findstring -win,$T),-unx)
@@ -66,7 +66,7 @@ EXTRA_O = runmain.o bt-exe.o bt-dll.o bt-log.o bcheck.o
 OBJ-i386 = $(I386_O) $(LIN_O)
 # x86_64 (docs/plans/x86_64_target.md): the atomics are upstream's (lock
 # cmpxchg inline asm), yasc.o is the dialect's run time (error_name)
-OBJ-x86_64 = libtcc1.o builtin.o x86_64_aeabi.o x86_64_libgcc.o x86_64_vsum.o va_list.o stdatomic.o atomic.o yasc.o $(LIN_O)
+OBJ-x86_64 = libtcc1.o builtin.o x86_64_aeabi.o x86_64_libgcc.o x86_64_vsum.o va_list.o stdatomic.o atomic.o yasc.o fp16.o bf16.o $(LIN_O)
 OBJ-x86_64-osx = $(X86_64_O) va_list.o $(OSX_O)
 OBJ-i386-win32 = $(I386_O) chkstk.o $(WIN_O)
 OBJ-x86_64-win32 = $(X86_64_O) chkstk.o $(WIN_O)

@@ -37,7 +37,7 @@ Alarms not explained yet: [../plans/queue_gcc_dg.md](../plans/queue_gcc_dg.md).
 Found while recovering the bench code-size corpus (`optdiff.py`). The four type features are a USER DECISION
 (2026-12-04: add them); `__bf16` needs `_Float16` first, wide `_BitInt` needs the up-to-64 one first.
 
-- [x86_64: `_Float16` code does not link, the runtime has no binary16 helpers](half-float-hard-abi-convert-helpers.md) (x86_64, every level)
+- [x86_64: `_Float16` arguments and results travel in integer registers, not in xmm](x86_64-half-float-args-in-integer-registers.md) (x86_64, every level)
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
