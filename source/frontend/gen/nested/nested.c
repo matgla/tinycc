@@ -1138,12 +1138,14 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
        * record it as a non-local goto target. */
       if (prev_tok == TOK_GOTO)
       {
+        int found_nlgoto = 0;
         /* Search parent's local_label_stack for this token */
         Sym *lbl;
         for (lbl = local_label_stack; lbl; lbl = lbl->prev)
         {
           if (lbl->v == t && (lbl->r == LABEL_DECLARED || lbl->r == LABEL_FORWARD || lbl->r == LABEL_DEFINED))
           {
+            found_nlgoto = 1;
             /* Found a matching __label__ in parent - record as non-local goto target */
             if (nf->nb_nlgotos < MAX_NONLOCAL_GOTOS)
             {
@@ -1177,6 +1179,56 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
                   buf_type.ref = NULL;
                   nf->captured_types[c] = buf_type;
                   nf->captured_chain_depth[c] = 1; /* direct parent */
+                }
+              }
+            }
+            break;
+          }
+        }
+        /* Not a direct parent label: inherit a non-local goto target recorded by
+         * an enclosing nested function and chain its jmp_buf capture one hop deeper. */
+        if (!found_nlgoto && nf->parent_nf)
+        {
+          NestedFunc *parent_nf = nf->parent_nf;
+          for (int ngi = 0; ngi < parent_nf->nb_nlgotos; ngi++)
+          {
+            if (parent_nf->nlgoto_label_tokens[ngi] != t)
+              continue;
+            if (nf->nb_nlgotos < MAX_NONLOCAL_GOTOS)
+            {
+              int dup = 0;
+              for (int k = 0; k < nf->nb_nlgotos; k++)
+                if (nf->nlgoto_label_tokens[k] == t)
+                {
+                  dup = 1;
+                  break;
+                }
+              if (!dup)
+              {
+                int pj = -1;
+                for (int j = 0; j < parent_nf->nb_captured; j++)
+                  if (parent_nf->captured_tokens[j] == -t)
+                  {
+                    pj = j;
+                    break;
+                  }
+                if (pj >= 0)
+                {
+                  nf->nlgoto_label_tokens[nf->nb_nlgotos] = t;
+                  nf->nlgoto_buf_offsets[nf->nb_nlgotos] = parent_nf->nlgoto_buf_offsets[ngi];
+                  nf->nb_nlgotos++;
+                  int c = nested_capture_add(nf);
+                  nf->captured_vregs[c] = -1;
+                  nf->captured_offsets[c] = parent_nf->captured_offsets[pj];
+                  nf->captured_tokens[c] = -t;
+                  nf->captured_types[c] = parent_nf->captured_types[pj];
+                  nf->captured_chain_depth[c] = parent_nf->captured_chain_depth[pj] + 1;
+                  if (nf->captured_chain_depth[c] > 1)
+                  {
+                    parent_nf->needs_chain_save = 1;
+                    if (tcc_state->ir && tcc_state->ir->has_static_chain)
+                      tcc_state->ir->needs_chain_save = 1;
+                  }
                 }
               }
             }

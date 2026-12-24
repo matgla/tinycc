@@ -3051,6 +3051,25 @@ int decl(int l)
            * This allows the nested function to longjmp back to the parent's label. */
           if (tcc_state->ir && nf->nb_nlgotos > 0)
           {
+            /* Only emit NL_SETJMP for labels owned by this function (chain_depth == 1);
+             * inherited non-local gotos jump to an ancestor's already-set jmp_buf. */
+            int has_owned_nlgoto = 0;
+            for (int ngi = 0; ngi < nf->nb_nlgotos && !has_owned_nlgoto; ngi++)
+            {
+              int lbl_tok = nf->nlgoto_label_tokens[ngi];
+              for (int ci = 0; ci < nf->nb_captured; ci++)
+              {
+                if (nf->captured_tokens[ci] == -lbl_tok)
+                {
+                  if (nf->captured_chain_depth[ci] == 1)
+                    has_owned_nlgoto = 1;
+                  break;
+                }
+              }
+            }
+            if (!has_owned_nlgoto)
+              goto skip_nlgoto_setjmp;
+
             /* Force a frame pointer since longjmp restores FP */
             tcc_state->force_frame_pointer = 1;
 
@@ -3075,6 +3094,17 @@ int decl(int l)
             {
               int lbl_tok = nf->nlgoto_label_tokens[ngi];
               int buf_off = nf->nlgoto_buf_offsets[ngi];
+              int is_owned = 0;
+              for (int ci = 0; ci < nf->nb_captured; ci++)
+              {
+                if (nf->captured_tokens[ci] == -lbl_tok)
+                {
+                  is_owned = (nf->captured_chain_depth[ci] == 1);
+                  break;
+                }
+              }
+              if (!is_owned)
+                continue;
 
               /* Create SValue for buffer address (FP-relative, no deref = address) */
               SValue buf_sv;
@@ -3125,6 +3155,7 @@ int decl(int l)
               lbl_s->jnext = jump_chain;
             }
           }
+          skip_nlgoto_setjmp:
 
           if (!adopted)
             tcc_state->nb_nested_funcs++;
