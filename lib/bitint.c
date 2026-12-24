@@ -5,9 +5,16 @@
  * declared width and signedness beside the value; these helpers implement the
  * operations without requiring a native 128-bit integer type.
  */
-#include <stdint.h>
-#include <stddef.h>
-#include <string.h>
+
+/* No system header: a cross compiler's build may have none it can read. */
+typedef __UINT32_TYPE__ uint32_t;
+typedef __INT32_TYPE__ int32_t;
+typedef __UINT64_TYPE__ uint64_t;
+typedef __INT64_TYPE__ int64_t;
+typedef __UINTPTR_TYPE__ uintptr_t;
+typedef __SIZE_TYPE__ size_t;
+void *memcpy(void *, const void *, size_t);
+void *memset(void *, int, size_t);
 
 #define BI_MAX_LIMBS 4
 #define BI_EXT_LIMBS 5
