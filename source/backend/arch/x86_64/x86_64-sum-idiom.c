@@ -479,13 +479,14 @@ int tcc_ir_opt_x86_sum_idiom(TCCIRState *ir)
        * do-while entered with i >= bound keeps its first trip. */
       const int gj = si_skip_nops(ir, h - 1, -1);
       const int gc = gj > 0 ? si_skip_nops(ir, gj - 1, -1) : -1;
+      if (gc < 0 || ir->compact_instructions[gj].op != TCCIR_OP_JUMPIF ||
+          ir->compact_instructions[gc].op != TCCIR_OP_CMP)
+        continue;
       const IROperand gb = tcc_ir_op_get_src2(ir, &ir->compact_instructions[gc]);
       const int same_bound = irop_is_immediate(bound)
                                  ? (irop_is_immediate(gb) && irop_get_imm64_ex(ir, gb) == irop_get_imm64_ex(ir, bound))
                                  : (irop_get_vreg(gb) == irop_get_vreg(bound));
-      if (gc < 0 || ir->compact_instructions[gj].op != TCCIR_OP_JUMPIF ||
-          ir->compact_instructions[gc].op != TCCIR_OP_CMP ||
-          tcc_ir_op_src1_imm(ir, &ir->compact_instructions[gj]) != TOK_GE ||
+      if (tcc_ir_op_src1_imm(ir, &ir->compact_instructions[gj]) != TOK_GE ||
           (int)tcc_ir_op_dest_imm(ir, &ir->compact_instructions[gj]) <= j ||
           irop_get_vreg(tcc_ir_op_get_src1(ir, &ir->compact_instructions[gc])) != irop_get_vreg(ivo) ||
           !same_bound)
