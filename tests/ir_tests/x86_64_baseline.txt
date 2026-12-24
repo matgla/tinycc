@@ -1,7 +1,7 @@
 # Tests passing on x86_64 (scripts/x86_64_gate.py --update).  Generated;
 # the gate fails when one of them stops passing.
 # exclusions: 61
-# passing: 19778
+# passing: 19785
 test_gcc_torture_ir.py::test_gcc_compile_ir[103818-O0]
 test_gcc_torture_ir.py::test_gcc_compile_ir[103818-O1]
 test_gcc_torture_ir.py::test_gcc_compile_ir[103818-O2]
@@ -17554,6 +17554,9 @@ test_qemu.py::test_qemu_execution[bug_prefetch_stack_parameter-O1]
 test_qemu.py::test_qemu_execution[bug_prefetch_stack_parameter-O2]
 test_qemu.py::test_qemu_execution[bug_prefetch_stack_parameter-Os]
 test_qemu.py::test_qemu_execution[bug_preinc_narrow_array_element_value-O0]
+test_qemu.py::test_qemu_execution[bug_preinc_narrow_array_element_value-O1]
+test_qemu.py::test_qemu_execution[bug_preinc_narrow_array_element_value-O2]
+test_qemu.py::test_qemu_execution[bug_preinc_narrow_array_element_value-Os]
 test_qemu.py::test_qemu_execution[bug_prep_entry_store_retired-O0]
 test_qemu.py::test_qemu_execution[bug_prep_entry_store_retired-O1]
 test_qemu.py::test_qemu_execution[bug_prep_entry_store_retired-O2]
@@ -17910,6 +17913,10 @@ test_qemu.py::test_qemu_execution[bug_sso_be_runtime_byte_order-O0]
 test_qemu.py::test_qemu_execution[bug_sso_be_runtime_byte_order-O1]
 test_qemu.py::test_qemu_execution[bug_sso_be_runtime_byte_order-O2]
 test_qemu.py::test_qemu_execution[bug_sso_be_runtime_byte_order-Os]
+test_qemu.py::test_qemu_execution[bug_stack_arg_half_read_as_pair-O0]
+test_qemu.py::test_qemu_execution[bug_stack_arg_half_read_as_pair-O1]
+test_qemu.py::test_qemu_execution[bug_stack_arg_half_read_as_pair-O2]
+test_qemu.py::test_qemu_execution[bug_stack_arg_half_read_as_pair-Os]
 test_qemu.py::test_qemu_execution[bug_stack_string_overwrite-O0]
 test_qemu.py::test_qemu_execution[bug_stack_string_overwrite-O1]
 test_qemu.py::test_qemu_execution[bug_stack_string_overwrite-O2]
