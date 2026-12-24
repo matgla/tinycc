@@ -184,6 +184,13 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   (void)sym;
 }
 
+/* vstore: does a struct type hold owned members */
+int tcc_ir_lt_type_has_owned(const CType *t)
+{
+  (void)t;
+  return 0;
+}
+
 /* -Warray-bounds=2 (ir/bounds.c): sym_push registers a local object */
 void tcc_ir_ab_add_local(TCCIRState *ir, Sym *sym)
 {

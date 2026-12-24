@@ -646,8 +646,9 @@ ST_FUNC int set_global_sym(TCCState *s1, const char *name, Section *sec, addr_t 
  * "'__fini_array_start' defined twice" against PROVIDE_HIDDEN(... = .).
  * They are hidden: each module's bounds are its own, so a shared library must
  * neither export them nor bind its references to another module's (GNU ld's
- * scripts PROVIDE_HIDDEN them).  A definition from an input keeps its own
- * visibility -- the merge in set_elf_sym would otherwise hide it. */
+ * scripts PROVIDE_HIDDEN them).  A definition from an input stays as it is:
+ * merged through set_elf_sym it lost its visibility, and one made by `.set`
+ * its value. */
 static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec, addr_t offs)
 {
   int shn, sym_index;
@@ -655,10 +656,7 @@ static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec,
     return;
   sym_index = find_elf_sym(symtab_section, name);
   if (sym_index && ((ElfW(Sym) *)symtab_section->data)[sym_index].st_shndx != SHN_UNDEF)
-  {
-    set_global_sym(s1, name, sec, offs);
     return;
-  }
   shn = sec ? sec->sh_num : offs ? SHN_ABS : SHN_UNDEF;
   if (sec && offs == -1)
     offs = sec->data_offset;

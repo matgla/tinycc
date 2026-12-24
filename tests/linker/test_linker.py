@@ -1036,6 +1036,19 @@ def test_shared_library_input_definition_of_linker_symbol_stays_exported(tinycc_
 
 @pytest.mark.linker
 @pytest.mark.linker_section
+def test_asm_set_boundary_symbols_are_kept(tinycc_root):
+    src = LINKER_DIR / "sections" / "17_asm_set_boundary_symbols.c"
+    out = BUILD_DIR / "sections" / "17_asm_set_boundary_symbols.elf"
+    result, cmd = _gc_link(tinycc_root, [src], out, ["-Wl,-e,entry", "-Wl,-oformat=elf32-littlearm"])
+    assert result.returncode == 0, f"link failed: {cmd}\n{result.stdout}\n{result.stderr}"
+    syms = {s["name"]: s for s in _readelf_syms(out)}
+    assert int(syms["_edata"]["value"], 16) == 0x1234
+    assert int(syms["__text_end__"]["value"], 16) == 0x5678
+    assert int(syms["__data_end__"]["value"], 16) not in (0, 0x1234)
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
 def test_gc_sections_per_object_data(tinycc_root):
     """Each object's .data/.rodata/.bss is its own GC node.
 

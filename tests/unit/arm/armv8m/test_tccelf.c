@@ -2248,7 +2248,7 @@ UT_TEST(test_free_section_null_is_safe)
  * Linker symbols and common-symbol resolution
  * ============================================================================ */
 
-UT_TEST(test_ld_export_standard_symbols_updates_existing)
+UT_TEST(test_ld_export_standard_symbols_provides_only_undefined)
 {
   ut_elf_reset_state();
   tccelf_new(tcc_state);
@@ -2260,17 +2260,13 @@ UT_TEST(test_ld_export_standard_symbols_updates_existing)
   bss_section->sh_addr = 0x3000;
   bss_section->sh_size = 0x40;
 
-  /* First call creates the standard symbols. */
-  ld_export_standard_symbols(tcc_state);
-
-  /* Mutate addresses and call again; set_or_update_global_sym should update
-   * the existing defined symbols instead of trying to redefine them. */
-  text_section->sh_addr = 0x4000;
-  text_section->sh_size = 0x200;
-  data_section->sh_addr = 0x5000;
-  data_section->sh_size = 0x100;
-  bss_section->sh_addr = 0x6000;
-  bss_section->sh_size = 0x80;
+  /* A definition of the program is kept, `.set` included (GNU ld PROVIDE);
+   * a symbol only referenced gets the layout's value, one nobody names is
+   * created. */
+  int set = set_elf_sym(symtab_section, 0x5678, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), 0, SHN_ABS, "__text_end__");
+  ((ElfW(Sym) *)symtab_section->data)[set].st_other |= ST_ASM_SET;
+  set_elf_sym(symtab_section, 0x1234, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), 0, SHN_ABS, "_edata");
+  int ref = set_elf_sym(symtab_section, 0, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), 0, SHN_UNDEF, "__data_end__");
 
   ld_export_standard_symbols(tcc_state);
 
@@ -2279,9 +2275,10 @@ UT_TEST(test_ld_export_standard_symbols_updates_existing)
   int idx_data_end = find_elf_sym(symtab_section, "_edata");
   int idx_bss_end = find_elf_sym(symtab_section, "__bss_end__");
 
-  UT_ASSERT_EQ(syms[idx_text_end].st_value, (addr_t)0x4200);
-  UT_ASSERT_EQ(syms[idx_data_end].st_value, (addr_t)0x5100);
-  UT_ASSERT_EQ(syms[idx_bss_end].st_value, (addr_t)0x6080);
+  UT_ASSERT_EQ(syms[idx_text_end].st_value, (addr_t)0x5678);
+  UT_ASSERT_EQ(syms[ref].st_value, (addr_t)0x2080);
+  UT_ASSERT_EQ(syms[idx_data_end].st_value, (addr_t)0x1234);
+  UT_ASSERT_EQ(syms[idx_bss_end].st_value, (addr_t)0x3040);
 
   tccelf_delete(tcc_state);
   return 0;
