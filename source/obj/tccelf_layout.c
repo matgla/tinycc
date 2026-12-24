@@ -405,8 +405,8 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
 static const char *const array_names[3] = {".preinit_array", ".init_array", ".fini_array"};
 
 /* 0, 1 or 2 (array_names) for a constructor or destructor array, else -1: by
-   type, or for a priority section (`.init_array.00200`, which C makes
-   PROGBITS) by name. */
+   type, or for a PROGBITS section by name (`.init_array`, or a priority one,
+   `.init_array.00200`, which C makes PROGBITS). */
 static int array_kind(const Section *s)
 {
   int k;
@@ -422,7 +422,7 @@ static int array_kind(const Section *s)
   for (k = 0; k < 3; k++)
   {
     size_t len = strlen(array_names[k]);
-    if (!strncmp(s->name, array_names[k], len) && s->name[len] == '.')
+    if (!strncmp(s->name, array_names[k], len) && (s->name[len] == '.' || !s->name[len]))
       return k;
   }
   return -1;
