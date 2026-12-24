@@ -453,6 +453,8 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       }
       break;
     case TOK_constexpr:
+      if (!tcc_state->yasc) /* an identifier before C23 */
+        goto name;
       /* yasc `constexpr` (kept as its own token in yasc mode, tccpp.c): this
          declaration is a compile-time constant — no storage, and its name
          becomes a macro (decl.c). The type must be arithmetic: checked where
@@ -690,6 +692,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       tcc_error("_Thread_local is not implemented");
 #endif
     default:
+    name:
       if (tok_is_ident(tok, "__thread", 8))
       {
 #ifdef TARGETOS_YasOS

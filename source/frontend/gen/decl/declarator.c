@@ -1889,7 +1889,7 @@ CType *type_decl(CType *type, AttributeDef *ad, int *v, int td)
     else
       goto abstract;
   }
-  else if (tok >= TOK_IDENT && (td & TYPE_DIRECT))
+  else if (tok >= TOK_UIDENT && (td & TYPE_DIRECT)) /* no keyword */
   {
     /* `c_api(T)` in regular C: said why, and read past (decl/c_api.c) */
     if (tok == TOK_c_api && !tcc_state->yasc)
