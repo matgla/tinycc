@@ -267,6 +267,9 @@ static __attribute__((noinline)) void unary_union_cast(CType *type)
   }
 }
 
+/* how many operands of a unary `&` are being parsed */
+static int addr_operands;
+
 /* What unary_paren_type() found after '(' */
 enum
 {
@@ -317,6 +320,8 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
     /* all except arrays are lvalues */
     if (!(type->t & VT_ARRAY))
       r |= VT_LVAL;
+    const int aligned =
+        (type->t & (VT_BTYPE | VT_ARRAY | VT_VLA)) == base_kind || ad.a.aligned > base_aligned ? ad.a.aligned : 0;
     memset(&ad, 0, sizeof(AttributeDef));
     int lit_ir_start = tcc_state->ir ? tcc_state->ir->next_instruction_index : 0;
     /* sizeof/typeof operand at file scope: DATA_ONLY_WANTED makes the sign
@@ -327,6 +332,10 @@ static __attribute__((noinline)) int unary_paren_type(int t, CType *type)
       nocode_wanted &= ~DATA_ONLY_WANTED;
     decl_initializer_alloc(type, &ad, r, 1, 0, 0);
     nocode_wanted = saved_nocode;
+    /* a vector's alignment is seen through `&` only: any other keeps the slot
+       the vector recipes know */
+    if (!static_literal && (addr_operands || !(type->t & VT_VECTOR)))
+      overaligned_literal(aligned);
     /* A fully-constant vector compound literal only ever writes its own
      * brand-new stack object, whose address nothing else can hold yet.  Mark
      * the materialising stores/copy so an in-flight vector recipe is not
@@ -1558,7 +1567,9 @@ ST_FUNC HOT void unary(void)
     int packed;
     next();
     unary_addr_operand = 1;
+    addr_operands++;
     unary();
+    addr_operands--;
     if ((vtop->type.t & VT_SELF_REL) && (vtop->r & VT_LVAL))
       self_rel_addr_error();
     packed = packed_member_last.set && (tcc_warn_wanted(warn_address_of_packed_member) || tcc_state->yasc) && packed_member_is_vtop();

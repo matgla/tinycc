@@ -43,7 +43,6 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 - [Inline asm operand on a big-endian `scalar_storage_order` bit-field reads and writes the wrong bits](asm-operand-big-endian-bitfield-read-as-little-endian.md) (every level)
-- [A block-scope compound literal of an over-aligned type is not aligned to it](compound-literal-over-aligned-type-not-aligned.md) (every level)
 - [A captured variable's folded address used directly as an ALU operand is loaded instead of computed](chain-rel-address-alu-operand-loaded.md) (latent)
 
 ## Not here: performance

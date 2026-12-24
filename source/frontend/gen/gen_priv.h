@@ -1251,6 +1251,7 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst, const CType 
 int struct_has_bitfield_member(const CType *type);
 int struct_has_vla_member(const CType *type);
 void overaligned_local_lvalue(Sym *s);
+void overaligned_literal(int aligned);
 int vla_size_slot(const Sym *ref);
 int vla_member_is_variable(const Sym *f);
 int vla_anon_member_holds(const Sym *f, const Sym *target);

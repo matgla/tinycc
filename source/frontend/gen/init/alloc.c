@@ -803,13 +803,11 @@ static void huge_local_to_vla(CType *type, tcc_size_t size)
 /* The alignment a frame slot gets by itself: the stack's at a call. */
 #define FRAME_SLOT_ALIGN (PTR_SIZE == 8 ? 16 : 8)
 
-/* `vtop` is the over-aligned automatic object `s` (VT_LLOCAL) as vset from the
- * symbol.  Its frame buffer at s->c is s->a.aligned - 1 bytes longer than the
- * object, which begins at the first aligned address in it: make vtop that
- * lvalue, `*(T *)((&buffer + align - 1) & -align)`. */
-void overaligned_local_lvalue(Sym *s)
+/* `vtop` names a frame buffer ALIGN - 1 bytes longer than the object in it,
+ * which begins at the first aligned address there: make vtop that lvalue,
+ * `*(T *)((&buffer + align - 1) & -align)`. */
+static void overaligned_lvalue(int align)
 {
-  const int align = 1 << (s->a.aligned - 1);
   CType ptr = vtop->type;
   mk_pointer(&ptr);
   /* the buffer's address, taken as `&` does (a captured one comes through the
@@ -827,6 +825,13 @@ void overaligned_local_lvalue(Sym *s)
   gen_op('&');
   vtop->type = ptr;
   indir();
+}
+
+/* `vtop` is the over-aligned automatic object `s` (VT_LLOCAL) as vset from the
+ * symbol: make it the object's lvalue. */
+void overaligned_local_lvalue(Sym *s)
+{
+  overaligned_lvalue(1 << (s->a.aligned - 1));
   vtop->sym = s; /* the object itself: __alignof__ reads its alignment */
 }
 
@@ -859,6 +864,17 @@ static __attribute__((noinline)) Sym *overaligned_local_declare(int v, CType *ty
   return sym;
 }
 
+/* copies the slot at `staging` into the object vtop, and pops it */
+static void overaligned_fill(int staging, int size)
+{
+  mk_pointer(&vtop->type);
+  gaddrof();
+  vset(&char_pointer_type, VT_LOCAL, staging);
+  vpushs(size);
+  gen_builtin_libcall(TOK_memcpy, 3, VT_PTR);
+  vpop();
+}
+
 /* The initializer of `s` filled the slot at `staging`: copy it into the object
  * if `s` is an over-aligned one.  Called for every declaration and testing
  * itself, so that decl_initializer_alloc keeps no state for it. */
@@ -870,12 +886,28 @@ static __attribute__((noinline)) void overaligned_local_init_copy(Sym *s, int st
   CType type = s->type;
   vset(&type, VT_LOCAL | VT_LVAL, s->c);
   overaligned_local_lvalue(s);
-  mk_pointer(&vtop->type);
-  gaddrof();
-  vset(&char_pointer_type, VT_LOCAL, staging);
-  vpushs(size);
-  gen_builtin_libcall(TOK_memcpy, 3, VT_PTR);
+  overaligned_fill(staging, size);
+}
+
+/* `vtop` is a block-scope compound literal, its declared type aligned to
+ * ALIGNED (as Sym.a.aligned, 0 none): past what a frame slot gives, make it the
+ * lvalue of an aligned copy. */
+__attribute__((noinline)) void overaligned_literal(int aligned)
+{
+  int align;
+  const int size = type_size(&vtop->type, &align);
+  CType type = vtop->type;
+  if (aligned && (1 << (aligned - 1)) > align)
+    align = 1 << (aligned - 1);
+  if (align <= FRAME_SLOT_ALIGN || size <= 0 || (vtop->r & (VT_VALMASK | VT_SYM)) != VT_LOCAL || NODATA_WANTED)
+    return;
+  const int staging = vtop->c.i;
   vpop();
+  loc = tcc_ir_frame_alloc(loc, size + align - 1, -FRAME_SLOT_ALIGN);
+  vset(&type, VT_LOCAL | VT_LVAL, loc);
+  overaligned_lvalue(align);
+  vpushv(vtop);
+  overaligned_fill(staging, size);
 }
 
 /* x86_64's va_list: an array of one `struct __va_list_tag` (tccdefs.h),

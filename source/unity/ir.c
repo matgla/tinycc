@@ -59,7 +59,10 @@
 #undef LT_MAX_BOWN
 #undef LT_MAX_CLINK
 #undef LT_MAX_CTX
+#undef LT_MAX_DEPTH
+#undef LT_MAX_ELEMS
 #undef LT_MAX_OBJ
+#undef LT_MAX_SLOTS
 #undef LT_MAX_STAT
 #undef LT_MOVED
 #undef LT_NOADDR
@@ -93,6 +96,7 @@
 #undef SC_K_VIT
 #undef SC_MAX_CAND
 #undef SC_MAX_PAIR
+#undef SC_MAX_PV
 #undef SC_MAX_TOUCH
 #undef SC_MAX_VIT
 #undef SC_MOVED
