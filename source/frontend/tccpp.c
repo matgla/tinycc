@@ -5507,6 +5507,8 @@ static void pp_line_marker(TCCState *s1, int line)
   file->sys = !!(flags & 8);
   if (file->sys)
     tcc_sys_mark_file(s1, file->filename, line);
+  else
+    tcc_sys_unmark_file(s1, file->filename, line);
   if (flags & 2)
   {
     if (s1->pp_marker_depth < 32)

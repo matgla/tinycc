@@ -2204,7 +2204,7 @@ ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
 {
   const char *name = tcc_filename_intern(filename);
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
+    if (s1->sys_files[i].name == name && !s1->sys_files[i].end_line)
     {
       if (line < s1->sys_files[i].line)
         s1->sys_files[i].line = line;
@@ -2213,7 +2213,20 @@ ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
   if (!(s1->nb_sys_files & (s1->nb_sys_files - 1)))
     s1->sys_files = tcc_realloc(s1->sys_files, (s1->nb_sys_files ? 2 * s1->nb_sys_files : 4) * sizeof *s1->sys_files);
   s1->sys_files[s1->nb_sys_files].name = name;
-  s1->sys_files[s1->nb_sys_files++].line = line;
+  s1->sys_files[s1->nb_sys_files].line = line;
+  s1->sys_files[s1->nb_sys_files++].end_line = 0;
+}
+
+/* Close any open system-header range for FILENAME at LINE (exclusive). */
+ST_FUNC void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line)
+{
+  const char *name;
+  if (!s1->nb_sys_files)
+    return;
+  name = tcc_filename_intern(filename);
+  for (int i = 0; i < s1->nb_sys_files; i++)
+    if (s1->sys_files[i].name == name && !s1->sys_files[i].end_line && s1->sys_files[i].line <= line)
+      s1->sys_files[i].end_line = line;
 }
 
 /* FILENAME is a system header at LINE (tcc_sys_mark_file) */
@@ -2224,8 +2237,9 @@ ST_FUNC int tcc_sys_file(TCCState *s1, const char *filename, int line)
     return 0;
   name = tcc_filename_intern(filename);
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
-      return line >= s1->sys_files[i].line;
+    if (s1->sys_files[i].name == name && line >= s1->sys_files[i].line &&
+        (!s1->sys_files[i].end_line || line < s1->sys_files[i].end_line))
+      return 1;
   return 0;
 }
 
@@ -2240,8 +2254,9 @@ static int diag_sys_at(TCCState *s1, BufferedFile *f, const char *name, int line
   if (!s1->nb_sys_files)
     return 0;
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
-      return line >= s1->sys_files[i].line;
+    if (s1->sys_files[i].name == name && line >= s1->sys_files[i].line &&
+        (!s1->sys_files[i].end_line || line < s1->sys_files[i].end_line))
+      return 1;
   return 0;
 }
 

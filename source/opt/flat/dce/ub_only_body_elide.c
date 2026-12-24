@@ -241,21 +241,38 @@ int tcc_ir_opt_ub_only_body_elide(TCCIRState *ir)
     _t;                                                                                                                \
   })
 
-  /* Forward fixpoint: propagate taint through TEMP defs. */
+  /* Greatest fixpoint: a TEMP is tainted only when ALL of its definitions read
+     an uninit value or a tainted TEMP.  After phi resolution a TEMP may have
+     one definition per incoming edge, so tainting on "any def" treats a store
+     that is UB on only one path as unconditional UB. */
+  uint8_t temp_has_def[(UB_ELIDE_MAX_TEMPS + 7) / 8] = {0};
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
+    if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP)
+      continue;
+    if (tcc_ir_op_dest_is_lval(ir, q) ||
+        q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+      continue;
+    int dpos = TCCIR_DECODE_VREG_POSITION(dvr);
+    if (dpos < 0 || dpos >= UB_ELIDE_MAX_TEMPS)
+      continue;
+    temp_has_def[dpos >> 3] |= (uint8_t)(1u << (dpos & 7));
+    temp_tainted[dpos >> 3] |= (uint8_t)(1u << (dpos & 7));
+  }
   for (int iter = 0; iter < 16; iter++)
   {
     int changed = 0;
     for (int i = 0; i < n; i++)
     {
       IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op == TCCIR_OP_NOP)
-        continue;
-      if (!irop_config[q->op].has_dest)
+      if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
         continue;
       int32_t dvr = tcc_ir_op_dest_vreg(ir, q);
-      if (dvr < 0)
-        continue;
-      if (TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP)
+      if (dvr < 0 || TCCIR_DECODE_VREG_TYPE(dvr) != TCCIR_VREG_TYPE_TEMP)
         continue;
       /* dest with is_lval (or STORE-family base) is an address, not a new TEMP value — skip. */
       if (tcc_ir_op_dest_is_lval(ir, q) ||
@@ -264,32 +281,33 @@ int tcc_ir_opt_ub_only_body_elide(TCCIRState *ir)
       int dpos = TCCIR_DECODE_VREG_POSITION(dvr);
       if (dpos < 0 || dpos >= UB_ELIDE_MAX_TEMPS)
         continue;
-      if (temp_tainted[dpos >> 3] & (uint8_t)(1u << (dpos & 7)))
+      if (!(temp_tainted[dpos >> 3] & (uint8_t)(1u << (dpos & 7))))
         continue;
 
-      int taint = 0;
+      int def_tainted = 0;
       if (irop_config[q->op].has_src1)
       {
         IROperand s = tcc_ir_op_get_src1(ir, q);
         if (SRC_IS_UNINIT_READ(s) || TEMP_IS_TAINTED(s))
-          taint = 1;
+          def_tainted = 1;
       }
-      if (!taint && irop_config[q->op].has_src2)
+      if (!def_tainted && irop_config[q->op].has_src2)
       {
         IROperand s = tcc_ir_op_get_src2(ir, q);
         if (SRC_IS_UNINIT_READ(s) || TEMP_IS_TAINTED(s))
-          taint = 1;
+          def_tainted = 1;
       }
 
-      if (taint)
+      if (!def_tainted)
       {
-        temp_tainted[dpos >> 3] |= (uint8_t)(1u << (dpos & 7));
+        temp_tainted[dpos >> 3] &= (uint8_t)~(1u << (dpos & 7));
         changed = 1;
       }
     }
     if (!changed)
       break;
   }
+  (void)temp_has_def;
 
   /* Verify every STORE has a tainted address. */
   for (int i = 0; i < n; i++)

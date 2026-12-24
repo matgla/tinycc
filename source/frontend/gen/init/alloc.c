@@ -556,6 +556,28 @@ static __attribute__((noinline)) int decl_init_template(init_params *p, CType *t
     next();
     *pinit_str = saved; /* so the no_alloc cleanup pops the macro */
   }
+  /* A statement expression (`({ ... })`), increment/decrement, or comma
+     expression inside an initializer may have side effects that the
+     nocode_wanted template probe would silently drop even when the element's
+     final value is constant.  Skip templating and take the per-element path. */
+  if (saved)
+  {
+    const int *tp = tok_str_buf(saved);
+    int prev_t = 0, paren_depth = 0;
+    while (*tp != TOK_EOF && *tp != 0)
+    {
+      CValue dummy_cv;
+      int t;
+      tok_get(&t, &tp, &dummy_cv);
+      if ((prev_t == '(' && t == '{') || t == TOK_INC || t == TOK_DEC || (paren_depth > 0 && t == ','))
+        return 0;
+      if (t == '(')
+        paren_depth++;
+      else if (t == ')' && paren_depth > 0)
+        paren_depth--;
+      prev_t = t;
+    }
+  }
   /* Probe the initializer into a host-side template buffer under
    * nocode_wanted (so runtime initializer expressions emit no code and
    * the fall-back reparse stays clean).  const_probe_failed is set if any
@@ -1082,13 +1104,15 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
         /* we accept several definitions of the same global variable. */
         if (!has_init && sym->c && elfsym(sym)->st_shndx != SHN_UNDEF)
         {
+          ElfSym *esym = elfsym(sym);
           /* A tentative re-declaration skips re-allocation, but must
            * still raise the COMMON alignment when the merged aligned is
            * larger: finalize_tentative_definitions places the object in
            * .bss with the alignment recorded in its COMMON symbol value. */
-          if (elfsym(sym)->st_shndx == SHN_COMMON && (int)elfsym(sym)->st_value < align)
-            elfsym(sym)->st_value = align;
-          goto no_alloc;
+          if (esym->st_shndx == SHN_COMMON && (int)esym->st_value < align)
+            esym->st_value = align;
+          if (!ad->section || esym->st_shndx == ad->section->sh_num)
+            goto no_alloc;
         }
       }
     }

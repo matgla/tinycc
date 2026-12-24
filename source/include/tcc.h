@@ -2480,6 +2480,7 @@ struct TCCState
   {
     const char *name;
     int line;
+    int end_line; /* 0: open-ended */
   } *sys_files;
   int nb_sys_files;
 
@@ -4099,6 +4100,7 @@ PUB_FUNC void _tcc_warning_once(int woff, int line, const char *fmt, ...) PRINTF
 ST_FUNC void tcc_vwarning_once(int woff, int line, const char *fmt, va_list ap);
 ST_FUNC int tcc_in_sys_header(void);
 ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line);
+ST_FUNC void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line);
 PUB_FUNC void _tcc_note(const char *fmt, ...) PRINTF_LIKE(1, 2);
 /* A fix-it for the diagnostic just shown (dropped with it): WORD, found once
    on LINE (0: the diagnostic's) of its file, is replaced by TEXT, or TEXT goes
