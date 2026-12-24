@@ -1818,6 +1818,7 @@ typedef struct LtCtx
   uint8_t *so_untracked; /* [nsobj]: its address goes somewhere not followed */
   int32_t *so_tfa;    /* temp position -> the frame offset it holds (a temp defined once), LT_NOADDR */
   int32_t *so_tld;    /* temp position -> the object a word of which it was loaded from, -1 */
+  int32_t *so_tjoin;  /* temp position -> the nameless object that is what the address it holds points at (`c ? a : b`), -1 */
   int32_t *so_sret;   /* call_id -> the object its result is written into, -1 */
   int32_t *sbset;     /* [nsobj * LT_MAX_BOWN] */
   uint8_t *sbcnt;     /* [nsobj] */
@@ -3888,6 +3889,15 @@ static void lt_sobj_instr(LtCtx *c, int i, IRQuadCompact *q, IROperand dest, IRO
   TCCIRState *ir = c->ir;
   int w, k;
   int32_t off;
+  /* one of several objects' address: what that object holds now */
+  if (defines && c->so_tjoin && (w = lt_so_tpos(c, dest)) >= 0 && (k = c->so_tjoin[w]) >= 0)
+  {
+    int sp = src1.is_lval ? -1 : lt_so_tpos(c, src1), sk = sp >= 0 ? c->so_tjoin[sp] : -1;
+    if (sk < 0 && (off = lt_so_addr(c, q, src1, 1)) != LT_NOADDR)
+      sk = lt_so_at(c, off, &w);
+    if (sk != k)
+      lt_so_set(c, k, -1, 0, sk);
+  }
   /* reads of a pointer member */
   for (int n = 0; n < 2; n++)
   {
@@ -3986,6 +3996,124 @@ static void lt_sres_at(LtCtx *c, int i)
   }
 }
 
+/* a nameless object of SIZE bytes at frame offset OFF (LT_NOADDR: nowhere) */
+static int lt_sobj_nameless(TCCIRState *ir, int32_t off, int size, uint64_t pmask)
+{
+  IRLtSobj *o;
+  if (ir->lt_nb_sobjs >= 64)
+    return -1;
+  ir->lt_sobjs = lt_grow(ir->lt_sobjs, ir->lt_nb_sobjs, sizeof(IRLtSobj));
+  o = &ir->lt_sobjs[ir->lt_nb_sobjs];
+  memset(o, 0, sizeof *o);
+  o->off = off, o->size = size, o->pmask = pmask, o->silent = 1;
+  return ir->lt_nb_sobjs++;
+}
+
+static int lt_sobj_has(TCCIRState *ir, int32_t off)
+{
+  for (int k = 0; k < ir->lt_nb_sobjs; k++)
+    if (off >= ir->lt_sobjs[k].off && off < ir->lt_sobjs[k].off + ir->lt_sobjs[k].size)
+      return 1;
+  return 0;
+}
+
+/* `c ? a : b` of structs: a temp defined in each arm with one's address, only
+   read through (NDEF: how often each temp is defined).  It gets a nameless
+   object, set in each arm to what a or b holds; the temporary the result is
+   copied into gets one per word. */
+static void lt_sobj_joins(LtCtx *c, const uint8_t *ndef)
+{
+  TCCIRState *ir = c->ir;
+  uint8_t *addr = NULL, *bad;
+  int any = 0, changed = 1;
+  for (int i = 0; i < c->n && !any; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA)
+    {
+      int pos = lt_so_tpos(c, tcc_ir_op_get_dest(ir, q));
+      any = pos >= 0 && ndef[pos] > 1 && lt_so_addr(c, q, tcc_ir_op_get_src1(ir, q), 1) != LT_NOADDR;
+    }
+  }
+  if (!any)
+    return;
+  /* addr: defined only with addresses of locals; bad: used but to read there */
+  addr = tcc_malloc(2 * (c->nalias + 1));
+  bad = addr + c->nalias + 1;
+  memset(addr, 1, c->nalias + 1);
+  memset(bad, 0, c->nalias + 1);
+  while (changed)
+  {
+    changed = 0;
+    for (int i = 0; i < c->n; i++)
+    {
+      IRQuadCompact *q = &ir->compact_instructions[i];
+      const IRRegistersConfig *cfg = &irop_config[q->op];
+      IROperand d = cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none();
+      IROperand s1 = cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none();
+      IROperand s2 = cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none();
+      int defs = !irop_is_none(d) && irop_dest_defines_vreg(d), dp = lt_so_tpos(c, d);
+      int p1 = lt_so_tpos(c, s1), p2 = lt_so_tpos(c, s2);
+      int copy = defs && dp >= 0 && !s1.is_lval &&
+                 (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA ||
+                  ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && irop_is_immediate(s2) && !s2.is_lval));
+      int from = copy && (p1 >= 0 ? addr[p1] : lt_so_addr(c, q, s1, 1) != LT_NOADDR);
+      if (defs && dp >= 0 && addr[dp] && !from)
+        addr[dp] = 0, changed = 1;
+      if (!defs && dp >= 0 && !bad[dp])
+        bad[dp] = 1, changed = 1;
+      if (p1 >= 0 && !bad[p1] &&
+          !(copy ? !bad[dp] : s1.is_lval && (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN)))
+        bad[p1] = 1, changed = 1;
+      if (p2 >= 0 && !bad[p2])
+        bad[p2] = 1, changed = 1;
+    }
+  }
+  c->so_tjoin = tcc_malloc((c->nalias + 1) * sizeof(int32_t));
+  memset(c->so_tjoin, 0xff, (c->nalias + 1) * sizeof(int32_t));
+  for (int p = 0; p < c->nalias; p++)
+    if (ndef[p] > 1 && addr[p] && !bad[p])
+      c->so_tjoin[p] = lt_sobj_nameless(ir, LT_NOADDR, 0, 0);
+  tcc_free(addr);
+  for (int i = 0; i < c->n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_FUNCPARAMVAL)
+    {
+      /* an arm that is a call: where it writes its result */
+      int64_t enc = irop_get_imm64_ex(ir, tcc_ir_op_get_src2(ir, q));
+      int cid = TCCIR_DECODE_CALL_ID(enc);
+      const IRLtCall *call = cid >= 0 && cid < ir->lt_nb_calls ? &ir->lt_calls[cid] : NULL;
+      int32_t off = lt_so_addr(c, q, tcc_ir_op_get_src1(ir, q), 0);
+      if (call && call->implicit && call->ssize && TCCIR_DECODE_PARAM_IDX(enc) == 0 && off != LT_NOADDR &&
+          !lt_sobj_has(ir, off))
+        lt_sobj_nameless(ir, off, call->ssize, call->spmask);
+      continue;
+    }
+    if (q->op != TCCIR_OP_ASSIGN && q->op != TCCIR_OP_LOAD && q->op != TCCIR_OP_ADD && q->op != TCCIR_OP_SUB &&
+        q->op != TCCIR_OP_STORE)
+      continue;
+    IROperand d = tcc_ir_op_get_dest(ir, q), s1 = tcc_ir_op_get_src1(ir, q);
+    int dp = lt_so_tpos(c, d), p1 = lt_so_tpos(c, s1), k;
+    if (p1 < 0)
+      continue;
+    if (irop_dest_defines_vreg(d))
+    {
+      /* the address itself, or a word read through it */
+      if (dp >= 0 && ndef[dp] == 1 && (k = c->so_tjoin[p1]) >= 0)
+        *(s1.is_lval ? &c->so_tld[dp] : &c->so_tjoin[dp]) = k;
+    }
+    else if (q->op == TCCIR_OP_STORE && !s1.is_lval && c->so_tld[p1] >= 0 && VR_IS_TEMP_LOCAL(irop_get_vreg(d)) &&
+             lt_so_mem(c, d) != LT_NOADDR)
+    {
+      int32_t off = lt_so_mem(c, d);
+      int size = irop_get_btype(d) == IROP_BTYPE_INT64 ? 8 : PTR_SIZE;
+      if (!lt_sobj_has(ir, off))
+        lt_sobj_nameless(ir, off, size, size == 8 ? 3 : 1);
+    }
+  }
+}
+
 /* Before the walks: which temps hold an object's address, which were loaded
    from one, which calls write their result into one, and which objects have
    an address going somewhere else (not followed). */
@@ -4069,6 +4197,7 @@ static void lt_sobj_prepare(LtCtx *c)
       (void)w;
     }
   }
+  lt_sobj_joins(c, ndef);
   c->nsobj = ir->lt_nb_sobjs;
   c->so_untracked = tcc_realloc(c->so_untracked, c->nsobj + 1);
   memset(c->so_untracked, 0, c->nsobj + 1);
@@ -4096,7 +4225,7 @@ static void lt_sobj_prepare(LtCtx *c)
       if (n == 1 && once && (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN) &&
           (a = lt_so_mem(c, ops[1])) != LT_NOADDR && (k = lt_so_at(c, a, &w)) >= 0)
         c->so_tld[dpos] = k;
-      if ((a = lt_so_addr(c, q, ops[n], n == 1)) == LT_NOADDR)
+      if ((a = lt_so_addr(c, q, ops[n], n == 1)) == LT_NOADDR || (n == 1 && c->so_tjoin && dpos >= 0 && c->so_tjoin[dpos] >= 0))
         continue;
       /* an object's address: into a temp (a copy, plus a constant), or an
          argument -- anything else and the object is not followed */
@@ -7901,6 +8030,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   tcc_free(c.so_untracked);
   tcc_free(c.so_tfa);
   tcc_free(c.so_tld);
+  tcc_free(c.so_tjoin);
   tcc_free(c.so_sret);
   tcc_free(c.sbset);
   tcc_free(c.sbcnt);
