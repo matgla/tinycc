@@ -42,6 +42,8 @@ thumb_opcode th_vstr(uint32_t vd, uint32_t rn, int32_t offset, uint32_t is_doubl
 thumb_opcode th_vmov_register(uint16_t vd, uint16_t vm, uint32_t sz);
 thumb_opcode th_vmov_gp_sp(uint16_t rt, uint16_t sn, uint16_t to_arm_register);
 thumb_opcode th_vmov_2gp_dp(uint16_t rt, uint16_t rt2, uint16_t dm, uint16_t to_arm_register);
+thumb_opcode th_vmov_2gp_2sp(uint16_t rt, uint16_t rt2, uint16_t sm, uint16_t to_arm_register);
+thumb_opcode th_vmov_imm(uint16_t vd, uint8_t imm8, uint32_t sz);
 thumb_opcode th_vmrs(uint16_t rt);
 thumb_opcode th_vmsr(uint16_t rt);
 thumb_opcode th_vcvt_float_to_double(uint32_t vd, uint32_t vm);

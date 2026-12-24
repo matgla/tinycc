@@ -4681,6 +4681,25 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
   return (thumb_opcode){0, 0};
 }
 
+/* Encode a floating-point constant as an 8-bit VFPExpandImm value:
+ * +/- (16..31) / 16 * 2^(-3..4).  Returns 1 on success. */
+static int vfp_encode_imm(double val, uint8_t *out_imm8)
+{
+  uint64_t bits;
+  memcpy(&bits, &val, sizeof(bits));
+  uint32_t sign = (uint32_t)(bits >> 63);
+  int exp = (int)((bits >> 52) & 0x7ffu) - 1023;
+  uint64_t mant = bits & ((1ULL << 52) - 1);
+  if (exp < -3 || exp > 4)
+    return 0;
+  if ((mant & ((1ULL << 48) - 1)) != 0)
+    return 0;
+  uint32_t exp_bits = (exp >= 1) ? (uint32_t)(exp - 1) : (uint32_t)(4 | (exp + 3));
+  uint32_t mant4 = (uint32_t)(mant >> 48);
+  *out_imm8 = (uint8_t)((sign << 7) | (exp_bits << 4) | mant4);
+  return 1;
+}
+
 static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
   /* The suffix is part of the mnemonic token ("vmov.f32"), or follows it. */
@@ -4697,18 +4716,94 @@ static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token, const char *orig_
   if (suffix[0] && strcmp(suffix, "f32") && strcmp(suffix, "f64") && strcmp(suffix, "32"))
     tcc_error("vmov: unsupported suffix '.%s'", suffix);
 
-  Operand ops[3] = {};
-  const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  Operand ops[4] = {};
+  int nb_ops = 0;
 
-  if (nb_ops < 2 || nb_ops > 3)
+  if (!parse_operand(s1, &ops[0]))
+    expect("two to four operands");
+  nb_ops = 1;
+
+  if (tok != ',')
+    expect("two to four operands");
+  next(); // skip ','
+
+  /* Immediate form: vmov.f32 sN, #imm or vmov.f64 dN, #imm.  Must be read
+   * before parse_operand/asm_expr, which rejects floating literals. */
+  if (tok == '#')
   {
-    expect("two or three operands");
+    int neg = 0;
+    next(); // skip '#'
+    if (tok == '-')
+    {
+      neg = 1;
+      next();
+    }
+    else if (tok == '+')
+    {
+      next();
+    }
+    if (tok != TOK_PPNUM)
+      tcc_error("vmov: expected floating-point immediate");
+    char *endp = NULL;
+    double val = strtod(tokc.str.data, &endp);
+    if (!endp || endp == tokc.str.data || *endp != '\0')
+      tcc_error("vmov: invalid floating-point immediate '%s'", tokc.str.data);
+    if (neg)
+      val = -val;
+    next();
+
+    if (ops[0].type != OP_VREG32 && ops[0].type != OP_VREG64)
+      tcc_error("vmov: immediate form requires a VFP destination register");
+    if ((!strcmp(suffix, "f64") && ops[0].type != OP_VREG64) ||
+        (!strcmp(suffix, "f32") && ops[0].type != OP_VREG32))
+      tcc_error("vmov: suffix '.%s' does not match the register", suffix);
+
+    uint8_t imm8 = 0;
+    if (!vfp_encode_imm(val, &imm8))
+      tcc_error("vmov: immediate constant cannot be encoded");
+    return th_vmov_imm(ops[0].reg, imm8, ops[0].type == OP_VREG64);
+  }
+
+  while (nb_ops < 4)
+  {
+    if (!parse_operand(s1, &ops[nb_ops]))
+      expect("operand");
+    nb_ops++;
+    if (tok != ',')
+      break;
+    next(); // skip ','
+  }
+
+  if (nb_ops < 2 || nb_ops > 4)
+  {
+    expect("two to four operands");
   }
 
   /* As GAS: .f64 takes no S register, .f32 does not move D to D. */
   if ((!strcmp(suffix, "f64") && (ops[0].type == OP_VREG32 || ops[1].type == OP_VREG32)) ||
       (!strcmp(suffix, "f32") && ops[0].type == OP_VREG64 && ops[1].type == OP_VREG64))
     tcc_error("vmov: suffix '.%s' does not match the registers", suffix);
+
+  // Four operands: vmov s0, s1, r0, r1 or vmov r0, r1, s0, s1
+  if (nb_ops == 4)
+  {
+    if (ops[0].type == OP_VREG32 && ops[1].type == OP_VREG32 &&
+        thumb_operand_is_register(ops[2].type) && thumb_operand_is_register(ops[3].type))
+    {
+      if (ops[1].reg != ops[0].reg + 1 || ops[0].reg >= 31)
+        tcc_error("vmov: single-precision register pair must be consecutive");
+      return th_vmov_2gp_2sp(ops[2].reg, ops[3].reg, ops[0].reg, 0 /* to VFP registers */);
+    }
+    if (thumb_operand_is_register(ops[0].type) && thumb_operand_is_register(ops[1].type) &&
+        ops[2].type == OP_VREG32 && ops[3].type == OP_VREG32)
+    {
+      if (ops[3].reg != ops[2].reg + 1 || ops[2].reg >= 31)
+        tcc_error("vmov: single-precision register pair must be consecutive");
+      return th_vmov_2gp_2sp(ops[0].reg, ops[1].reg, ops[2].reg, 1 /* to ARM registers */);
+    }
+    tcc_error("unsupported four-operand combination for vmov");
+    return (thumb_opcode){0, 0};
+  }
 
   // Three operands: vmov d0, r0, r1 or vmov r0, r1, d0
   if (nb_ops == 3)

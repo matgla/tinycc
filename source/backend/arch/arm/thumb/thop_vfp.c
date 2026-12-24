@@ -506,6 +506,26 @@ thumb_opcode th_vmov_2gp_dp(uint16_t rt, uint16_t rt2, uint16_t dm, uint16_t to_
   return thop_emit_table(&TH_VMOV_2GP_DP, (thop_args){.rd = rt, .rn = rt2, .rm = dm, .imm2 = to_arm_register});
 }
 
+thumb_opcode th_vmov_2gp_2sp(uint16_t rt, uint16_t rt2, uint16_t sm, uint16_t to_arm_register)
+{
+  uint32_t m = sm & 1u;
+  uint32_t vm = (sm >> 1) & 0xfu;
+  uint32_t op = 0xec400a10u | ((uint32_t)(to_arm_register ? 1u : 0u) << 20) |
+                ((uint32_t)(rt2 & 0xfu) << 16) | ((uint32_t)(rt & 0xfu) << 12) | (m << 5) | vm;
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
+thumb_opcode th_vmov_imm(uint16_t vd, uint8_t imm8, uint32_t sz)
+{
+  uint32_t d = sz ? ((vd >> 4) & 1u) : (vd & 1u);
+  uint32_t vd4 = sz ? (vd & 0xfu) : ((vd >> 1) & 0xfu);
+  uint32_t base = sz ? 0xeeb00b00u : 0xeeb00a00u;
+  uint32_t imm4h = ((uint32_t)imm8 >> 4) & 0xfu;
+  uint32_t imm4l = (uint32_t)imm8 & 0xfu;
+  uint32_t op = base | (d << 22) | (imm4h << 16) | (vd4 << 12) | imm4l;
+  return (thumb_opcode){.size = 4, .opcode = op};
+}
+
 thumb_opcode th_vmrs(uint16_t rt)
 {
   return thop_emit_table(&TH_VMRS, (thop_args){.rd = rt});
