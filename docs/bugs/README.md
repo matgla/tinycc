@@ -72,7 +72,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`-Wlifetime` (`lt_takes_return`): returning an inlined `takes(p)` call produces a false error](lifetime-takes-return-inlined-takes-false-error.md) (diagnostics, -O1 up)
 - [`-Wlifetime` (`un_agg_check`): `&s` of an `= undefined` aggregate passed to an inlined `in`/`inout` parameter is not reported](lifetime-un-agg-inlined-in-param-not-reported.md) (diagnostics, -O1 up)
 - [`-Wnull-dereference` (`tcc_ir_null_deref_check`): `NULL + offset` (`p->b`, `p[1]`) silently disappears](lifetime-null-deref-folded-offset-missed-opt.md) (diagnostics, -O1 up)
-- [`diag_state_at_ex` misses active `#pragma GCC diagnostic` after a `#line` directive moves `line_num` backwards](diag-state-at-misses-pragma-after-backward-line-directive.md) (diagnostics, every level)
 - [`tcc_load_alacarte` extracts static archive members for weak undefined (`STB_WEAK`) symbols](tcc-load-alacarte-pulls-weak-undefs.md) (linker, every level)
 
 ## Open reports — code-size corpus gaps (2026-12-04)

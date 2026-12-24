@@ -5940,6 +5940,9 @@ redo:
     file->line_ref += file->line_num - n;
     file->line_delta += file->line_num - n;
     file->line_num = n;
+    /* A #line directive can move line_num backwards or rename the file;
+       carry the active #pragma diagnostic state into the new coordinates. */
+    tcc_diag_include_edge(s1, file->filename, n);
     goto ignore; /* skip optional level number */
 
   case TOK_ERROR:

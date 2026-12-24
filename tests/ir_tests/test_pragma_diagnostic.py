@@ -172,3 +172,38 @@ def test_next_unit_starts_clean(tmp_path):
         cwd=tmp_path,
     )
     assert "'x' is used uninitialized" in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_pragma_across_backward_line_directive(tmp_path, opt):
+    body = (
+        "int f(int x);\n"
+        "#pragma GCC diagnostic push\n"
+        '#pragma GCC diagnostic ignored "-Wparentheses"\n'
+        "#line 1\n"
+        "__attribute__((noinline)) int f(int x) {\n"
+        "  if (x = 1) return 1;\n"
+        "  return 0;\n"
+        "}\n"
+        "#pragma GCC diagnostic pop\n"
+        "int g(int x) {\n"
+        "  if (x = 1) return 1;\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    proc = _run(tmp_path, body, "-Wparentheses", opt)
+    assert [d[0] for d in _diags(proc)] == [7], proc.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_pragma_across_line_rename(tmp_path, opt):
+    body = (
+        "#pragma GCC diagnostic push\n"
+        '#pragma GCC diagnostic ignored "-Wparentheses"\n'
+        '#line 10 "renamed.c"\n'
+        "int f(int x) { if (x = 1) return 1; return 0; }\n"
+        "#pragma GCC diagnostic pop\n"
+        "int g(int x) { if (x = 1) return 1; return 0; }\n"
+    )
+    proc = _run(tmp_path, body, "-Wparentheses", opt)
+    assert [d[0] for d in _diags(proc)] == [12], proc.stderr
