@@ -795,6 +795,18 @@ static __attribute__((noinline)) void block_nonlocal_goto(int buf_off)
   tcc_ir_put(tcc_state->ir, TCCIR_OP_NL_LONGJMP, &buf_sv, NULL, NULL);
 }
 
+/* A loop whose controlling expression, on vtop, is a true constant. */
+static int loop_cond_true(void)
+{
+  return (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !is_float(vtop->type.t) && vtop->c.i != 0;
+}
+
+static void loop_may_not_end(void)
+{
+  if (!nocode_wanted)
+    tcc_state->ir->may_not_end = 1;
+}
+
 /* The jump of `goto S`: into S's chain while S is ahead, through the
    cleanups it leaves. */
 static void gen_label_goto(Sym *s)
@@ -821,6 +833,7 @@ static void gen_label_goto(Sym *s)
   else
   {
     try_call_cleanup_goto(s->cleanupstate);
+    loop_may_not_end();
     gjmp_addr(s->jind);
   }
 }
@@ -988,6 +1001,8 @@ again:
     //         file->filename, file->line_num, vtop->r, vtop->type.t, vtop->vr, (vtop->r & VT_LVAL) ? 1 : 0,
     //         vtop->r & VT_VALMASK, vtop->type.t & VT_BTYPE);
     // a = gvtst(1, 0);
+    if (loop_cond_true())
+      loop_may_not_end();
     a = tcc_ir_codegen_test_gen(tcc_state->ir, 1, -1);
     b = -1; /* Initialize continue chain with -1 sentinel */
     stmt_ft = FT_FALLS;
@@ -1227,10 +1242,16 @@ again:
         objsize_for_phase(OS_FOR_STEP);
       check_cond_assign(line0);
       check_nonvoid_value();
+      if (loop_cond_true())
+        loop_may_not_end();
       a = tcc_ir_codegen_test_gen(tcc_state->ir, 1, -1);
     }
-    else if (ab_for)
-      objsize_for_phase(OS_FOR_STEP);
+    else
+    {
+      loop_may_not_end();
+      if (ab_for)
+        objsize_for_phase(OS_FOR_STEP);
+    }
     skip(';');
     if (tok != ')')
     {
@@ -1302,8 +1323,9 @@ again:
     skip(')');
     skip(';');
     /* do ... while (1) with no break: nothing after it is reached */
-    const int forever = (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST && !is_float(vtop->type.t) &&
-                        vtop->c.i != 0;
+    const int forever = loop_cond_true();
+    if (forever)
+      loop_may_not_end();
     // c = gvtst(0, 0);
     c = tcc_ir_codegen_test_gen(tcc_state->ir, 0, -1);
 

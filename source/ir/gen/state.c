@@ -125,6 +125,7 @@ TCCIRState *tcc_ir_alloc(void)
 
   /* Nested function / static chain fields */
   block->has_static_chain = 0;
+  block->may_not_end = 0;
   block->static_chain_vreg = 0;
   block->parent_loc = 0;
 

@@ -434,7 +434,7 @@ static int ir_opt_backward_jump_has_cond_exit(TCCIRState *ir, int idx)
   IRQuadCompact *q = &ir->compact_instructions[idx];
   int target = (int)tcc_ir_op_dest_imm(ir, q);
 
-  if (target < 0 || target > idx)
+  if (target < 0 || target > idx || ir->may_not_end)
     return 0;
 
   /* Conditional back-edge driven by an in-loop IV update is a finite loop; bare
@@ -1025,6 +1025,10 @@ int tcc_ir_opt_local_only_body_elide(TCCIRState *ir)
     IRQuadCompact *q = &ir->compact_instructions[i];
     if (q->op == TCCIR_OP_NOP)
       continue;
+
+    if (ir->may_not_end && (q->op == TCCIR_OP_JUMP || q->op == TCCIR_OP_JUMPIF) &&
+        (int)tcc_ir_op_dest_imm(ir, q) <= i)
+      return 0;
 
     switch (q->op)
     {

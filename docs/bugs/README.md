@@ -28,7 +28,6 @@ Wrong code in correct C unless it says otherwise; see [../ir_checks.md](../ir_ch
 [../plans/formal_checks.md](../plans/formal_checks.md).
 Alarms not explained yet: [../plans/queue_gcc_dg.md](../plans/queue_gcc_dg.md).
 
-- [ssa:dead_loop (proven and rotated arm) and useless_function_body delete endless loops](dead-loop-endless-loops-proven-and-rotated-arm.md) (-O1 up)
 
 ## Open reports — code-size corpus gaps (2026-12-04)
 

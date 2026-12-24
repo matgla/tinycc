@@ -787,7 +787,8 @@ static const char *tir_iv_name(int k)
   X(forcefp, tcc_state->force_frame_pointer) X(dynsp, tcc_state->func_dynamic_sp)                                      \
   X(forcelr, tcc_state->force_lr_save) X(applyargs, tcc_state->func_save_apply_args)                                   \
   X(applyoff, tcc_state->apply_args_offset) X(selfcalls, tcc_state->self_calls_seen)                                   \
-  X(unrolledloads, ir->unrolled_table_loads) X(maxorig, ir->max_orig_index)
+  X(unrolledloads, ir->unrolled_table_loads) X(maxorig, ir->max_orig_index)                                  \
+  X(maynotend, ir->may_not_end)
 
 static int64_t tir_ir_get(TCCIRState *ir, int k)
 {

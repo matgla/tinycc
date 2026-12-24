@@ -894,6 +894,8 @@ typedef struct TCCIRState
   uint8_t basic_block_start : 1;
   uint8_t prevent_coalescing;
   uint8_t has_static_chain : 1;      /* function uses static chain for nested func */
+  uint8_t may_not_end : 1;           /* `while (1)`, `for (;;)` or a loop of gotos: no pass may assume that such a
+                                      * loop ends (C11 6.8.5p6) */
   uint8_t needs_chain_save : 1;      /* must save chain at FP-4 for multi-hop child access */
   uint8_t emits_set_chain : 1;       /* parent writes R10 (SET_CHAIN/INIT_CHAIN_SLOT) to call a
                                         nested function; R10 is callee-saved, so it must be in
