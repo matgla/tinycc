@@ -307,14 +307,104 @@ void gen_bswap(int size)
   }
 }
 
+/* The `size`-byte integer at `off` bytes into the value spilled at `loc`, as
+ * an unsigned int or unsigned long long. */
+static void fpclass_load(int loc, int vr, int off, int size)
+{
+  CType t = {0};
+  t.t = VT_UNSIGNED | (size == 8 ? VT_LLONG : size == 2 ? VT_SHORT : VT_INT);
+  vset(&t, VT_LOCAL | VT_LVAL, loc + off);
+  vtop->vr = vr;
+  if (size == 2)
+  {
+    t.t = VT_INT | VT_UNSIGNED;
+    gen_cast(&t);
+  }
+}
+
+/* (word & mask) <op> bound, a 0 or 1.  TOK_ULT asks 1 <= word <= bound. */
+static void fpclass_test(int loc, int vr, int off, int size, unsigned long long mask, int op,
+                         unsigned long long bound)
+{
+  const int ty = VT_UNSIGNED | (size == 8 ? VT_LLONG : VT_INT);
+  fpclass_load(loc, vr, off, size);
+  vpush64(ty, mask);
+  gen_op('&');
+  if (op == TOK_ULT)
+  {
+    /* 0 wraps around to the largest value */
+    vpush64(ty, 1);
+    gen_op('-');
+  }
+  vpush64(ty, bound);
+  gen_op(op);
+}
+
+/* __builtin_fpclassify of a runtime value on vtop: tests on its bits, each
+ * adding the distance of its class value from FP_NORMAL's.  `vals` are the
+ * values for NaN, infinity, normal, subnormal and zero. */
+static __attribute__((noinline)) void gen_fpclassify_runtime(const int *vals)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  const int x87 = TYPE_IS_X87_LDOUBLE(vtop->type.t);
+  unsigned long long absm = 0x7fffffffu, inf = 0x7f800000u, mant = 0x007fffffu;
+  int size, align, vr, loc;
+  SValue dst;
+
+  size = type_size(&vtop->type, &align);
+  if (bt == VT_HALF)
+    absm = 0x7fff, inf = 0x7c00, mant = 0x3ff;
+  else if (bt == VT_BF16)
+    absm = 0x7fff, inf = 0x7f80, mant = 0x7f;
+  else if (size == 8)
+    absm = 0x7fffffffffffffffULL, inf = 0x7ff0000000000000ULL, mant = 0x000fffffffffffffULL;
+
+  loc = get_temp_local_var(size, align, &vr);
+  memset(&dst, 0, sizeof(dst));
+  dst.type = vtop->type;
+  dst.r = VT_LOCAL | VT_LVAL;
+  dst.vr = vr;
+  dst.c.i = loc;
+  vpushv(&dst);
+  vswap();
+  vstore();
+  vtop--;
+
+  vpushi(vals[2]);
+  for (int cls = 0; cls < 5; cls++)
+  {
+    if (cls == 2)
+      continue;
+    if (x87)
+    {
+      /* sign and exponent at +8, the mantissa with its integer bit at +0 */
+      fpclass_test(loc, vr, 8, 2, 0x7fff, TOK_EQ, cls < 2 ? 0x7fff : 0);
+      if (cls < 2)
+        fpclass_test(loc, vr, 0, 8, 0x7fffffffffffffffULL, cls == 0 ? TOK_NE : TOK_EQ, 0);
+      else
+        fpclass_test(loc, vr, 0, 8, ~0ULL, cls == 4 ? TOK_EQ : TOK_NE, 0);
+      gen_op('&');
+    }
+    else
+    {
+      static const int ops[5] = {TOK_UGT, TOK_EQ, 0, TOK_ULT, TOK_EQ};
+      fpclass_test(loc, vr, 0, size, absm, ops[cls], cls < 2 ? inf : cls == 3 ? mant : 0);
+    }
+    vpushi(vals[cls] - vals[2]);
+    gen_op('*');
+    gen_op('+');
+  }
+}
+
 /* Extracted from unary_builtin_fp() to reduce stack frame size. */
 void __attribute__((noinline)) unary_builtin_fp2(void)
 {
   switch (tok)
   {
-  /* __builtin_fabs / __builtin_fabsf / __builtin_fabsl */
+  /* __builtin_fabs / __builtin_fabsf / __builtin_fabsf16 / __builtin_fabsl */
   case TOK_builtin_fabs:
   case TOK_builtin_fabsf:
+  case TOK_builtin_fabsf16:
   case TOK_builtin_fabsl:
   {
     int tok1 = tok;
@@ -327,7 +417,7 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
      * folding: fabsf takes a float, fabs a double, fabsl a long double. */
     {
       CType pt;
-      pt.t = (tok1 == TOK_builtin_fabsf) ? VT_FLOAT : (tok1 == TOK_builtin_fabsl) ? VT_LDOUBLE : VT_DOUBLE;
+      pt.t = (tok1 == TOK_builtin_fabsf || tok1 == TOK_builtin_fabsf16) ? VT_FLOAT : (tok1 == TOK_builtin_fabsl) ? VT_LDOUBLE : VT_DOUBLE;
       pt.ref = NULL;
       if ((vtop->type.t & VT_BTYPE) != pt.t)
         gen_cast(&pt);
@@ -373,10 +463,15 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
     else
     {
       /* Runtime: generate call to fabs/fabsf (long double is double here) */
-      int is_float = tok1 == TOK_builtin_fabsf;
+      int is_float = (tok1 == TOK_builtin_fabsf || tok1 == TOK_builtin_fabsf16);
       gen_builtin_libcall(is_float ? TOK___fabsf : TOK___fabs, 1, is_float ? VT_FLOAT : VT_DOUBLE);
       if (tok1 == TOK_builtin_fabsl)
         vtop->type.t = VT_LDOUBLE;
+    }
+    if (tok1 == TOK_builtin_fabsf16)
+    {
+      CType ht = {.t = VT_HALF, .ref = NULL};
+      gen_cast(&ht);
     }
     break;
   }
@@ -971,16 +1066,10 @@ void __attribute__((noinline)) unary_builtin_fp2(void)
     }
     else
     {
-      /* Runtime: use a series of calls: isnan, isinf, finite, then classify.
-       * This is complex at runtime. For now, just call __fpclassifyf/__fpclassifyd
-       * which returns FP_NAN=0, FP_INFINITE=1, FP_NORMAL=4, FP_SUBNORMAL=3, FP_ZERO=2
-       * and then map via a lookup. But there's no standard __fpclassify on newlib.
-       *
-       * Alternative: emit isnan(x) ? nan_val : isinf(x) ? inf_val : x == 0 ? zero_val : isnormal(x) ? normal_val :
-       * subnormal_val This is very complex for the vstack. For now, just emit 0 as a fallback. */
-      tcc_warning("__builtin_fpclassify with non-constant argument not fully supported");
-      vtop--;
-      vpushi(0);
+      const int vals[5] = {fp_nan_val, fp_inf_val, fp_normal_val, fp_subnormal_val, fp_zero_val};
+      if (bt != VT_HALF && bt != VT_BF16)
+        fp_classify_int_operand();
+      gen_fpclassify_runtime(vals);
     }
     break;
   }

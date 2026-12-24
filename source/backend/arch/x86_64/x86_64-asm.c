@@ -437,8 +437,12 @@ static void parse_operand(TCCState *s1, Operand *op)
             if (op->e.v == (uint16_t)op->e.v)
                 op->type |= OP_IM16;
 #ifdef TCC_TARGET_X86_64
-            if (op->e.v != (int32_t)op->e.v && op->e.v != (uint32_t)op->e.v)
-                op->type = OP_IM64;
+            if (op->e.v != (int32_t)op->e.v) {
+                if (op->e.v != (uint32_t)op->e.v)
+                    op->type = OP_IM64;
+                else
+                    op->type |= OP_IM64;
+            }
 #endif
         }
     } else {
@@ -814,7 +818,7 @@ again:
 	/* Special case for moves.  Selecting the IM64->REG64 form
 	   should only be done if we really have an >32bit imm64, and that
 	   is hardcoded.  Ignore it here.  */
-	if (pa->opcode == 0xb0 && ops[0].type != OP_IM64
+	if (pa->opcode == 0xb0 && !(ops[0].type & OP_IM64)
 	    && (ops[1].type & OP_REG) == OP_REG64
 	    && !(pa->instr_type & OPC_0F))
 	    continue;
@@ -854,6 +858,14 @@ again:
 	    op_type[i] = v;
             if ((ops[i].type & v) == 0)
                 goto next;
+#ifdef TCC_TARGET_X86_64
+            /* An immediate in [2^31, 2^32) cannot be encoded as a sign-extended
+               imm32 for a 64-bit operand (movq uses movabs instead). */
+            if ((s == 3 || (pa->instr_type & OPC_48))
+                && (ops[i].type & OP_IM64) && !(v & OP_IM64)
+                && !ops[i].e.sym && ops[i].e.v != (int32_t)ops[i].e.v)
+                goto next;
+#endif
 	    alltypes |= ops[i].type;
         }
         (void)alltypes; /* maybe unused */
@@ -880,6 +892,15 @@ again:
 		&& strchr("wlq", ts->str[ts->len-1])
 		&& !memcmp(ts->str, "cmov", 4)) {
 		opcode = tok_alloc(ts->str, ts->len-1)->tok;
+		goto again;
+	    }
+	    if ((ts->len == 6 && !memcmp(ts->str, "movabs", 6)) ||
+		(ts->len == 7 && !memcmp(ts->str, "movabs", 6) && strchr("bwlq", ts->str[6]))) {
+		char mname[5] = "mov";
+		int mlen = 3;
+		if (ts->len == 7)
+		    mname[mlen++] = ts->str[6];
+		opcode = tok_alloc(mname, mlen)->tok;
 		goto again;
 	    }
             tcc_error("unknown opcode '%s'", ts->str);
@@ -1304,21 +1325,39 @@ static const uint8_t asm_any_regs[] = {0, 1, 2, 6, 7, 8, 9, 3, 12, 13, 14, 15};
 
 ST_FUNC void asm_check_constraints(ASMOperand *operands, int nb_operands, int nb_outputs)
 {
-    unsigned char referenced[MAX_ASM_OPERANDS] = {0};
+    uint32_t referenced[MAX_ASM_OPERANDS] = {0};
     for (int i = 0; i < nb_operands; i++) {
         const char *str = operands[i].constraint, *p;
         for (p = str; *p; p++)
             if ((*p == '+' || *p == '&') && i >= nb_outputs)
                 tcc_error("'%c' modifier can only be applied to outputs", *p);
         str = skip_constraint_modifiers(str);
-        if (isnum(*str) || *str == '[') {
-            int k = find_constraint(operands, nb_operands, str, NULL);
-            if ((unsigned)k >= i || i < nb_outputs)
-                tcc_error("invalid reference in constraint %d ('%s')", i, str);
-            if (referenced[k]++)
-                tcc_error("cannot reference twice the same operand");
-        } else
-            constraint_priority(str);
+        int alt_idx = 0;
+        for (p = str; *p; alt_idx++) {
+            const char *end = strchr(p, ',');
+            char abuf[64];
+            size_t alen = end ? (size_t)(end - p) : strlen(p);
+            if (alen >= sizeof(abuf))
+                alen = sizeof(abuf) - 1;
+            memcpy(abuf, p, alen);
+            abuf[alen] = '\0';
+            const char *ap = skip_constraint_modifiers(abuf);
+            if (isnum(*ap) || *ap == '[') {
+                int k = find_constraint(operands, nb_operands, ap, NULL);
+                if ((unsigned)k >= (unsigned)i || i < nb_outputs)
+                    tcc_error("invalid reference in constraint %d ('%s')", i, ap);
+                if (alt_idx < 32) {
+                    if (referenced[k] & (1u << alt_idx))
+                        tcc_error("cannot reference twice the same operand");
+                    referenced[k] |= 1u << alt_idx;
+                }
+            } else {
+                constraint_priority(ap);
+            }
+            if (!end)
+                break;
+            p = end + 1;
+        }
     }
 }
 
@@ -1361,7 +1400,18 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
             op->priority = 1;
             op->reg = op->regvar - 1;
         } else {
-            op->priority = constraint_priority(str);
+            const char *end = strchr(str, ',');
+            if (end) {
+                char abuf[64];
+                size_t alen = (size_t)(end - str);
+                if (alen >= sizeof(abuf))
+                    alen = sizeof(abuf) - 1;
+                memcpy(abuf, str, alen);
+                abuf[alen] = '\0';
+                op->priority = constraint_priority(abuf);
+            } else {
+                op->priority = constraint_priority(str);
+            }
         }
     }
 
@@ -1901,46 +1951,124 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
             } else if (in && !clobber_regs[ASM_REG_ST0 + slot - 1])
                 tcc_gen_x87_asm_pop(NULL);
         }
-        for(i = 0 ; i < nb_outputs; i++) {
+        /* Sequence output write-backs as a parallel move so an earlier store
+         * cannot clobber a later output's source register or shared home
+         * register (e.g. a dead earlier output sharing RAX with a live one). */
+        uint8_t out_pending[MAX_ASM_OPERANDS];
+        int out_dst_reg[MAX_ASM_OPERANDS];
+        int out_save_slot[MAX_ASM_OPERANDS];
+        MachineOperand out_mop[MAX_ASM_OPERANDS];
+        memset(out_pending, 0, sizeof(out_pending));
+        for (i = 0; i < nb_outputs; i++) {
             op = &operands[i];
+            out_dst_reg[i] = -1;
+            out_save_slot[i] = -1;
             if (op->reg < 0)
                 continue;
             if ((op->vt->r & VT_VALMASK) == VT_LLOCAL) {
-                if (!op->is_memory) {
-                    MachineOperand addr_mop = asm_llocal_slot(op->vt);
-                    tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
-                    MachineOperand store_mop;
-                    memset(&store_mop, 0, sizeof(store_mop));
-                    store_mop.kind = MACH_OP_REG;
-                    store_mop.btype = asm_irop_btype(op->vt->type.t & VT_BTYPE);
-                    store_mop.is_unsigned = (op->vt->type.t & VT_UNSIGNED) != 0;
-                    store_mop.u.reg.r0 = out_reg;
-                    store_mop.u.reg.r1 = -1;
-                    store_mop.vreg = -1;
-                    store_mop.needs_deref = true;
-                    tcc_gen_mach_store_from_reg(op->reg, &store_mop);
-                }
+                if (!op->is_memory)
+                    out_pending[i] = 1;
             } else if (op->is_memory) {
                 /* the asm wrote the memory itself */
             } else {
                 IROperand ir_op = asm_operand_irop(op->vt);
                 MachineOperand mop = machine_op_from_ir(tcc_state->ir, &ir_op);
-                if (mop.kind == MACH_OP_REG && !mop.needs_deref && mop.u.reg.r0 >= 0 && mop.u.reg.r0 < 16 &&
-                    (saved_regset & (1u << mop.u.reg.r0))) {
-                    /* the home is a register the asm saved: the restore
-                       below would drop the value, so it goes into the save
-                       slot.  mov %reg, disp(%rsp) */
-                    int slot = 0;
-                    for (int k = (int)sizeof(reg_saved) - 1; k >= 0 && reg_saved[k] != mop.u.reg.r0; k--)
-                        if (saved_regset & (1u << reg_saved[k]))
-                            slot += 8;
-                    g(0x48 | (op->reg >= 8 ? 4 : 0));
-                    g(0x89);
-                    g(0x44 | ((op->reg & 7) << 3));
-                    g(0x24);
-                    g(slot);
-                } else
-                    tcc_gen_mach_store_from_reg(op->reg, &mop);
+                out_mop[i] = mop;
+                out_pending[i] = 1;
+                if (mop.kind == MACH_OP_REG && !mop.needs_deref && mop.u.reg.r0 >= 0 && mop.u.reg.r0 < 16) {
+                    if (saved_regset & (1u << mop.u.reg.r0)) {
+                        int slot = 0;
+                        for (int k = (int)sizeof(reg_saved) - 1; k >= 0 && reg_saved[k] != mop.u.reg.r0; k--)
+                            if (saved_regset & (1u << reg_saved[k]))
+                                slot += 8;
+                        out_save_slot[i] = slot;
+                    } else {
+                        out_dst_reg[i] = mop.u.reg.r0;
+                    }
+                }
+            }
+        }
+        /* First emit all non-register-home stores (memory / saved-reg slots);
+         * they never clobber any output's source register. */
+        for (i = 0; i < nb_outputs; i++) {
+            if (!out_pending[i] || out_dst_reg[i] >= 0)
+                continue;
+            op = &operands[i];
+            if ((op->vt->r & VT_VALMASK) == VT_LLOCAL) {
+                MachineOperand addr_mop = asm_llocal_slot(op->vt);
+                tcc_gen_mach_load_to_reg(out_reg, &addr_mop);
+                MachineOperand store_mop;
+                memset(&store_mop, 0, sizeof(store_mop));
+                store_mop.kind = MACH_OP_REG;
+                store_mop.btype = asm_irop_btype(op->vt->type.t & VT_BTYPE);
+                store_mop.is_unsigned = (op->vt->type.t & VT_UNSIGNED) != 0;
+                store_mop.u.reg.r0 = out_reg;
+                store_mop.u.reg.r1 = -1;
+                store_mop.vreg = -1;
+                store_mop.needs_deref = true;
+                tcc_gen_mach_store_from_reg(op->reg, &store_mop);
+            } else if (out_save_slot[i] >= 0) {
+                g(0x48 | (op->reg >= 8 ? 4 : 0));
+                g(0x89);
+                g(0x44 | ((op->reg & 7) << 3));
+                g(0x24);
+                g(out_save_slot[i]);
+            } else {
+                tcc_gen_mach_store_from_reg(op->reg, &out_mop[i]);
+            }
+            out_pending[i] = 0;
+        }
+        /* If multiple outputs share the same home register, only the last one
+         * in operand order survives (matching the sequential semantics without
+         * overwriting an earlier live source). */
+        for (i = 0; i < nb_outputs; i++) {
+            if (!out_pending[i])
+                continue;
+            for (int j = i + 1; j < nb_outputs; j++) {
+                if (out_pending[j] && out_dst_reg[j] == out_dst_reg[i]) {
+                    out_pending[i] = 0;
+                    break;
+                }
+            }
+        }
+        /* Drop self-moves (dst == src). */
+        for (i = 0; i < nb_outputs; i++) {
+            if (out_pending[i] && out_dst_reg[i] == operands[i].reg)
+                out_pending[i] = 0;
+        }
+        /* Resolve remaining register-to-register moves, breaking cycles via push/pop. */
+        for (;;) {
+            int progressed = 0, remaining = 0;
+            for (i = 0; i < nb_outputs; i++) {
+                if (!out_pending[i])
+                    continue;
+                remaining++;
+                int blocked = 0;
+                for (int j = 0; j < nb_outputs; j++) {
+                    if (out_pending[j] && j != i && operands[j].reg == out_dst_reg[i]) {
+                        blocked = 1;
+                        break;
+                    }
+                }
+                if (!blocked) {
+                    tcc_gen_mach_store_from_reg(operands[i].reg, &out_mop[i]);
+                    out_pending[i] = 0;
+                    progressed = 1;
+                }
+            }
+            if (!remaining)
+                break;
+            if (!progressed) {
+                /* Cycle: push all remaining sources, then pop into destinations. */
+                for (i = 0; i < nb_outputs; i++)
+                    if (out_pending[i])
+                        asm_push(operands[i].reg);
+                for (i = nb_outputs - 1; i >= 0; i--)
+                    if (out_pending[i]) {
+                        asm_pop(out_dst_reg[i]);
+                        out_pending[i] = 0;
+                    }
+                break;
             }
         }
         for(i = (int)sizeof(reg_saved) - 1; i >= 0; i--)

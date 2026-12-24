@@ -1,6 +1,6 @@
 # Endless loops are deleted in two more places of ssa:dead_loop and by useless_function_body
 
-**Status:** open · **Severity:** correctness (a program that must hang goes on) · **Found:** 2026-12-03 (attack on ssa:dead_loop) · **Reported by:** claude-opus-5-5
+**Status:** open (partial fix 2026-12-24: A already hangs on HEAD and B now requires `step == 1` in `dead_loop.c:1333`; C remains open — needs a frontend mark for `while (1)`/`goto` loops and a C11 6.8.5p6 design decision) · **Severity:** correctness (a program that must hang goes on) · **Found:** 2026-12-03 (attack on ssa:dead_loop) · **Reported by:** claude-opus-5-5
 
 ## Summary
 

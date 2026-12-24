@@ -114,6 +114,8 @@ void tcc_ls_compact_stack_locations(LSLiveIntervalState *ls, int spill_base);
 /* The same, with the slots ordered by weights[i] (per interval, summed over
  * the intervals sharing a slot) per byte: the heaviest nearest SP. */
 void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights);
+void tcc_ls_compact_stack_locations_weighted_ex(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights,
+                                                const int *min_sizes);
 
 void tcc_ls_reset_scratch_cache(LSLiveIntervalState *ls);
 

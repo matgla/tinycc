@@ -871,12 +871,20 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
                                       int *nonstatic_global_copier_out)
 {
 #ifdef CONFIG_TCC_DEBUG
+  const char *dump_fn = sym ? get_tok_str(sym->v, NULL) : NULL;
+  tcc_ir_dump_set_func_name(dump_fn);
   if (tcc_state->dump_ir)
   {
     tcc_ir_dump_set_show_physical_regs(0); /* Show only virtual registers */
-    printf("=== IR BEFORE OPTIMIZATIONS ===\n");
+    if (dump_fn && dump_fn[0])
+      printf("=== IR BEFORE OPTIMIZATIONS: %s ===\n", dump_fn);
+    else
+      printf("=== IR BEFORE OPTIMIZATIONS ===\n");
     tcc_ir_show(ir);
-    printf("=== END IR BEFORE OPTIMIZATIONS ===\n");
+    if (dump_fn && dump_fn[0])
+      printf("=== END IR BEFORE OPTIMIZATIONS: %s ===\n", dump_fn);
+    else
+      printf("=== END IR BEFORE OPTIMIZATIONS ===\n");
   }
 #endif
 
@@ -905,4 +913,9 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   run_post_pipeline_passes(ir);
 
   analyze_function_properties(ir, sym, func_var, nonstatic_global_copier_out);
+
+  /* Run before register allocation (e.g. ra:fwd_diamond), which can remove
+     one incoming copy of a merged pointer and leave only the sret-derived def. */
+  if (TCC_OPT(tcc_state, opt_dead_store))
+    tcc_ir_analyze_pure_via_sret(ir, sym);
 }

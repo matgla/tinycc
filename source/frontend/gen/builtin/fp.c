@@ -90,6 +90,14 @@ void __attribute__((noinline)) unary_builtin_alloca(void)
       loc -= PTR_SIZE;
       int alloca_slot = loc;
       tcc_ir_gen_vla_sp_save(tcc_state->ir, alloca_slot);
+      /* Leaving a nested VLA scope restores the stack pointer saved for the
+         enclosing one: save it again, below this block. */
+      for (struct scope *sc = cur_scope; sc; sc = sc->prev)
+        if (sc->vla.num)
+        {
+          tcc_ir_gen_vla_sp_save(tcc_state->ir, sc->vla.loc);
+          break;
+        }
       /* a load of it is a frame address: -Wreturn-local-addr, -Wdangling-pointer */
       tcc_ir_dp_add_alloca_slot(tcc_state->ir, alloca_slot);
 #ifdef CONFIG_TCC_BCHECK
@@ -284,7 +292,7 @@ static int fp_is_nonnative_real(const SValue *sv)
           bt == VT_BF16);
 }
 
-static void fp_classify_int_operand(void)
+void fp_classify_int_operand(void)
 {
   if (fp_is_nonnative_real(vtop))
   {
@@ -693,9 +701,10 @@ void __attribute__((noinline)) unary_builtin_fp(void)
     break;
   }
 
-  /* __builtin_inf / __builtin_inff / __builtin_infl — no-argument, return +Infinity */
+  /* __builtin_inf / __builtin_inff / __builtin_inff16 / __builtin_infl — no-argument, return +Infinity */
   case TOK_builtin_inf:
   case TOK_builtin_inff:
+  case TOK_builtin_inff16:
   case TOK_builtin_infl:
   {
     int tok1 = tok;
@@ -703,7 +712,7 @@ void __attribute__((noinline)) unary_builtin_fp(void)
     skip('(');
     skip(')');
 
-    if (tok1 == TOK_builtin_inff)
+    if (tok1 == TOK_builtin_inff || tok1 == TOK_builtin_inff16)
     {
       union
       {
@@ -717,6 +726,11 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       vpush(&ft);
       vtop->r = VT_CONST;
       vtop->c.f = u.f;
+      if (tok1 == TOK_builtin_inff16)
+      {
+        CType ht = {.t = VT_HALF, .ref = NULL};
+        gen_cast(&ht);
+      }
     }
     else
     {
@@ -739,9 +753,10 @@ void __attribute__((noinline)) unary_builtin_fp(void)
     break;
   }
 
-  /* __builtin_nan / __builtin_nanf / __builtin_nanl — takes a const char * arg, return NaN */
+  /* __builtin_nan / __builtin_nanf / __builtin_nanf16 / __builtin_nanl — takes a const char * arg, return NaN */
   case TOK_builtin_nan:
   case TOK_builtin_nanf:
+  case TOK_builtin_nanf16:
   case TOK_builtin_nanl:
   {
     int tok1 = tok;
@@ -787,23 +802,33 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       if (nocode_wanted || !tcc_state->ir)
       {
         vpop();
-        CType rt = {.t = tok1 == TOK_builtin_nanf ? VT_FLOAT : tok1 == TOK_builtin_nanl ? VT_LDOUBLE_T : VT_DOUBLE,
+        CType rt = {.t = (tok1 == TOK_builtin_nanf || tok1 == TOK_builtin_nanf16) ? VT_FLOAT : tok1 == TOK_builtin_nanl ? VT_LDOUBLE_T : VT_DOUBLE,
                     .ref = NULL};
         vpush(&rt);
         vtop->r = VT_CONST;
+        if (tok1 == TOK_builtin_nanf16)
+        {
+          CType ht = {.t = VT_HALF, .ref = NULL};
+          gen_cast(&ht);
+        }
         break;
       }
-      const char *fname = (tok1 == TOK_builtin_nanf)   ? "nanf"
+      const char *fname = (tok1 == TOK_builtin_nanf || tok1 == TOK_builtin_nanf16) ? "nanf"
                           : (tok1 == TOK_builtin_nanl) ? "nanl"
                                                        : "nan";
-      int ret_t = (tok1 == TOK_builtin_nanf)   ? VT_FLOAT
+      int ret_t = (tok1 == TOK_builtin_nanf || tok1 == TOK_builtin_nanf16) ? VT_FLOAT
                   : (tok1 == TOK_builtin_nanl) ? VT_LDOUBLE_T
                                                : VT_DOUBLE;
       gen_builtin_libcall(tok_alloc_const(fname), 1, ret_t);
+      if (tok1 == TOK_builtin_nanf16)
+      {
+        CType ht = {.t = VT_HALF, .ref = NULL};
+        gen_cast(&ht);
+      }
       break;
     }
 
-    if (tok1 == TOK_builtin_nanf)
+    if (tok1 == TOK_builtin_nanf || tok1 == TOK_builtin_nanf16)
     {
       union
       {
@@ -818,6 +843,11 @@ void __attribute__((noinline)) unary_builtin_fp(void)
       vpush(&ft);
       vtop->r = VT_CONST;
       vtop->c.f = u.f;
+      if (tok1 == TOK_builtin_nanf16)
+      {
+        CType ht = {.t = VT_HALF, .ref = NULL};
+        gen_cast(&ht);
+      }
     }
     else
     {

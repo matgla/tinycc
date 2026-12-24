@@ -30,6 +30,14 @@ static void sym_to_attr(AttributeDef *ad, Sym *s)
   merge_funcattr(&ad->f, &s->f);
 }
 
+/* A type name in typeof or _Atomic() declares as its typedef would: a
+   declarator deriving from it leaves the alignment behind. */
+static void type_name_align(AttributeDef *ad, int aligned)
+{
+  if (aligned > ad->typedef_aligned)
+    ad->typedef_aligned = aligned;
+}
+
 /* Add type qualifiers to a type. If the type is an array then the qualifiers
    are added to the element type, copied because it could be a typedef. */
 /* Qualify `type`; for an array type that means its (innermost) element type,
@@ -436,7 +444,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       t = type->t;
       if (tok == '(')
       {
-        parse_expr_type(&type1);
+        type_name_align(ad, parse_expr_type(&type1));
         /* remove all storage modifiers except typedef */
         type1.t &= ~(VT_STORAGE & ~VT_TYPEDEF);
         if (type1.ref)
@@ -580,7 +588,7 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
     case TOK_TYPEOF2:
     case TOK_TYPEOF3:
       next();
-      parse_expr_type(&type1);
+      type_name_align(ad, parse_expr_type(&type1));
       /* remove all storage modifiers except typedef */
       type1.t &= ~(VT_STORAGE & ~VT_TYPEDEF);
       if ((type1.t & VT_BTYPE) == VT_FUNC && type1.ref)
@@ -941,9 +949,10 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
          clang ignore it on a typedef of a scalar or an array, and one that
          was written on a struct already shaped that struct's layout */
       {
-        const int packed = ad->a.packed;
+        const int packed = ad->a.packed, aligned = ad->a.aligned;
         sym_to_attr(ad, s);
         ad->a.packed = packed;
+        ad->a.aligned = aligned;
         ad->typedef_aligned = s->a.aligned;
       }
       if (s->a.attr_facts)

@@ -224,14 +224,14 @@ def _dumps(src, job, level, passes):
     line = next((l for l in err.splitlines() if l.startswith("irexec:") and ("after " in l or "unsupported" in l)), "")
     if not front:   # irexec cannot run it: the -dump-ir section before the optimizations (unnamed)
         _, o2, e2 = R.sandbox([R.TCC, "-ccompat", "-w", "-O" + level, "-dump-ir", "-c", src, "-o", job / "y.o"], job, 120)
-        secs2 = re.findall(r"^=== IR BEFORE OPTIMIZATIONS ===\n(.*?)^=== END IR BEFORE OPTIMIZATIONS ===", o2 + e2, re.S | re.M)
-        front = ["=== -dump-ir BEFORE OPTIMIZATIONS, function %d of the file (unnamed) ===\n%s" % (i, t[:4000])
-                 for i, t in enumerate(secs2, 1)]
+        secs2 = re.findall(r"^=== IR BEFORE OPTIMIZATIONS(?:: (\S+))? ===\n(.*?)^=== END IR BEFORE OPTIMIZATIONS(?:: \1)? ===", o2 + e2, re.S | re.M)
+        front = ["=== -dump-ir BEFORE OPTIMIZATIONS, %s ===\n%s" % (fn or "function %d of the file (unnamed)" % i, t[:4000])
+                 for i, (fn, t) in enumerate(secs2, 1)]
     # the IR around the suspect pass: the section of the pass before it and its own (-dump-ir-passes=all)
     around = ""
     _, o3, e3 = R.sandbox([R.TCC, "-ccompat", "-w", "-O" + level, "-dump-ir-passes=all", "-c", src, "-o", job / "z.o"],
                           job, 120)
-    secs3 = re.findall(r"^=== AFTER (\S+) ===\n(.*?)^=== END AFTER \1 ===", o3 + e3, re.S | re.M)
+    secs3 = re.findall(r"^=== AFTER (\S+?)(?:: \S+)? ===\n(.*?)^=== END AFTER \1(?:: \S+)? ===", o3 + e3, re.S | re.M)
     for n in passes:
         idx = [i for i, (p, _) in enumerate(secs3) if p == n]
         for i in idx[:2]:   # the first two functions that have it (main comes last in the file usually)

@@ -2371,7 +2371,7 @@ int thumb_callee_noreturn(const MachineOperand *func_mop)
   Sym *sym;
   if (func_mop->kind != MACH_OP_SYMBOL || !(sym = func_mop->u.sym.sym) || (sym->v & SYM_FIELD))
     return 0;
-  return (sym->type.t & VT_BTYPE) == VT_FUNC && sym->type.ref && sym->type.ref->f.func_noreturn;
+  return (sym->type.t & VT_BTYPE) == VT_FUNC && sym_func_noreturn(sym);
 }
 
 ST_FUNC int tcc_gen_machine_callee_in_this_module(Sym *sym)
@@ -3177,6 +3177,8 @@ ST_FUNC void tcc_gen_machine_func_call_mop(MachineOperand func_mop, IROperand ca
   memset(&layout, 0, sizeof(layout));
 
   thumb_call_layout_abi_flags(&layout, func_mop.kind == MACH_OP_SYMBOL ? func_mop.u.sym.sym : NULL);
+  if (ir->compact_instructions[call_idx].is_variadic_call)
+    layout.is_variadic = 1;
 
   small_sequence(ThumbIROperandSequence) args_owner = {0};
   small_sequence(ThumbMachineOperandSequence) mops_owner = {0};

@@ -2204,7 +2204,7 @@ ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
 {
   const char *name = tcc_filename_intern(filename);
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
+    if (s1->sys_files[i].name == name && !s1->sys_files[i].end_line)
     {
       if (line < s1->sys_files[i].line)
         s1->sys_files[i].line = line;
@@ -2213,7 +2213,20 @@ ST_FUNC void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
   if (!(s1->nb_sys_files & (s1->nb_sys_files - 1)))
     s1->sys_files = tcc_realloc(s1->sys_files, (s1->nb_sys_files ? 2 * s1->nb_sys_files : 4) * sizeof *s1->sys_files);
   s1->sys_files[s1->nb_sys_files].name = name;
-  s1->sys_files[s1->nb_sys_files++].line = line;
+  s1->sys_files[s1->nb_sys_files].line = line;
+  s1->sys_files[s1->nb_sys_files++].end_line = 0;
+}
+
+/* Close any open system-header range for FILENAME at LINE (exclusive). */
+ST_FUNC void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line)
+{
+  const char *name;
+  if (!s1->nb_sys_files)
+    return;
+  name = tcc_filename_intern(filename);
+  for (int i = 0; i < s1->nb_sys_files; i++)
+    if (s1->sys_files[i].name == name && !s1->sys_files[i].end_line && s1->sys_files[i].line <= line)
+      s1->sys_files[i].end_line = line;
 }
 
 /* FILENAME is a system header at LINE (tcc_sys_mark_file) */
@@ -2224,8 +2237,9 @@ ST_FUNC int tcc_sys_file(TCCState *s1, const char *filename, int line)
     return 0;
   name = tcc_filename_intern(filename);
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
-      return line >= s1->sys_files[i].line;
+    if (s1->sys_files[i].name == name && line >= s1->sys_files[i].line &&
+        (!s1->sys_files[i].end_line || line < s1->sys_files[i].end_line))
+      return 1;
   return 0;
 }
 
@@ -2240,8 +2254,9 @@ static int diag_sys_at(TCCState *s1, BufferedFile *f, const char *name, int line
   if (!s1->nb_sys_files)
     return 0;
   for (int i = 0; i < s1->nb_sys_files; i++)
-    if (s1->sys_files[i].name == name)
-      return line >= s1->sys_files[i].line;
+    if (s1->sys_files[i].name == name && line >= s1->sys_files[i].line &&
+        (!s1->sys_files[i].end_line || line < s1->sys_files[i].end_line))
+      return 1;
   return 0;
 }
 
@@ -2771,6 +2786,7 @@ LIBTCCAPI void tcc_delete(TCCState *s1)
   tcc_taint_link_free(s1);
   tcc_stack_usage_free(s1);
   tcc_free(s1->gc_keep);
+  tcc_free(s1->gc_used_syms);
   /* free target-specific backend state */
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
   arm_deinit(s1);
@@ -4257,7 +4273,7 @@ static const struct FlagDef *diag_option(const char *name)
   const size_t len = eq ? (size_t)(eq - name) : strlen(name);
   for (const FlagDef *p = options_W; p->name; ++p)
     if (!strncmp(p->name, name, len) && !p->name[len])
-      return p;
+      return eq && !strncmp(name, "unused", len) && len == 6 ? NULL : p;
   return NULL;
 }
 
@@ -4271,6 +4287,47 @@ ST_FUNC void tcc_diag_include_edge(TCCState *s1, const char *file, int line)
     diag_record(s1, file, line);
 }
 
+static void diag_levels_copy(TCCState *s1, unsigned char levels[4], int restore)
+{
+  unsigned char *const at[4] = {&s1->array_bounds_level, &s1->format_overflow_level, &s1->format_truncation_level,
+                                &s1->stringop_level};
+  for (int i = 0; i < 4; i++)
+    if (restore)
+      *at[i] = levels[i];
+    else
+      levels[i] = *at[i];
+}
+
+/* `-Wfoo=N` in a diagnostic pragma: 1 to go on (*value 0 when N turns the
+   warning off), 0 for an option that takes no number. */
+static int diag_pragma_level(TCCState *s1, const char *option, int *value)
+{
+  static const char *const names[] = {"array-bounds", "format-overflow", "format-truncation", "stringop-overflow",
+                                      "alloc-size-larger-than", "frame-larger-than", "stack-usage"};
+  unsigned char *const at[4] = {&s1->array_bounds_level, &s1->format_overflow_level, &s1->format_truncation_level,
+                                &s1->stringop_level};
+  const char *eq = strchr(option, '=');
+  const size_t len = eq - option;
+  for (int i = 0; i < 7; i++)
+  {
+    if (strncmp(names[i], option, len) || names[i][len])
+      continue;
+    if (i < 4 && *value)
+    {
+      char *end;
+      const unsigned long n = strtoul(eq + 1, &end, 10);
+      if (!eq[1] || *end || n > (i ? 4 : 2))
+        return 0;
+      if (n)
+        *at[i] = n;
+      else
+        *value = 0;
+    }
+    return 1;
+  }
+  return 0;
+}
+
 ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option, const char *file, int line)
 {
   if (!s1->nb_diag_snaps)
@@ -4279,6 +4336,7 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
   {
     if (!(s1->nb_diag_stack & (s1->nb_diag_stack - 1)))
       s1->diag_stack = tcc_realloc(s1->diag_stack, (s1->nb_diag_stack ? 2 * s1->nb_diag_stack : 4) * sizeof(DiagSnap));
+    diag_levels_copy(s1, s1->diag_stack[s1->nb_diag_stack].levels, 0);
     memcpy(s1->diag_stack[s1->nb_diag_stack++].w, &s1->warn_none, DIAG_W_SIZE);
     return;
   }
@@ -4290,6 +4348,7 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
       return;
     }
     memcpy(&s1->warn_none, s1->diag_stack[--s1->nb_diag_stack].w, DIAG_W_SIZE);
+    diag_levels_copy(s1, s1->diag_stack[s1->nb_diag_stack].levels, 1);
     /* the strict options are what the region says, not what the push saw: a
        push inside unsafe { } saved them off */
     if (s1->unsafe_depth)
@@ -4318,6 +4377,11 @@ ST_FUNC void tcc_pragma_diagnostic(TCCState *s1, int action, const char *option,
       return;
     }
     value = action == DIAG_PRAGMA_IGNORED ? 0 : action == DIAG_PRAGMA_ERROR ? WARN_ON | WARN_ERR : WARN_ON | WARN_NOE;
+    if (p && strchr(option, '=') && !diag_pragma_level(s1, option, &value))
+    {
+      tcc_warning_c(warn_unsupported)("#pragma diagnostic: unknown option '-W%s'", option);
+      return;
+    }
     if (s1->strict_lifetime && value != (WARN_ON | WARN_ERR) && (all ? 0 : (p->flags & WD_STRICT)))
     {
       tcc_warning("#pragma diagnostic: -W%s is an error in yasc and cannot be lowered: use unsafe { }", p->name);
@@ -5494,12 +5558,13 @@ ST_FUNC int tcc_set_options_midfile(TCCState *s, const char *r)
   int ret;
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
   int fpu = s->fpu_type;
+  int float_abi = s->float_abi;
 #endif
   options_midfile = 1;
   ret = tcc_set_options(s, r);
   options_midfile = 0;
 #if defined(TCC_TARGET_ARM) || defined(TCC_TARGET_ARM_THUMB)
-  if (s->fpu_type != fpu)
+  if (s->fpu_type != fpu || s->float_abi != float_abi)
     arm_fpu_option_changed(s);
 #endif
   return ret;

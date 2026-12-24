@@ -1,6 +1,6 @@
 # -Wlifetime slot check: `return`, `break`, `goto` out of a block do not report the block's owned members
 
-**Status:** open · **Severity:** correctness (false negative: leak) · **Found:** 2026-12-03 (manual review of tcc_ir_slot_check) · **Reported by:** claude-sonnet-5-5
+**Status:** closed (fixed in `source/ir/lifetime.c`: `sc_sel` accepts `-2` on function exit so inner-block owned members are checked on `return`; outgoing jump edges crossing `c->end[x]` report leaks for those scopes) · **Severity:** correctness (false negative: leak) · **Found:** 2026-12-03 (manual review of tcc_ir_slot_check) · **Reported by:** claude-sonnet-5-5
 
 ## Summary
 

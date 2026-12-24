@@ -948,7 +948,12 @@ static void nrvo_uses(TCCIRState *ir, const NrvoRange *r, int nr, NrvoUses *u)
         }
       }
       else if (nrvo_inspects(op))
-        ;
+      {
+        /* Comparing or testing two distinct tracked objects' addresses reveals
+         * whether they share storage (C17 6.5.9p6). */
+        if (u->borrow_calls && (val & (val - 1)))
+          eh |= val;
+      }
       else if (nrvo_derives(op))
       {
         if (mem_def >= 0)

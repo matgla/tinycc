@@ -32,6 +32,7 @@
 #include "../ir/lifetime.c"
 #undef BS_DEAD
 #undef BS_LIVE
+#undef DP_ANY_OFF
 #undef DP_FRAME
 #undef DP_INDEX
 #undef DP_KIND
@@ -116,6 +117,7 @@
 #undef VE_DIRECT
 #undef VE_FRAME_BASE
 #undef VE_IS_PATH
+#undef VE_LAST
 #undef VE_LOST
 #undef VE_MAX_OWNED
 #undef VE_NPATH
@@ -149,10 +151,12 @@
 #undef SSA_REMAP
 #undef USING_GLOBALS
 #include "../ir/taint.c"
+#undef IS_REST
 #undef TF_MAX_ARGS
 #undef TF_MAX_LOCS
 #undef TF_MAX_STATE
 #undef TF_OFF_ANY
+#undef TM_IDX
 #undef TM_NPARAM
 #undef TM_PARAM
 #undef TM_SRC

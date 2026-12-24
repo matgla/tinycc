@@ -152,20 +152,6 @@ int f(int i)
   return 0;
 }
 """,
-    # a store through another element is assumed not to be this one
-    "other_element_stored": """\
-int f(int i)
-{
-  struct node a[4] = undefined;
-  fill(a, 4);
-  if (a[i].next)
-  {
-    a[1].next = 0;
-    return a[i].next->v;
-  }
-  return 0;
-}
-""",
     "while_tested": """\
 int f(int i)
 {
@@ -242,6 +228,20 @@ int f(int i)
   if (a[i].next)
   {
     fill(a, 4);
+    return a[i].next->v;
+  }
+  return 0;
+}
+""", 8, "'a[i].next' may be null where it is dereferenced"),
+    # a store through another element may hit a[i] when i == 1: tested again
+    "other_element_stored": ("""\
+int f(int i)
+{
+  struct node a[4] = undefined;
+  fill(a, 4);
+  if (a[i].next)
+  {
+    a[1].next = 0;
     return a[i].next->v;
   }
   return 0;

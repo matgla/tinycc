@@ -738,13 +738,14 @@ ST_FUNC void tcc_gen_machine_prolog(int leaffunc, uint64_t used_registers, int s
         if (interval->nested_home && interval->allocation.offset != 0)
         {
           const int dst = fp_adjust_local_offset(interval->allocation.offset, 0);
+          int copy_size = tcc_ir_nested_home_size(ir, encoded_vreg);
+          if (copy_size <= 0)
+            copy_size = is_64bit ? 8 : 4;
           ScratchRegAlloc sc = get_scratch_reg_with_save(incoming_arg_regs_mask);
-          prologue_load_stack_param(sc.reg, -1, interval->original_offset);
-          tcc_gen_machine_store_to_stack_ex(sc.reg, dst, incoming_arg_regs_mask);
-          if (is_64bit)
+          for (int off = 0; off < copy_size; off += 4)
           {
-            prologue_load_stack_param(sc.reg, -1, interval->original_offset + 4);
-            tcc_gen_machine_store_to_stack_ex(sc.reg, dst + 4, incoming_arg_regs_mask);
+            prologue_load_stack_param(sc.reg, -1, interval->original_offset + off);
+            tcc_gen_machine_store_to_stack_ex(sc.reg, dst + off, incoming_arg_regs_mask);
           }
           restore_scratch_reg(&sc);
           continue;

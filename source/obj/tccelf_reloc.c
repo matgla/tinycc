@@ -1223,6 +1223,30 @@ static void tcc_add_linker_symbols(TCCState *s1)
   set_default_linker_sym(s1, "_etext", text_section, -1);
   set_default_linker_sym(s1, "_edata", data_section, -1);
   set_default_linker_sym(s1, "_end", bss_section, -1);
+  {
+    /* Define undefined boundary symbols with their section-relative addresses
+     * before bind_exe_dynsyms checks undefined symbols; never override a
+     * definition supplied by an input object (such as `int end = 5;`). */
+    static const struct { const char *name; int sec_kind; addr_t offs; } boundary_syms[] = {
+        {"__bss_start__", 0, 0}, {"__bss_start", 0, 0},
+        {"__bss_end__", 0, -1},  {"_bss_end__", 0, -1},
+        {"__data_start__", 1, 0}, {"__data_end__", 1, -1},
+        {"__text_start__", 2, 0}, {"_stext", 2, 0}, {"__text_end__", 2, -1},
+        {"__end__", 0, -1},      {"end", 0, -1},    {"__heap_start__", 0, -1},
+    };
+    size_t bi;
+    for (bi = 0; bi < sizeof boundary_syms / sizeof boundary_syms[0]; bi++)
+    {
+      int idx = find_elf_sym(symtab_section, boundary_syms[bi].name);
+      if (idx && ((ElfW(Sym) *)symtab_section->data)[idx].st_shndx == SHN_UNDEF)
+      {
+        Section *bsec = boundary_syms[bi].sec_kind == 0 ? bss_section
+                        : boundary_syms[bi].sec_kind == 1 ? data_section
+                                                          : text_section;
+        set_default_linker_sym(s1, boundary_syms[bi].name, bsec, boundary_syms[bi].offs);
+      }
+    }
+  }
 #if TARGETOS_OpenBSD
   set_global_sym(s1, "__executable_start", NULL, ELF_START_ADDR);
 #endif
@@ -1272,6 +1296,39 @@ static void tcc_add_linker_symbols(TCCState *s1)
 ST_FUNC void resolve_common_syms(TCCState *s1)
 {
   ElfW(Sym) * sym;
+
+#ifdef TCC_TARGET_ARM
+  /* Place SHN_COMMON symbols referenced by R_ARM_RODATA_OFF (const tentative
+     objects reached by __rodata_relative pointers) in zero-filled .rodata
+     instead of .bss so the relocation check accepts them. */
+  {
+    int i;
+    for (i = 1; i < s1->nb_sections; i++)
+    {
+      Section *sr = s1->sections[i];
+      ElfW(Rel) * rel;
+      if (sr->sh_type != SHT_RELX)
+        continue;
+      for_each_elem(sr, 0, rel, ElfW(Rel))
+      {
+        if (ELFW(R_TYPE)(rel->r_info) == R_ARM_RODATA_OFF)
+        {
+          int sym_index = ELFW(R_SYM)(rel->r_info);
+          ElfW(Sym) *rsym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
+          if (rsym->st_shndx == SHN_COMMON)
+          {
+            unsigned long align = rsym->st_value ? rsym->st_value : 1;
+            unsigned long off = section_add(rodata_section, rsym->st_size, align);
+            if (rsym->st_size)
+              memset(rodata_section->data + off, 0, rsym->st_size);
+            rsym->st_value = off;
+            rsym->st_shndx = rodata_section->sh_num;
+          }
+        }
+      }
+    }
+  }
+#endif
 
   /* Allocate common symbols in BSS.  */
   for_each_elem(symtab_section, 1, sym, ElfW(Sym))

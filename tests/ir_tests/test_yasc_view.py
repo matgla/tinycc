@@ -106,6 +106,23 @@ ESCAPES = {
     ),
     "through_a_call": ("void f(char *s)\n{\n  g = find(s, 1);\n}\n", 3, "s", "it is stored in global 'g'"),
     "loaded_pointer": ("void f(struct node *n)\n{\n  gn = n->next;\n}\n", 3, "n", "it is stored in global 'gn'"),
+    "loaded_pointer_through_a_local": (
+        "void f(struct node *n)\n{\n  char *view c = n->name;\n  g = c;\n}\n", 4, "n", "it is stored in global 'g'"),
+    "loaded_pointer_through_a_call": ("void f(struct node *n)\n{\n  g = find(n->name, 1);\n}\n", 3, "n",
+                                      "it is stored in global 'g'"),
+    "stored_in_a_global_element": (
+        "char *view tab[4];\nvoid f(char *p, int i)\n{\n  tab[i & 3] = p;\n}\n", 4, "p",
+        "it is stored where it outlives the function"),
+    "stored_through_a_global_pointer": (
+        "struct S *view gp;\nvoid f(char *p)\n{\n  if (gp)\n    gp->f = p;\n}\n", 5, "p",
+        "it is stored where it outlives the function"),
+    "stored_through_a_loaded_pointer": (
+        "struct D { struct S *s; };\nvoid f(inout struct D *d, char *p)\n{\n  d->s->f = p;\n}\n", 4, "p",
+        "it is stored through 'd'"),
+    "a_long_chain": (
+        "void f(char *p, int n)\n{\n" + "".join(f"  const char *?view v{i} = nullptr;\n" for i in range(12)) +
+        "  while (n--)\n  {\n    gc = v11;\n" + "".join(f"    v{i} = v{i - 1};\n" for i in range(11, 0, -1)) +
+        "    v0 = p;\n  }\n}\n", 17, "p", "it is stored in global 'gc'"),
     "loaded_member_returned": (
         "const char *borrows(static) f(struct node *n)\n{\n  return n->name;\n}\n",
         3,
@@ -249,6 +266,18 @@ OWNED_BAD = {
         5,
         "a view of 'p' is stored in global 'g', which outlives it",
     ),
+    "freed_on_one_path": (
+        "char *owned f(int x)\n{\n  char *owned p = malloc(4);\n  g = p;\n  if (x)\n  {\n    free(p);\n"
+        "    return nullptr;\n  }\n  return p;\n}\n",
+        4,
+        "a view of 'p' is stored in global 'g', which outlives it",
+    ),
+    "too_many_owned": (
+        "void f(void)\n{\n" + "".join(f"  char *owned a{i} = malloc(4);\n" for i in range(31)) + "  g = a30;\n" +
+        "".join(f"  free(a{i});\n" for i in range(31)) + "}\n",
+        3,
+        "'f' is past what the view check follows (more than 30 owned variables): split it",
+    ),
     "through_a_parameter": (
         "void f(inout struct box *b)\n{\n  char *owned p = malloc(4);\n  b->key = p;\n  free(p);\n}\n",
         4,
@@ -262,6 +291,8 @@ OWNED_CLEAN = {
     "  free(b->buf);\n  b->buf = move(p);\n}\n",
     "returned": "char *owned f(void)\n{\n  char *owned p = malloc(4);\n  g = p;\n  return p;\n}\n",
     "handed_on": "void f(void)\n{\n  char *owned p = malloc(4);\n  g = p;\n  keep(move(p));\n}\n",
+    "freed_before_the_store": "void f(int x)\n{\n  char *owned p = malloc(4);\n  if (x)\n  {\n    free(p);\n"
+    "    return;\n  }\n  g = p;\n  go = move(p);\n}\n",
     "into_itself": "struct box *owned f(void)\n{\n  struct box *owned n = malloc(sizeof *n);\n"
     "  n->buf = malloc(4);\n  n->key = n->buf;\n  return n;\n}\n",
 }
@@ -323,8 +354,8 @@ FIELD_CLEAN = {
     "  if (x)\n    k = k + 1;\n  c->key = k;\n}\n",
     "local_into_array": "void f(inout struct cache *c)\n{\n  const char *view k = c->name + 3;\n  c->label = k;\n}\n",
     # paths that disagree: not known, not reported
-    "local_from_either": "void f(inout struct cache *c, struct cache *d, int x)\n{\n  char *view k = c->buf;\n"
-    "  if (x)\n    k = d->buf;\n  c->key = k;\n}\n",
+    "local_from_either": "struct cache *view gd;\nvoid f(inout struct cache *c, int x)\n{\n"
+    "  struct cache *view d = gd;\n  char *view k = c->buf;\n  if (x)\n    k = d->buf;\n  c->key = k;\n}\n",
 }
 
 

@@ -2131,6 +2131,44 @@ void gen_instrument_call(Sym *cur_func_sym, const char *hook_name)
   vtop -= 3; /* pop 2 args + func */
 }
 
+/* In C a parameter's scope begins after its declarator, so the bound of
+ * parameter `first` sees the parameters before it and what is outside: while
+ * its saved tokens are replayed, unlink `first` and those after it.  Returns
+ * how many were unlinked, for func_show_params. */
+static int func_hide_params_from(Sym *first, Sym ***hidden)
+{
+  Sym *arg;
+  int n = 0, cap = 0;
+
+  for (arg = first; arg; arg = arg->next)
+  {
+    const int v = arg->v & ~SYM_FIELD;
+    if (v < TOK_IDENT || v >= SYM_FIRST_ANOM)
+      continue;
+    Sym *local = sym_find(v);
+    if (!local || !local->sym_scope)
+      continue;
+    if (n == cap)
+    {
+      cap = cap ? cap * 2 : 8;
+      *hidden = tcc_realloc(*hidden, cap * sizeof(**hidden));
+    }
+    (*hidden)[n++] = local;
+    table_ident[v - TOK_IDENT]->sym_identifier = local->prev_tok;
+  }
+  return n;
+}
+
+static void func_show_params(Sym **hidden, int n)
+{
+  while (n > 0)
+  {
+    Sym *local = hidden[--n];
+    table_ident[(local->v & ~SYM_FIELD) - TOK_IDENT]->sym_identifier = local;
+  }
+  tcc_free(hidden);
+}
+
 /* generate vla code saved in post_type() */
 static void func_vla_arg_code(Sym *arg)
 {
@@ -2214,6 +2252,9 @@ static void func_vla_arg(Sym *sym)
     int dynamic = 0;
     if ((arg->type.t & VT_BTYPE) != VT_PTR)
       continue;
+    /* yasc lets `p[n]` name a parameter declared after p */
+    Sym **hidden = NULL;
+    const int nb_hidden = !tcc_state->yasc || pp_in_c() ? func_hide_params_from(arg, &hidden) : 0;
     if (arg->type.ref->type.t & VT_VLA)
       func_vla_arg_code(arg->type.ref);
     for (int i = 0; i < tcc_state->nb_vla_param_exprs; i++)
@@ -2230,6 +2271,8 @@ static void func_vla_arg(Sym *sym)
         end_macro();
         next();
         dynamic = 1;
+        func_show_params(hidden, nb_hidden);
+        hidden = NULL;
         if (ubsan_param_bound_wanted(arg, 1))
           func_param_bound(arg, 1); /* `int p[n]`: n is p's end */
         else
@@ -2237,6 +2280,8 @@ static void func_vla_arg(Sym *sym)
         break;
       }
     }
+    if (!dynamic)
+      func_show_params(hidden, nb_hidden);
     if (!dynamic && ubsan_param_bound_wanted(arg, 0))
       func_param_bound(arg, 0); /* `char s[16]` */
   }

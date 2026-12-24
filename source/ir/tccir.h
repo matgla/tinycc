@@ -582,6 +582,7 @@ typedef struct IRQuadCompact
    * Set by ssa:loop_bottom_test on the heads it makes bottom-tested, and by
    * tcc_ir_codegen_generate on every backward-branch target (TCC_ALIGN_LOOPS). */
   IR_QUAD_FLAG align_target : 1;
+  IR_QUAD_FLAG is_variadic_call : 1; /* FUNCCALL*: callee type is variadic (indirect calls too) */
 #if TCC_IR_SMALL_QUAD
   uint16_t orig_index;
   uint16_t line_num;
@@ -904,6 +905,8 @@ typedef struct TCCIRState
   IRCapture *captures;
   int32_t captured_space_end; /* one past the highest capture range */
   int32_t captured_count;     /* number of captured variables */
+  int *nested_home_sizes;     /* per-PARAM byte size for captured stack-passed params, or NULL */
+  int nested_home_sizes_count;
   int32_t loc;
   int32_t parent_loc; /* parent's loc value (for nested function offset validation) */
   /* Frontend stack objects as FRAME_OBJ_WORDS-word records (frame offset,
@@ -1593,6 +1596,7 @@ void tcc_ir_frame_scope_rotate(struct TCCIRState *ir, int b, int d, int e);
 void tcc_ir_label_note(struct TCCIRState *ir, int jind);
 int tcc_ir_label_insn(struct TCCIRState *ir, int jind);
 void tcc_ir_keep_label_ahead(struct TCCIRState *ir, int pos);
+void tcc_ir_labels_stay(struct TCCIRState *ir, int pos);
 void tcc_ir_label_sync(struct TCCIRState *ir);
 int tcc_ir_hidden_entry(struct TCCIRState *ir, int lo, int hi);
 /* The same for the temporaries that carry a struct into or out of a call: its
@@ -1663,6 +1667,7 @@ static inline int tcc_ir_variadic_reg_save_base(const TCCIRState *ir)
   return ir && ir->has_static_chain ? -20 : -16;
 }
 void tcc_ir_mark_nested_captured_params(TCCIRState *ir);
+int tcc_ir_nested_home_size(const TCCIRState *ir, int vreg);
 void tcc_ir_build_stack_layout(TCCIRState *ir);
 /* Caller-saved registers to save around the call at call_idx (ra:caller_save) */
 uint32_t tcc_ir_caller_save_mask_at(TCCIRState *ir, int call_idx);
@@ -1672,6 +1677,7 @@ void tcc_ir_assign_physical_register(TCCIRState *ir, int vreg, int offset, int r
 const char *tcc_ir_get_op_name(TccIrOp op);
 void tcc_ir_show(TCCIRState *ir);
 void tcc_ir_dump_set_show_physical_regs(int show);
+void tcc_ir_dump_set_func_name(const char *name);
 /* -dump-ir-passes= helpers (shared by the legacy optimize loop in tccgen.c and
  * the SSA optimizer driver in ir/opt/ssa_opt.c). */
 int tcc_ir_dump_passes_match(TCCState *s, const char *pass_name);

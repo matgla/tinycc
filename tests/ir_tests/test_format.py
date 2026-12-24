@@ -67,7 +67,7 @@ void t(int i, unsigned u, long l, unsigned long ul, long long ll, size_t z, ptrd
 {
   pf("%d %i %u %x %X %o %c %hd %hhu %ld %lu %lld %llx %qd %zu %zd %td %jd %ju\\n",
      i, u, i, u, i, u, c, sh, c, l, ul, ll, ll, ll, z, z, pd, im, im);
-  pf("%f %e %g %a %F %E %G %A %Lf %s %s %s %p %p %% %-+ #05.3d %*d %.*s %c %d\\n",
+  pf("%f %e %g %a %F %E %G %A %Lf %s %s %s %p %p %% %-+5.3d %*d %.*s %c %d\\n",
      d, f, d, d, d, d, d, d, ld, s, cs, us, p, s, i, i, i, i, s, b, b);
   pf("no conversions\\n");
   pf("%m and %5.2f\\n", d);
@@ -135,6 +135,51 @@ def test_hits(tmp_path):
     proc = _run(tmp_path, HITS, "-Wformat")
     got = [(line, msg) for line, kind, msg in _diags(proc) if kind == "warning"]
     assert got == HIT_LINES, proc.stderr
+
+
+# a length modifier, flag, width or precision the conversion does not take, and
+# the arms of a conditional given to a format_arg function (gettext)
+DIRECTIVES = """\
+void t(int i, char *s, double d, void *p, int *ip, int c)
+{
+  pf("%hs\\n", s);
+  pf("%hf\\n", d);
+  pf("%llc\\n", i);
+  pf("%#s\\n", s);
+  pf("%0p\\n", p);
+  pf("%.c\\n", i);
+  pf("%--d\\n", i);
+  pf("%0-d\\n", i);
+  pf("% +d\\n", i);
+  pf("%05.3d\\n", i);
+  pf("%5n\\n", ip);
+  pf(_F(c ? "%s" : "%d"), 1);
+  pf("%lf %-+ #0d %'d %#x %-10.3s %lc %hhn %zu\\n", d, i, i, i, s, i, (signed char *)0, (size_t)1);
+}
+"""
+DIRECTIVE_HITS = [
+    (3, "use of 'h' length modifier with 's' type character has either no effect or undefined behavior"),
+    (4, "use of 'h' length modifier with 'f' type character has either no effect or undefined behavior"),
+    (5, "use of 'll' length modifier with 'c' type character has either no effect or undefined behavior"),
+    (6, "'#' flag used with '%s' printf format"),
+    (7, "'0' flag used with '%p' printf format"),
+    (8, "precision used with '%c' printf format"),
+    (9, "repeated '-' flag in format"),
+    (10, "'0' flag ignored with '-' flag in printf format"),
+    (11, "' ' flag ignored with '+' flag in printf format"),
+    (12, "'0' flag ignored with precision and '%d' printf format"),
+    (13, "field width used with '%n' printf format"),
+    (14, "format '%s' expects argument of type 'char *', but argument 2 has type 'int'"),
+    (15, "' ' flag ignored with '+' flag in printf format"),
+    (15, "'0' flag ignored with '-' flag in printf format"),
+    (15, "'#' flag used with '%d' printf format"),
+]
+
+
+def test_directives(tmp_path):
+    proc = _run(tmp_path, DIRECTIVES, "-Wformat")
+    got = [(line, msg) for line, kind, msg in _diags(proc) if kind == "warning"]
+    assert sorted(got) == sorted(DIRECTIVE_HITS), proc.stderr
 
 
 def test_switches(tmp_path):

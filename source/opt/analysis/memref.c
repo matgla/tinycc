@@ -214,7 +214,7 @@ int mem_may_alias(MemLoc a, MemLoc b)
     return 0; /* a global and a frame slot are disjoint address spaces */
   if (a.kind == MEMLOC_GLOBAL)
   {
-    if (a.sym != b.sym)
+    if (!sym_may_same_object(a.sym, b.sym))
       return 0;
     return ranges_overlap(a.off, a.size, b.off, b.size);
   }

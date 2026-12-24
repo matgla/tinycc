@@ -1280,9 +1280,11 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CUINT:
         case TOK_CCHAR:
         case TOK_LCHAR:
+        case TOK_CCHAR16:
         case TOK_CFLOAT:
         case TOK_CFLOAT_I:
         case TOK_CINT_I:
+        case TOK_CUINT_I:
         case TOK_LINENUM:
         case TOK_PACK_REPLAY:
 #if LONG_SIZE == 4
@@ -1295,6 +1297,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
         case TOK_CDOUBLE_I:
         case TOK_CLLONG:
         case TOK_CULLONG:
+        case TOK_CLLONG_I:
+        case TOK_CULLONG_I:
         case TOK_CBITINT:
         case TOK_CUBITINT:
 #if LONG_SIZE == 8
@@ -1315,6 +1319,8 @@ static void define_global_function(Sym *sym, Section *ad_section)
           break;
         case TOK_STR:
         case TOK_LSTR:
+        case TOK_STR16:
+        case TOK_STR32:
         case TOK_PPNUM:
         case TOK_PPSTR:
         {
@@ -2043,7 +2049,7 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
      literal) is an error: said now, as the definition path says it (saved,
      the ',' after its first element would end it) */
   if ((type->t & VT_ARRAY || (type->t & VT_BTYPE) == VT_STRUCT) && !(type->t & VT_VECTOR) && tok != '{' &&
-      tok != TOK_STR && tok != TOK_LSTR && tok != '(')
+      !TOK_IS_STR(tok) && tok != '(')
     return 0;
   TokenString *init;
   int *pack = pp_pack_snapshot(tcc_state); /* the initializer replays at the end of the TU */
@@ -2452,6 +2458,22 @@ static __attribute__((noinline)) void thread_storage_check(int t, const Attribut
     tcc_error("'_Thread_local' at block scope needs 'static' or 'extern'");
 }
 
+/* A function type Sym of one declaration's own, its parameter list shared. */
+static __attribute__((noinline)) Sym *sym_func_type_private(Sym *ref)
+{
+  Sym *s = sym_push2(&global_stack, SYM_FIELD, ref->type.t, ref->c);
+  Sym *const prev = s->prev;
+  *s = *ref;
+  s->prev = prev;
+  s->prev_tok = NULL;
+  if (ref->a.attr_facts)
+  {
+    const SymLocalFacts facts = *sym_facts_get(ref);
+    *sym_facts(s) = facts;
+  }
+  return s;
+}
+
 static __attribute__((noinline)) RecoverDeclList *decl_list_push(CType *btype, AttributeDef *adbase, int l)
 {
   RecoverDeclList *dl = decl_list_free;
@@ -2672,6 +2694,10 @@ int decl(int l)
       const int gb_decl = (yasc_global_decl == 1 && l == VT_CONST) || yasc_global_decl == 2;
       yasc_gborrow_clear_pending();
       type_decl(&type, &ad, &v, TYPE_DIRECT);
+      /* `A16 x __attribute__((aligned(4)))`: a variable's own alignment, and a
+         typedef's, replaces the named typedef's, lower too */
+      if (ad.own_aligned && (type.t & VT_BTYPE) != VT_FUNC)
+        ad.a.aligned = ad.own_aligned;
       yasc_global_decl = 0;
       yasc_alias_params = 0; /* an alias's parameter list is over (btype_no_auto) */
       recover_decl.l = 0;
@@ -2689,6 +2715,11 @@ int decl(int l)
         decl_auto_infer(&type, &btype, &ad, v, ndecl == 0);
       /* this declarator built the function type itself, not a typedef or typeof */
       const int own_functype = (type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == declarator_last_functype;
+      /* `F die;`: the function's attributes (noreturn) are merged into its
+         type's Sym, now or by a later redeclaration -- not the typedef's */
+      if ((type.t & VT_BTYPE) == VT_FUNC && type.ref && type.ref == btype.ref &&
+          (!(type.t & VT_TYPEDEF) || ad.f.func_noreturn))
+        type.ref = sym_func_type_private(type.ref);
       /* yasc default arguments go to the function's name (default_arg.c) */
       yasc_default_bind(v, &type);
       if (!(type.t & VT_TYPEDEF) && (type.t & VT_BTYPE) != VT_FUNC)
@@ -2792,6 +2823,7 @@ int decl(int l)
       else if (gnu_ext && (tok == TOK_ASM1 || tok == TOK_ASM2 || tok == TOK_ASM3))
       {
         ad.asm_label = asm_label_instr();
+        ad.asm_label_written = 1;
         /* parse one last attribute list, after asm label */
         parse_attribute(&ad);
 #if 0
@@ -2874,8 +2906,21 @@ int decl(int l)
             nested_auto_adopt(nf, &type, &ad);
           else
           {
+            Sym *prev_proto = sym_find(v);
             nf = nested_func_slot();
             nf->sym = nested_func_sym(v, &type, &ad);
+            if (prev_proto && (prev_proto->type.t & VT_BTYPE) == VT_FUNC &&
+                prev_proto->a.attr_facts && sym_facts_peek(prev_proto) &&
+                !nf->sym->a.attr_facts)
+            {
+              SymLocalFacts *pf = sym_facts_peek(prev_proto);
+              SymLocalFacts *df = sym_facts(nf->sym);
+              df->deprecated = pf->deprecated;
+              df->deprecated_msg = pf->deprecated_msg;
+              df->deprecated_file = pf->deprecated_file;
+              df->deprecated_line = pf->deprecated_line;
+              nf->sym->a.attr_facts = 1;
+            }
           }
 
           /* Save the token stream (function body only, not parameters) */
@@ -3021,6 +3066,25 @@ int decl(int l)
            * This allows the nested function to longjmp back to the parent's label. */
           if (tcc_state->ir && nf->nb_nlgotos > 0)
           {
+            /* Only emit NL_SETJMP for labels owned by this function (chain_depth == 1);
+             * inherited non-local gotos jump to an ancestor's already-set jmp_buf. */
+            int has_owned_nlgoto = 0;
+            for (int ngi = 0; ngi < nf->nb_nlgotos && !has_owned_nlgoto; ngi++)
+            {
+              int lbl_tok = nf->nlgoto_label_tokens[ngi];
+              for (int ci = 0; ci < nf->nb_captured; ci++)
+              {
+                if (nf->captured_tokens[ci] == -lbl_tok)
+                {
+                  if (nf->captured_chain_depth[ci] == 1)
+                    has_owned_nlgoto = 1;
+                  break;
+                }
+              }
+            }
+            if (!has_owned_nlgoto)
+              goto skip_nlgoto_setjmp;
+
             /* Force a frame pointer since longjmp restores FP */
             tcc_state->force_frame_pointer = 1;
 
@@ -3045,6 +3109,17 @@ int decl(int l)
             {
               int lbl_tok = nf->nlgoto_label_tokens[ngi];
               int buf_off = nf->nlgoto_buf_offsets[ngi];
+              int is_owned = 0;
+              for (int ci = 0; ci < nf->nb_captured; ci++)
+              {
+                if (nf->captured_tokens[ci] == -lbl_tok)
+                {
+                  is_owned = (nf->captured_chain_depth[ci] == 1);
+                  break;
+                }
+              }
+              if (!is_owned)
+                continue;
 
               /* Create SValue for buffer address (FP-relative, no deref = address) */
               SValue buf_sv;
@@ -3095,6 +3170,7 @@ int decl(int l)
               lbl_s->jnext = jump_chain;
             }
           }
+          skip_nlgoto_setjmp:
 
           if (!adopted)
             tcc_state->nb_nested_funcs++;
@@ -3243,7 +3319,21 @@ int decl(int l)
               unget_tok('=');
           }
           if (has_init && (type.t & VT_VLA))
-            tcc_error("variable length array cannot be initialized");
+          {
+            /* C23 / GNU `int a[n] = {};`: allocated, then cleared
+               (init/alloc.c).  No other initializer. */
+            next();
+            if (tok == '{')
+              next();
+            else
+              tcc_error("variable length array cannot be initialized");
+            if (tok != '}')
+              tcc_error("variable length array cannot be initialized");
+            next();
+            has_init = 0;
+            vla_zero_init = 1;
+            yasc_decl_undefined = 1;
+          }
 
           /* where this declaration of a file-scope name is: a later one that
              does not match says which one it conflicts with */
@@ -3265,6 +3355,7 @@ int decl(int l)
                   type_size(&type, &align) < 0))
           {
             /* external variable or function */
+            int is_inc_tent = !(type.t & VT_EXTERN) && (type.t & VT_BTYPE) != VT_FUNC && !has_init && l == VT_CONST;
             if (l == VT_LOCAL && (type.t & VT_BTYPE) == VT_FUNC && ad.auto_storage && !(type.t & VT_EXTERN))
             {
               nested_auto_proto(v, &type, &ad);
@@ -3276,6 +3367,11 @@ int decl(int l)
             patch_own_functype = own_functype ? type.ref : NULL;
             sym = external_sym(v, &type, r, &ad);
             patch_own_functype = NULL;
+            if (is_inc_tent && !sym->a.tentative)
+            {
+              sym->a.tentative = 1;
+              dynarray_add(&tcc_state->tentative_syms, &tcc_state->nb_tentative_syms, sym);
+            }
             if (tcc_state->warn_cross_tu & WARN_ON)
               tcc_typesig_note(v, decl_line, 0);
             attr_apply_decl_facts(sym, &ad); /* before parking: a Sym with facts is never parked */

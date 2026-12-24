@@ -52,4 +52,8 @@ struct scope
 
 extern struct scope *cur_scope, *loop_scope, *root_scope;
 
+/* recover.c: note what `break`, `continue` and `case` mean as `o` opens */
+void tcc_recover_scope_opened(const struct scope *o);
+void tcc_recover_scopes_free(void);
+
 #endif /* TCC_SCOPE_H */

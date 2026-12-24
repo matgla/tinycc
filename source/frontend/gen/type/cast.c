@@ -464,9 +464,10 @@ static void gen_cvt_half_runtime(CType *type)
  * CValue.i, like a half's.
  * ------------------------------------------------------------------------- */
 
-/* A constant as the bf16 image it denotes.  A double (and an integer, which
- * becomes a double first -- a double holds every int32/uint32 exactly, so
- * that is a single rounding, as gcc's is) rounds straight to bf16; a float
+/* A constant as the bf16 image it denotes.  A double (and a 32-bit integer,
+ * which becomes a double first -- a double holds every int32/uint32 exactly, so
+ * that is a single rounding, as gcc's is) rounds straight to bf16; a 64-bit
+ * integer rounds directly so it does not round twice through double; a float
  * rounds on bit 16. */
 static uint16_t bf16_const_bits(const SValue *sv, int sbt)
 {
@@ -478,7 +479,7 @@ static uint16_t bf16_const_bits(const SValue *sv, int sbt)
   if (bt == VT_LDOUBLE)
     return tcc_double_to_bf16_bits((double)sv->c.ld);
   if (bt == VT_LLONG)
-    return tcc_double_to_bf16_bits((sbt & VT_UNSIGNED) ? (double)(uint64_t)sv->c.i : (double)(int64_t)sv->c.i);
+    return (sbt & VT_UNSIGNED) ? tcc_u64_to_bf16_bits((uint64_t)sv->c.i) : tcc_i64_to_bf16_bits((int64_t)sv->c.i);
   if (sbt & VT_UNSIGNED)
     return tcc_double_to_bf16_bits((double)(uint32_t)sv->c.i);
   return tcc_double_to_bf16_bits((double)(int32_t)sv->c.i);
@@ -486,8 +487,9 @@ static uint16_t bf16_const_bits(const SValue *sv, int sbt)
 
 /* A runtime conversion with a bf16 in it, emitted as the helper calls the
  * soft-float runtime has: __extendbfsf2 for bf16 -> float, __truncsfbf2 for
- * float -> bf16, __truncdfbf2 for double (and for an integer, which becomes a
- * double first, as gcc's does). */
+ * float -> bf16, __truncdfbf2 for double (and for a 32-bit integer, which
+ * becomes a double first, as gcc's does), __floatdibf/__floatundibf for
+ * 64-bit integers. */
 static void gen_cvt_bf16_runtime(CType *type)
 {
   int sbt = vtop->type.t & VT_BTYPE;
@@ -499,9 +501,11 @@ static void gen_cvt_bf16_runtime(CType *type)
       gen_builtin_libcall(TOK___truncsfbf2, 1, VT_BF16);
     else if (sbt == VT_DOUBLE || sbt == VT_LDOUBLE)
       gen_builtin_libcall(TOK___truncdfbf2, 1, VT_BF16);
+    else if (sbt == VT_LLONG)
+      gen_builtin_libcall((vtop->type.t & VT_UNSIGNED) ? TOK___floatundibf : TOK___floatdibf, 1, VT_BF16);
     else
     {
-      gen_cast_s(VT_DOUBLE); /* the integer becomes a double, as gcc's does */
+      gen_cast_s(VT_DOUBLE); /* exact for 32-bit integers, so one rounding */
       gen_builtin_libcall(TOK___truncdfbf2, 1, VT_BF16);
     }
     return;
@@ -510,6 +514,87 @@ static void gen_cvt_bf16_runtime(CType *type)
   /* from a bf16: the float it stands for, then the rest as any other float */
   gen_builtin_libcall(TOK___extendbfsf2, 1, VT_FLOAT);
   gen_cast(type);
+}
+
+static void cplx_part_set(CValue *cv, int bt, long double v)
+{
+  memset(cv, 0, sizeof *cv);
+  if (bt == VT_LDOUBLE)
+    cv->ld = v;
+  else
+    cv->d = (double)v;
+}
+
+/* A constant _Complex long long (16 bytes): the real half is c.i, the
+ * imaginary one the CValue's bytes 8-15.  Only a constant expression keeps
+ * one (static initializers); code takes its halves from a slot. */
+uint64_t cplx_llong_imag(const CValue *cv)
+{
+  uint64_t v;
+  memcpy(&v, (const char *)cv + 8, sizeof v);
+  return v;
+}
+
+/* vtop becomes the constant `re` + `im`i of `type`, a _Complex long long */
+void cplx_llong_const(const CType *type, uint64_t re, uint64_t im)
+{
+  CValue cv;
+  memset(&cv, 0, sizeof cv);
+  memcpy(&cv, &re, sizeof re);
+  memcpy((char *)&cv + 8, &im, sizeof im);
+  vpop();
+  vsetc((CType *)type, VT_CONST, &cv);
+}
+
+/* A constant floating complex on vtop to the integer _Complex `type`: each
+ * part converts as a real constant of type `part_bt` does.  A _Complex long
+ * long is 16 bytes: it is left on vtop as a slot. */
+static __attribute__((noinline)) void cplx_const_to_int_complex(CType *type, int part_bt, long double re, long double im)
+{
+  CType elem = *type, part = {0};
+  uint64_t v[2];
+  elem.t &= ~VT_COMPLEX;
+  part.t = part_bt;
+  for (int i = 0; i < 2; i++)
+  {
+    CValue cv;
+    cplx_part_set(&cv, part_bt, i ? im : re);
+    vsetc(&part, VT_CONST, &cv);
+    gen_cast(&elem);
+    v[i] = vtop->c.i;
+    vpop();
+  }
+  if ((type->t & VT_BTYPE) == VT_LLONG && CPLX_STATIC_VALUE)
+  {
+    cplx_llong_const(type, v[0], v[1]);
+    return;
+  }
+  if ((type->t & VT_BTYPE) == VT_LLONG)
+  {
+    const int loc = complex_cast_result_slot(16, 8);
+    SValue sv;
+    memset(&sv, 0, sizeof(sv));
+    sv.r = VT_LOCAL | VT_LVAL;
+    sv.vr = -1;
+    vpop();
+    for (int i = 0; i < 2; i++)
+    {
+      sv.type = elem;
+      sv.c.i = loc + i * 8;
+      vpushv(&sv);
+      vpush64(elem.t, v[i]);
+      vstore();
+      vpop();
+    }
+    sv.type = *type;
+    sv.c.i = loc;
+    vpushv(&sv);
+    return;
+  }
+  const int shift = btype_size(type->t & VT_BTYPE) * 8;
+  const uint64_t mask = (1ULL << shift) - 1;
+  vtop->c.i = (v[1] & mask) << shift | (v[0] & mask);
+  vtop->type = *type;
 }
 
 /* cast 'vtop' to 'type'. Casting to bitfields is forbidden. */
@@ -785,6 +870,11 @@ again:
           real_val = vtop->c.i & src_mask;
           if (!(vtop->type.t & VT_UNSIGNED) && src_shift < 64 && (real_val & (1ULL << (src_shift - 1))))
             real_val |= ~src_mask;
+          if (CPLX_STATIC_VALUE)
+          {
+            cplx_llong_const(type, real_val, 0);
+            goto done;
+          }
 
           int mat_loc = complex_cast_result_slot(16, 8);
           CType elem_type = *type;
@@ -826,6 +916,15 @@ again:
         uint64_t real_val = vtop->c.i & src_mask;
         uint64_t imag_val = (vtop->c.i >> src_shift) & src_mask;
         int is_unsigned = (vtop->type.t & VT_UNSIGNED) != 0;
+        if (CPLX_STATIC_VALUE)
+        {
+          if (!is_unsigned && (real_val >> (src_shift - 1)) & 1)
+            real_val |= ~src_mask;
+          if (!is_unsigned && (imag_val >> (src_shift - 1)) & 1)
+            imag_val |= ~src_mask;
+          cplx_llong_const(type, real_val, imag_val);
+          goto done;
+        }
         int mat_loc = complex_cast_result_slot(16, 8);
         CType elem_type = *type;
         elem_type.t &= ~VT_COMPLEX;
@@ -856,6 +955,11 @@ again:
           vpushv(&res);
         }
       }
+      else if (src_complex && dst_complex && dst_bt == VT_LLONG)
+      {
+        /* _Complex long long to itself, or a signedness change: both halves
+           stay as they are */
+      }
       else if (src_complex && dst_complex)
       {
         /* _Complex int → _Complex int (different sizes): extract, truncate, repack */
@@ -864,8 +968,7 @@ again:
         uint64_t src_mask = (src_bt == VT_LLONG) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << src_shift) - 1);
         uint64_t dst_mask = (dst_bt == VT_LLONG) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << dst_shift) - 1);
         uint64_t real_val = vtop->c.i & src_mask;
-        /* a 64-bit constant carries no imaginary half (see complex.c) */
-        uint64_t imag_val = (src_shift >= 64) ? 0 : (vtop->c.i >> src_shift) & src_mask;
+        uint64_t imag_val = (src_shift >= 64) ? cplx_llong_imag(&vtop->c) : (vtop->c.i >> src_shift) & src_mask;
         /* Widening a signed source must extend each part, not just mask it.
          * Otherwise -1 in a short part becomes 0xffff in an int part. */
         if (src_shift < dst_shift && src_shift < 64 && !(vtop->type.t & VT_UNSIGNED))
@@ -886,7 +989,7 @@ again:
         if (dst_bt == VT_BOOL)
         {
           /* _Complex int → _Bool: nonzero if either part is nonzero */
-          uint64_t imag_val = (src_shift >= 64) ? 0 : (vtop->c.i >> src_shift) & src_mask;
+          uint64_t imag_val = (src_shift >= 64) ? cplx_llong_imag(&vtop->c) : (vtop->c.i >> src_shift) & src_mask;
           vtop->c.i = ((vtop->c.i & src_mask) != 0) || (imag_val != 0);
         }
         else
@@ -925,7 +1028,7 @@ again:
           int shift = btype_size(src_bt) * 8;
           uint64_t mask = (shift >= 64) ? ~0ULL : ((1ULL << shift) - 1);
           uint64_t re_u = vtop->c.i & mask;
-          uint64_t im_u = (shift >= 64) ? 0 : ((vtop->c.i >> shift) & mask);
+          uint64_t im_u = (shift >= 64) ? cplx_llong_imag(&vtop->c) : ((vtop->c.i >> shift) & mask);
           if (vtop->type.t & VT_UNSIGNED)
           {
             src_real = CPLX_CVT_I(re_u);
@@ -979,7 +1082,22 @@ again:
         src_imag = 0.0;
       }
 
-      if (dst_complex)
+      if (!is_float(dst_bt) && dst_bt != VT_BOOL)
+      {
+        const int part_bt = TYPE_IS_X87_LDOUBLE(src_bt) ? VT_LDOUBLE : VT_DOUBLE;
+        if (dst_complex)
+        {
+          cplx_const_to_int_complex(type, part_bt, src_real, src_imag);
+          goto done;
+        }
+        /* The real part, converted as a real constant of the source is */
+        vtop->type.t = part_bt;
+        vtop->type.ref = NULL;
+        cplx_part_set(&vtop->c, part_bt, src_real);
+        sbt = part_bt;
+        goto again;
+      }
+      else if (dst_complex)
       {
         /* Pack into destination complex format */
         cplx_const_set(&vtop->c, dst_bt, src_real, src_imag);

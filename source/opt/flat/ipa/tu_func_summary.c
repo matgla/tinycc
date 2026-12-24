@@ -102,7 +102,7 @@ static int tu_is_static_global_candidate(const Sym *sym)
     return 0;
   if ((sym->type.t & VT_BTYPE) == VT_FUNC)
     return 0;
-  if (sym->a.weak || sym->a.dllimport)
+  if (sym->a.weak || sym->a.dllimport || sym_is_aliased(sym))
     return 0;
   /* __attribute__((used)): inline asm or unseen code may read it. */
   if (sym->a.used)
@@ -699,7 +699,7 @@ void tcc_ir_collect_tu_func_summary(TCCIRState *ir, Sym *func_sym)
       if (callee)
       {
         tu_symset_add(&s->calls, callee);
-        if (callee->type.ref && callee->type.ref->f.func_noreturn)
+        if (sym_func_noreturn(callee))
           tu_symset_add(&s->noreturn_known, callee);
       }
       else

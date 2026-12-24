@@ -926,7 +926,21 @@ static void compute_stack_layout(TCCIRState *ir, int func_var)
 
   {
     uint32_t *weights = o0 ? tcc_mallocz(sizeof(uint32_t) * (size_t)(ir->next_local_variable + ir->next_temporary_variable + ir->next_parameter + 1)) : spill_slot_weights(ir);
-    tcc_ls_compact_stack_locations_weighted(&ir->ls, loc, weights);
+    int *min_sizes = NULL;
+    if (ir->nested_home_sizes)
+    {
+      const int n = ir->ls.next_interval_index;
+      min_sizes = tcc_mallocz(sizeof(int) * (size_t)(n > 0 ? n : 1));
+      for (int i = 0; i < n; ++i)
+      {
+        const LSLiveInterval *it = &ir->ls.intervals[i];
+        int sz = tcc_ir_nested_home_size(ir, (int)it->vreg);
+        if (sz > 0)
+          min_sizes[i] = sz;
+      }
+    }
+    tcc_ls_compact_stack_locations_weighted_ex(&ir->ls, loc, weights, min_sizes);
+    tcc_free(min_sizes);
     tcc_free(weights);
   }
 
@@ -1222,9 +1236,6 @@ static void finalize_nested_functions(TCCIRState *ir, Sym *sym)
 static void run_post_alloc_passes(TCCIRState *ir, Sym *sym,
                                    Sym *global_label_stack_start)
 {
-  if (TCC_OPT(tcc_state, opt_dead_store))
-    tcc_ir_analyze_pure_via_sret(ir, sym);
-
   if (TCC_OPT(tcc_state, opt_dead_store))
     tcc_ir_compute_func_write_summary(ir, sym);
 

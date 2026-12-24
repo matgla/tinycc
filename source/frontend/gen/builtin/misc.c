@@ -143,6 +143,9 @@ void gen_builtin_libcall(int func_tok, int argc, int ret_type)
   }
 
   vpush_helper_func(func_tok);
+  /* -Wtainted-format: a builtin's helper copies what the builtin copies */
+  if (tcc_state->ir->taint_on && !NOEVAL_WANTED)
+    tcc_ir_taint_note_call(tcc_state->ir, new_call_id, vtop->sym, NULL);
 
   SValue call_id_sv = tcc_ir_svalue_call_id_argc(new_call_id, argc);
   SValue dest;
@@ -178,6 +181,9 @@ int gen_ir_call_args(SValue *args, int argc, int func_tok, CType *ret_ctype)
   }
 
   vpush_helper_func(func_tok);
+  /* -Wtainted-format: a builtin's helper copies what the builtin copies */
+  if (tcc_state->ir->taint_on && !NOEVAL_WANTED)
+    tcc_ir_taint_note_call(tcc_state->ir, new_call_id, vtop->sym, NULL);
 
   SValue call_id_sv = tcc_ir_svalue_call_id_argc(new_call_id, argc);
   SValue dest;

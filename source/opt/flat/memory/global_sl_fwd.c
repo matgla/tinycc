@@ -239,8 +239,8 @@ static int tcc_ir_opt_global_sl_fwd__timed(TCCIRState *ir)
           const int64_t dlo = dref->addend, dhi = dref->addend + gsl_btype_bytes(irop_get_btype(dest));
           for (int k = 0; k < entry_count;)
           {
-            if (entries[k].sym == dref->sym && entries[k].addend != dref->addend &&
-                entries[k].addend < dhi && dlo < entries[k].addend + gsl_btype_bytes(entries[k].btype))
+            if (sym_may_same_object(entries[k].sym, dref->sym) &&
+                (entries[k].sym != dref->sym || entries[k].addend != dref->addend) && entries[k].addend < dhi && dlo < entries[k].addend + gsl_btype_bytes(entries[k].btype))
               entries[k] = entries[--entry_count];
             else
               k++;

@@ -250,7 +250,7 @@ int tcc_ir_opt_invariant_global_load_hoist(TCCIRState *ir)
 
     int is_written = 0;
     for (int k = 0; k < num_written; k++)
-      if (written_globals[k] == ref->sym)
+      if (sym_may_same_object(written_globals[k], ref->sym))
       {
         is_written = 1;
         break;

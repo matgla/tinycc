@@ -382,6 +382,29 @@ extern CType void_pointer_type;
 extern CType func_old_void_pointer_type;
 extern CType func_old_size_t_type;
 
+/* Prototypes of the library routines a __builtin_X call goes to, by return
+   type and parameters: p void *, P const void *, i int, s size_t */
+enum
+{
+  LC_NONE,
+  LC_s_P,
+  LC_p_pP,
+  LC_c_pP,
+  LC_p_pPs,
+  LC_c_pPs,
+  LC_i_PP,
+  LC_i_PPs,
+  LC_p_pis,
+  LC_v_ps,
+  LC_p_Pis,
+  LC_c_Pi,
+  LC_c_PP,
+  LC_s_PP,
+  LC_s_Ps,
+  LC_COUNT
+};
+extern CType libcall_protos[LC_COUNT];
+
 /* Non-static in tccgen.c but never declared in a header, because every
  * caller lived in the same TU. */
 int vla_elem_align(CType *type);
@@ -567,6 +590,7 @@ int block_declared_in_loop(Sym *s);
 /* --- builtin/fp.c --- */
 void unary_builtin_alloca(void);
 void unary_builtin_fp(void);
+void fp_classify_int_operand(void);
 void unary_builtin_modf(void);
 
 /* --- builtin/fp2.c --- */
@@ -686,9 +710,12 @@ void expr_landor(int op);
 
 /* --- expr/indir.c --- */
 void expr_type(CType *type, void (*expr_fn)(void));
+/* How many enclosing sizeof / typeof operands evaluate a VLA bound in them:
+   their nocode_wanted increments do not suppress it (decl/declarator.c). */
+extern int vla_sizeof_operands;
 void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee);
 void parse_builtin_params(int nc, const char *args);
-void parse_expr_type(CType *type);
+int parse_expr_type(CType *type);
 void btype_no_auto(AttributeDef *ad);
 void parse_type(CType *type);
 
@@ -707,18 +734,33 @@ extern int unary_addr_operand;
 int fe_subscript_bounds(int64_t *idx, char *tbuf, int tsize);
 
 extern int indir_keep_lvalue;
+/* the last constant element read at compile time (expr/indir.c): `&` of the
+   same value, through parentheses or _Generic, is the element's address */
+typedef struct IndirFolded
+{
+  const SValue *at;
+  const Sym *sym;
+  long long offset;
+  CType type;
+} IndirFolded;
+extern IndirFolded indir_folded;
 void unary_generic(void);
 int unary_paren(void);
 
 /* --- init/alloc.c --- */
 void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, int vreg);
 void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, int v, int global);
+/* set for one VLA declared `= {}` (decl.c -> init/alloc.c) */
+extern int vla_zero_init;
+void init_vla_zero(const CType *type, int slot);
 ST_FUNC void finalize_tentative_definitions(TCCState *s1);
 ST_FUNC void free_tentative_definitions(TCCState *s1);
 
 /* --- init/initializer.c --- */
 void decl_design_flex(init_params *p, Sym *ref, int index);
 int decl_designator(init_params *p, CType *type, unsigned long c, Sym **cur_field, int flags, int al);
+/* is the current token the start of a designator? (init/initializer.c) */
+int at_designator(void);
 void init_assert(init_params *p, int offset);
 void init_putv(init_params *p, CType *type, unsigned long c, int vreg);
 void init_putz(init_params *p, unsigned long c, int size);
@@ -910,9 +952,17 @@ int nested_chain_level(const NestedFunc *callee);
 int nested_call_begin(Sym *fs, NestedFunc **nf_out);
 void nested_emit_set_chain(int level);
 
+/* a static initializer's value (parsed, or being converted by init_putv) */
+#define CPLX_STATIC_VALUE (CONST_WANTED || (nocode_wanted & DATA_ONLY_WANTED))
+
+/* --- type/cast.c: _Complex long long constants --- */
+uint64_t cplx_llong_imag(const CValue *cv);
+void cplx_llong_const(const CType *type, uint64_t re, uint64_t im);
+
 /* --- op/complex.c --- */
 void gen_complex_conjugate(void);
 void gen_complex_from_parts(void);
+void gen_imaginary_llong(int is_unsigned);
 void gen_complex_negate(void);
 void gen_complex_float_arith(int op);
 void gen_complex_float_cmp(int op);
@@ -950,6 +1000,7 @@ extern int const_init_subscript_decay;
 unsigned char *find_sv_const_init(const SValue *sv, int min_size);
 unsigned char *find_sv_vec_literal_init(const SValue *sv, int min_size);
 void gen_op_vector(int op);
+void gen_vec_fneg(void);
 void gen_vec_subscript(int user_addr);
 int is_vector_type(const CType *type);
 void make_vector_type(CType *out, const CType *elem_type, int vector_bytes);
@@ -992,6 +1043,9 @@ typedef struct FmtCheck
   unsigned char fa_idx, fa_saved_seen;
   Sym *fa_saved_sym;
   char *fa_str;
+  char **fa_arms; /* or the arms of a conditional given to it */
+  int fa_narms;
+  unsigned char fa_nonlit;
 } FmtCheck;
 extern int attr_deprecated_suppress;
 void attr_deprecated_use(Sym *s);
@@ -1194,6 +1248,10 @@ void ir_emit_struct_unit_copy(const SValue *src, const SValue *dst, const CType 
 int struct_has_bitfield_member(const CType *type);
 int struct_has_vla_member(const CType *type);
 void overaligned_local_lvalue(Sym *s);
+int vla_size_slot(const Sym *ref);
+int vla_member_is_variable(const Sym *f);
+int vla_anon_member_holds(const Sym *f, const Sym *target);
+int vla_offset_is_variable(const CType *type, const Sym *target);
 int struct_is_single_1byte_scalar_member(const CType *type);
 int struct_is_single_2byte_scalar_member(const CType *type);
 int struct_is_small_bitfield_word(const CType *type);

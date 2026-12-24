@@ -53,7 +53,7 @@ void tcc_ir_put_soft_call(TCCIRState *ir, TccIrOp op, SValue *src1, SValue *src2
     tcc_ir_put(ir, TCCIR_OP_FUNCPARAMVAL, src2, &param, NULL);
     argc++;
   }
-  sym = external_global_sym(tok_alloc_const(func_name), &func_old_type);
+  sym = library_call_sym(tok_alloc_const(func_name), &func_old_type);
   param.r = VT_CONST | VT_SYM;
   param.sym = sym;
   param.c.i = 0;

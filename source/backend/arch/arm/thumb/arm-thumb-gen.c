@@ -3495,6 +3495,8 @@ ST_FUNC void arm_fpu_option_changed(struct TCCState *s)
   const char *mfpu = arm_fpu_type_to_mfpu_str(s->fpu_type);
   if (mfpu)
     tcc_asm_set_fpu(mfpu);
+  float_abi = s->float_abi;
+  architecture_config.fpu = arm_determine_fpu_config(s);
 }
 
 ST_FUNC void arm_init(struct TCCState *s)

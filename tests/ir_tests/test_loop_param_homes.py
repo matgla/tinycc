@@ -53,7 +53,7 @@ def test_crowded_loop_keeps_parameter_homes(tmp_path):
         check=True, capture_output=True, text=True,
     )
     dump = result.stdout + result.stderr
-    assert "=== AFTER param_home_fwd ===" in dump, dump
+    assert re.search(r"=== AFTER param_home_fwd(?:: \S+)? ===", dump), dump
     assert re.search(r"<-- StackLoc\[-\d+\] \[LOAD\]", dump), dump
 
 

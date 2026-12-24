@@ -219,22 +219,96 @@ int vla_elem_align(CType *type)
   return a;
 }
 
+static void vpush_align_up(int align)
+{
+  if (align > 1)
+  {
+    vpushi(align - 1);
+    gen_op('+');
+    vpushi(~(align - 1));
+    gen_op('&');
+  }
+}
+
 /* Push the byte offset of field `target` in a struct with VLA members, as
- * known at run time: the fields are walked in order, each aligned and its
- * size (a VLA's from its runtime size slot) added.  With target NULL it is
- * the struct's size: past the last field, aligned to the struct. */
+ * known at run time.  Up to the first member of run-time size the static
+ * layout holds; from there the members are walked in order, each aligned and
+ * its size added.  With target NULL it is the struct's size: past the last
+ * field, aligned to the struct. */
 void vpush_vla_struct_offset(CType *struct_type, Sym *target)
 {
-  Sym *f;
-  vpushi(0);
+  Sym *f, *g;
+
   for (f = sym_first(struct_type->ref); f; f = f->next)
   {
-    int f_align, f_size;
-    if (f->type.t & VT_VLA)
+    if (f == target)
     {
-      f_size = 0; /* determined at runtime */
-      f_align = vla_elem_align(&f->type);
+      vpushi(f->c);
+      return;
     }
+    if (target && vla_anon_member_holds(f, target))
+    {
+      /* an anonymous member: where it starts, plus the offset inside it */
+      if (struct_type->ref->type.t != VT_UNION && vla_offset_is_variable(struct_type, f))
+        vpush_vla_struct_offset(struct_type, f);
+      else
+        vpushi(f->c);
+      vpush_vla_struct_offset(&f->type, target);
+      gen_op('+');
+      return;
+    }
+    if (struct_type->ref->type.t != VT_UNION && vla_member_is_variable(f))
+      break;
+  }
+  if (!f)
+  {
+    vpushi(0);
+    return;
+  }
+
+  vpushi(f->c);
+  while (f)
+  {
+    int f_align, f_size = 0;
+
+    if (f->type.t & VT_BITFIELD)
+    {
+      /* consecutive bit-fields share storage units: take the run as the
+         static layout placed it */
+      int start = -1, end = 0, align = 1, found = -1;
+      for (g = f; g && (g->type.t & VT_BITFIELD); g = g->next)
+      {
+        const int bytes = (BIT_POS(g->type.t) + BIT_SIZE(g->type.t) + 7) / 8;
+        if (!BIT_SIZE(g->type.t))
+          continue;
+        type_size(&g->type, &f_align);
+        if (start < 0 || g->c < start)
+          start = g->c, align = f_align;
+        if (g->c + bytes > end)
+          end = g->c + bytes;
+        if (g == target)
+          found = g->c;
+      }
+      if (start >= 0)
+      {
+        while (align > 1 && start % align)
+          align >>= 1;
+        vpush_align_up(align);
+        if (found >= 0)
+        {
+          vpushi(found - start);
+          gen_op('+');
+          return;
+        }
+        vpushi(end - start);
+        gen_op('+');
+      }
+      f = g;
+      continue;
+    }
+
+    if (f->type.t & VT_VLA)
+      f_align = vla_elem_align(&f->type);
     else
     {
       f_size = type_size(&f->type, &f_align);
@@ -248,28 +322,27 @@ void vpush_vla_struct_offset(CType *struct_type, Sym *target)
       if (ea > f_align)
         f_align = ea;
     }
-    if (f_align > 1)
-    {
-      vpushi(f_align - 1);
-      gen_op('+');
-      vpushi(~(f_align - 1));
-      gen_op('&');
-    }
+    vpush_align_up(f_align);
     if (f == target)
       return;
-    if (f->type.t & VT_VLA)
-      vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+    if (target && vla_anon_member_holds(f, target))
+    {
+      vpush_vla_struct_offset(&f->type, target);
+      gen_op('+');
+      return;
+    }
+    if (vla_member_is_variable(f))
+    {
+      int a;
+      vpush_type_size(&f->type, &a);
+    }
     else
       vpushi(f_size);
     gen_op('+');
+    f = f->next;
   }
   if (struct_type->ref->r > 1) /* the struct's alignment (struct_layout) */
-  {
-    vpushi(struct_type->ref->r - 1);
-    gen_op('+');
-    vpushi(~(struct_type->ref->r - 1));
-    gen_op('&');
-  }
+    vpush_align_up(struct_type->ref->r);
 }
 
 /* push type size as known at runtime time on top of value stack. Put
@@ -279,7 +352,7 @@ void vpush_type_size(CType *type, int *a)
   if (type->t & VT_VLA)
   {
     *a = vla_elem_align(type);
-    vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, type->ref->c);
+    vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, vla_size_slot(type->ref));
   }
   else if (struct_has_vla_member(type))
   {
@@ -294,7 +367,7 @@ void vpush_type_size(CType *type, int *a)
       tcc_size_t max_fixed = 0;
       for (f = sym_first(type->ref); f; f = f->next)
       {
-        if (!(f->type.t & VT_VLA))
+        if (!vla_member_is_variable(f))
         {
           int fa;
           tcc_size_t fs = type_size(&f->type, &fa);
@@ -305,15 +378,16 @@ void vpush_type_size(CType *type, int *a)
       vpushs(max_fixed);
       gen_cast(vla_size_ctype());
       for (f = sym_first(type->ref); f; f = f->next)
-        if (f->type.t & VT_VLA)
+        if (vla_member_is_variable(f))
         {
           /* Branchless max(cur, sz) = cur + (size_t)(sz > cur) * (sz - cur). */
+          int fa;
           gv(RC_INT);
-          vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+          vpush_type_size(&f->type, &fa);
           vpushv(vtop - 1);
           gen_op('-');
           vpushv(vtop - 1);
-          vset(vla_size_ctype(), VT_LOCAL | VT_LVAL, f->type.ref->c);
+          vpush_type_size(&f->type, &fa);
           vswap();
           gen_op(TOK_GT);
           gen_cast(vla_size_ctype());

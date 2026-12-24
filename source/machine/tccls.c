@@ -182,6 +182,12 @@ static int slot_cold_first(const void *a, const void *b)
 
 void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights)
 {
+  tcc_ls_compact_stack_locations_weighted_ex(ls, spill_base, weights, NULL);
+}
+
+void tcc_ls_compact_stack_locations_weighted_ex(LSLiveIntervalState *ls, int spill_base, const uint32_t *weights,
+                                                const int *min_sizes)
+{
   if (!ls)
     return;
 
@@ -216,7 +222,9 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
     if (it->stack_location == 0)
       continue;
 
-    const int size = tcc_ls_reg_type_stack_size(it->reg_type);
+    int size = tcc_ls_reg_type_stack_size(it->reg_type);
+    if (min_sizes && min_sizes[i] > size)
+      size = min_sizes[i];
     unsigned h = SLOT_HASH(it->stack_location);
     while (ht[h] >= 0 && map[ht[h]].old_offset != (int)it->stack_location)
       h = (h + 1) & (ht_size - 1);
@@ -260,7 +268,8 @@ void tcc_ls_compact_stack_locations_weighted(LSLiveIntervalState *ls, int spill_
     /* An explicitly aligned local keeps its alignment after compaction:
      * the slot's offset from the frame base must be a multiple of it, or
      * `&var` (and a nested function through the static chain) misaligns. */
-    const int eff_align = e->align > size ? e->align : size;
+    const int size_align = (size & (size - 1)) == 0 ? size : (size >= 8 ? 8 : RA_GPR_SLOT);
+    const int eff_align = e->align > size_align ? e->align : size_align;
     loc = (loc - size) & -eff_align;
     if (loc == 0)
       loc = -eff_align;

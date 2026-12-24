@@ -1,6 +1,6 @@
 # ssa:sccp forwards a store past a write that is placed above it in the IR
 
-**Status:** open · **Severity:** correctness (miscompile) · **Found:** 2026-12-08 (Sonnet review of `sccp_loop_writes_slot_between`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed 2026-12-24: `sccp_path_leaves_linear_range` walks CFG predecessors from `load_block` back to `store_block` and returns BOTTOM if any path visits a block outside `[store_block, load_block]` in IR index order) · **Severity:** correctness (miscompile) · **Found:** 2026-12-08 (Sonnet review of `sccp_loop_writes_slot_between`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 

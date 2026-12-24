@@ -496,7 +496,36 @@ static int search2_eval(const StrFoldCtx *c, int (*off_fn)(const char *, const c
   return 1;
 }
 
-DEFINE_STRFOLD_SYM(strstr, STRBI_STRSTR, search2_eval(c, strstr_off, &sym, &off));
+/* gcc makes no call of strstr for an empty or one-character needle, also where
+ * an asm label redirects it: such a call goes to our helper, not to the label.
+ * The others stay with the label (string_calls leaves them). */
+static int strstr_redirected_short_needle(const StrFoldCtx *c)
+{
+  Sym *callee = tcc_ir_op_src1_sym(c->ir, &c->ir->compact_instructions[c->call_idx]);
+  IROperand arg1;
+  const char *t;
+
+  return callee && callee->asm_label && ir_opt_get_call_param_operand(c->ir, c->call_idx, 1, &arg1) &&
+         ir_opt_eval_const_string(c->ir, arg1, c->call_idx, &t, 0) && (!t[0] || !t[1]);
+}
+
+static int strstr_can_fold(const StrFoldCtx *c)
+{
+  IROperand sym;
+  int off;
+  return search2_eval(c, strstr_off, &sym, &off) || strstr_redirected_short_needle(c);
+}
+
+static int strstr_fold(StrFoldCtx *c)
+{
+  IROperand sym;
+  int off;
+  if (search2_eval(c, strstr_off, &sym, &off))
+    return strfold_finish_sym_or_null(c, sym, off);
+  return strstr_redirected_short_needle(c) && change_callee_sym_keep_type(c->ir, c->call_idx, "__tcc_strstr");
+}
+const StrFoldHandler tcc_strfold_strstr = {STRBI_STRSTR, "strstr", strstr_can_fold, strstr_fold};
+
 DEFINE_STRFOLD_SYM(strpbrk, STRBI_STRPBRK, search2_eval(c, strpbrk_off, &sym, &off));
 
 /* ========================================================================
@@ -565,7 +594,7 @@ static int const_string_fold_core(TCCIRState *ir, IRSSAOptCtx *ctx)
     if (!callee)
       continue;
 
-    const char *cname = ir_opt_helper_table_name(callee);
+    const char *cname = ir_opt_fold_name(callee);
     id = resolve_str_builtin_id(cname ? callee->v : 0, cname);
     /* -ffortify's string check (builtin/fortify.c): known only here, so the
        frontend does not take it for a string builtin */

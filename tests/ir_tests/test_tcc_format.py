@@ -493,6 +493,17 @@ def test_column_limit_import_names():
     assert _fmt_ok(src, name="u.yc") == want
 
 
+def test_column_limit_counts_code_points():
+    """A bracket opened after UTF-8 text: the continuation column is in code
+    points, as the column limit is counted, and stays when formatted again."""
+    src = ('void f(void) {\n  int x = ((void)"\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc", foo(1,\n'
+           '      long_var_aaa, long_var_bbb, long_var_ccc, long_var_ddd, long_var_eee));\n}\n')
+    want = ('void f(void) {\n  int x = ((void)"\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc", foo(1,\n'
+            '                                     long_var_aaa, long_var_bbb, long_var_ccc,\n'
+            '                                     long_var_ddd, long_var_eee));\n}\n')
+    assert _fmt_ok(src) == want
+
+
 def test_column_limit_leaves_what_it_must():
     """Directives, lines with a comment, #if 0 bodies and strings stay long; a
     line that fits is not touched."""

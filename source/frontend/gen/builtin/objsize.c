@@ -885,6 +885,12 @@ static const ObjFn *obj_fn_named(const char *name)
   return NULL;
 }
 
+static const char *obj_sym_name(Sym *fsym)
+{
+  int plain = yasc_ns_plain_tok(fsym->v);
+  return get_tok_str(plain ? plain : fsym->v, NULL);
+}
+
 /* -Warray-bounds=2 (ir/bounds.c): the size arguments of a call of FSYM
    (from 1, *b 0 for one), as its alloc_size attribute or the C library's
    allocator of that name says; 0 when it is no allocator with a size */
@@ -902,7 +908,7 @@ int objsize_alloc_size_args(Sym *fsym, int *a, int *b)
   }
   if ((fsym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) || fsym->v >= SYM_FIRST_ANOM)
     return 0;
-  fn = obj_fn_named(get_tok_str(fsym->v, NULL));
+  fn = obj_fn_named(obj_sym_name(fsym));
   if (!fn || fn->kind != OF_ALLOC || !fn->size_a)
     return 0;
   *a = fn->size_a, *b = fn->size_b;
@@ -923,7 +929,7 @@ int objsize_dealloc_arg(Sym *fsym)
     return f->dealloc_arg;
   if ((fsym->type.t & VT_STATIC) || (tcc_state->no_builtin_funcs & NO_BUILTIN_ALL) || fsym->v >= SYM_FIRST_ANOM)
     return 0;
-  fn = obj_fn_named(get_tok_str(fsym->v, NULL));
+  fn = obj_fn_named(obj_sym_name(fsym));
   return fn && fn->kind == OF_FREE ? fn->dealloc_arg : 0;
 }
 
@@ -1050,7 +1056,7 @@ ObjCall *objsize_call_begin(Sym *fsym)
     if (f && !f->alloc_size_a && !f->alloc_malloc && !f->alloc_dealloc && !f->dealloc_arg)
       f = NULL;
   }
-  name = get_tok_str(fsym->v, NULL);
+  name = obj_sym_name(fsym);
   if (!(fsym->type.t & VT_STATIC) && !(tcc_state->no_builtin_funcs & NO_BUILTIN_ALL))
     fn = obj_fn_named(name);
   if (!f && !fn)

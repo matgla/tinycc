@@ -6,6 +6,7 @@ C symbol names.  `module`, `import` and `export` are keywords only where a
 file-scope declaration starts, so ordinary C uses of the words still compile.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -1475,3 +1476,54 @@ def test_module_two_blocks_private_first(tmp_path):
     assert "int g(" in (inc / "private" / "__m.h").read_text()
 
 
+
+
+def test_declared_names_are_not_uses(tmp_path):
+    # a member or a parameter spelled like a private typedef or enumerator
+    _ok(_cc(tmp_path, "a", "module a;\nenum hid { HID_A, HID_B };\ntypedef int hidt;\ntypedef int T;\n"
+            "export public {\n  struct s7 { int HID_A; int y, hidt; int T : 3; };\n"
+            "  inline int get(struct s7 *p, int hidt, int HID_B) { return p->y + p->hidt + p->T + hidt + HID_B; }\n"
+            "  inline int m(struct s7 *p) { return p->HID_A; }\n"
+            "  int f(int T, void (*HID_A)(int hidt));\n  struct s8 { int (*hidt)(void); };\n}\n\n"))
+    _ok(_cc(tmp_path, "u", "import a *;\nint g(void) { struct s7 v = {1, 2, 3}; v.T = 1; return get(&v, 1, 2) + m(&v); }\n"))
+    # a use still is one
+    for body in ("  struct q { int a[HID_B]; };\n", "  struct q { int a : HID_B; };\n",
+                 "  struct q { int a : 2 * HID_B; };\n", "  int f(int a[HID_B]);\n"):
+        proc = _cc(tmp_path, "b", "module b;\nenum hid { HID_A, HID_B };\nexport public {\n" + body + "}\n")
+        assert _error(proc) == "an exported declaration uses 'HID_B' of a private enum: export the enum", body
+    for body in ("  struct q { T a; };\n", "  int f(T);\n", "  int f(const T);\n", "  int f(int a, T);\n",
+                 "  void f(int a[sizeof(T)]);\n"):
+        proc = _cc(tmp_path, "b", "module b;\ntypedef int T;\nexport public {\n" + body + "}\n")
+        assert _error(proc) == "an exported declaration uses the private typedef 'T': export it", body
+
+
+def test_interface_of_a_compile_to_dev_null(tmp_path):
+    # nothing can be written beside /dev/null: the interfaces built on the way
+    # go to a directory of the run's own, which goes with it
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "b.yc").write_text("#pragma yasc\nmodule a.b;\nexport public { int g(void); }\n"
+                                         "int g(void) { return 1; }\n")
+    (tmp_path / "m.yc").write_text("import a.b;\nint f(void);\nint f(void) { return a.b.g(); }\n")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    proc = subprocess.run([str(TCC), *INCLUDE_FLAGS, "-c", "m.yc", "-o", os.devnull], cwd=tmp_path,
+                          env={**os.environ, "TMPDIR": str(scratch)}, capture_output=True, text=True)
+    _ok(proc)
+    assert list(scratch.iterdir()) == []
+    assert list(tmp_path.rglob("*.ymi")) == []
+
+
+@pytest.mark.parametrize("own_blocks", [True, False], ids=["x-has-macros", "x-has-none"])
+def test_macros_of_modules_first_loaded_quietly(tmp_path, own_blocks):
+    # z's `#include "x.h"` loads x, and y which x imports, for their types
+    # only; `import x` then owes the importer both modules' macros
+    block = "#pragma yasc c_header begin\n#define {0}_MAC {1}\n#pragma yasc c_header end\n"
+    _ok(_cc(tmp_path, "y", "module y;\n" + block.format("Y", 5) + "export { constexpr int yk = 1; }\n"))
+    _ok(_cc(tmp_path, "x", "module x;\n" + (block.format("X", 7) if own_blocks else "") +
+            "export { import y; constexpr int xk = 2; }\n"))
+    (tmp_path / "x.h").write_text("#pragma yasc import x\n")
+    _ok(_cc(tmp_path, "z", f'module z;\n#include "{tmp_path / "x.h"}"\nexport {{ constexpr int zk = 3; }}\n'))
+    body = "import z;\nimport x;\n#if !defined(Y_MAC) || Y_MAC != 5\n#error no Y_MAC\n#endif\n"
+    if own_blocks:
+        body += "#if !defined(X_MAC) || X_MAC != 7\n#error no X_MAC\n#endif\n"
+    _ok(_cc(tmp_path, "t", body + "int f(void);\nint f(void) { return 0; }\n"))

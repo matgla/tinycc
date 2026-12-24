@@ -2829,6 +2829,7 @@ TEST_FILES = [
     ("bug_floatn_glibc_retypedef.c", 0),    # float32x-keywords-break-glibc-floatn-typedefs.md
     ("bug_half_float_types.c", 0),          # half-float-storage-types.md
     ("bug_bf16_type.c", 0),                 # bf16-type.md
+    ("bug_int64_to_bf16_rounding.c", 0),    # int64-to-bf16-rounds-twice.md
     ("bug_bitint_up_to_64.c", 0),           # bitint-up-to-64.md
     ("bug_bitint_wide.c", 0),               # wide _BitInt regression
     ("999_bitint_up_to_64_ops.c", 0),
@@ -3179,6 +3180,29 @@ TEST_FILES = [
     ("bug_yasc_long_method_names.c", 0),
     ("bug_yasc_late_reports.c", 0),
     ("bug_yasc_sentinel_rhs.c", 1),
+    # docs/bugs batch fix/bugfix-100f
+    ("bug_alias_same_object.c", 0),
+    ("bug_vla_reports.c", 0),
+    ("bug_preprocessor_reports.c", 0),
+    ("bug_decl_attr_reports.c", 0),
+    ("bug_known_bits_reports.c", 0),
+    ("bug_loop_reports.c", 0),
+    ("bug_const_builtin_reports.c", 0),
+    ("bug_initializer_reports.c", 0),
+    ("bug_designator_reports.c", 0),
+    ("bug_complex_slot_reports.c", 0),
+    ("bug_strlen_addr_above_range.c", 0),
+    ("bug_narrow_first_wide_concat.c", 0),
+    ("bug_union_cast_temp.c", 0),
+    ("bug_typeof_typedef_align.c", 0),
+    ("bug_pack_replay_after_pragma_operator.c", 0),
+    ("bug_pragma_operator_pack_in_body.c", 0),
+    ("bug_packed_full_width_bitfield.c", 0),
+    ("bug_gc_used_static_local.c", 0),
+    ("bug_returns_twice_attr.c", 0),
+    ("bug_asm_label_string_redirect.c", 0),
+    ("bug_builtin_libcall_args.c", 0),
+    ("bug_helper_name_binding.c", 0),
     # docs/bugs batch of 100 (fix/bugfix-100)
     ("bug_fabs_converts_const_operand.c", 0),
     ("bug_const_fold_unsigned_to_fp.c", 0),

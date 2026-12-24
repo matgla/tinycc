@@ -630,6 +630,8 @@ ST_FUNC int tcc_attribute_supported(int t)
   case TOK_NORETURN2:
   case TOK_NOINSTRUMENT1:
   case TOK_NOINSTRUMENT2:
+  case TOK_RETURNS_TWICE1:
+  case TOK_RETURNS_TWICE2:
   case TOK_PURE1:
   case TOK_PURE2:
   case TOK_CONST2:
@@ -827,6 +829,10 @@ static int parse_attribute_one(AttributeDef *ad, int t)
   case TOK_NOINSTRUMENT1:
   case TOK_NOINSTRUMENT2:
     ad->f.func_no_instrument = 1;
+    break;
+  case TOK_RETURNS_TWICE1:
+  case TOK_RETURNS_TWICE2:
+    ad->f.func_returns_twice = 1;
     break;
   case TOK_LEAF1:
   case TOK_LEAF2:

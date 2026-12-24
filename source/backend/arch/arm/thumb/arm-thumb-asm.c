@@ -1697,7 +1697,7 @@ static const char *skip_constraint_modifiers(const char *p)
    function is generated. */
 ST_FUNC void asm_check_constraints(ASMOperand *operands, int nb_operands, int nb_outputs)
 {
-  unsigned char referenced[MAX_ASM_OPERANDS] = {0};
+  uint32_t referenced[MAX_ASM_OPERANDS] = {0};
   for (int i = 0; i < nb_operands; i++)
   {
     const char *str = operands[i].constraint, *p;
@@ -1705,32 +1705,51 @@ ST_FUNC void asm_check_constraints(ASMOperand *operands, int nb_operands, int nb
       if ((*p == '+' || *p == '&') && i >= nb_outputs)
         tcc_error("'%c' modifier can only be applied to outputs", *p);
     str = skip_constraint_modifiers(str);
-    if (isnum(*str) || *str == '[')
+    int alt_idx = 0;
+    for (p = str; *p; alt_idx++)
     {
-      int k = find_constraint(operands, nb_operands, str, NULL);
-      if ((unsigned)k >= i || i < nb_outputs)
-        tcc_error("invalid reference in constraint %d ('%s')", i, str);
-      if (referenced[k]++)
-        tcc_error("cannot reference twice the same operand");
-    }
-    else if (!operands[i].regvar)
-    {
-      /* gcc's register-preference hints: '*' ignores the next letter, '#'
-         the rest of the alternative */
-      char buf[64];
-      int n = 0;
-      for (p = str; *p && n < (int)sizeof buf - 1; p++)
+      const char *end = strchr(p, ',');
+      char abuf[64];
+      size_t alen = end ? (size_t)(end - p) : strlen(p);
+      if (alen >= sizeof(abuf))
+        alen = sizeof(abuf) - 1;
+      memcpy(abuf, p, alen);
+      abuf[alen] = '\0';
+      const char *ap = skip_constraint_modifiers(abuf);
+      if (isnum(*ap) || *ap == '[')
       {
-        if (*p == '*' && p[1])
-          p++;
-        else if (*p == '#')
-          while (p[1] && p[1] != ',')
-            p++;
-        else
-          buf[n++] = *p;
+        int k = find_constraint(operands, nb_operands, ap, NULL);
+        if ((unsigned)k >= (unsigned)i || i < nb_outputs)
+          tcc_error("invalid reference in constraint %d ('%s')", i, ap);
+        if (alt_idx < 32)
+        {
+          if (referenced[k] & (1u << alt_idx))
+            tcc_error("cannot reference twice the same operand");
+          referenced[k] |= 1u << alt_idx;
+        }
       }
-      buf[n] = 0;
-      constraint_priority(buf);
+      else if (!operands[i].regvar)
+      {
+        /* gcc's register-preference hints: '*' ignores the next letter, '#'
+           the rest of the alternative */
+        char buf[64];
+        int n = 0;
+        for (const char *q = ap; *q && n < (int)sizeof buf - 1; q++)
+        {
+          if (*q == '*' && q[1])
+            q++;
+          else if (*q == '#')
+            while (q[1] && q[1] != ',')
+              q++;
+          else
+            buf[n++] = *q;
+        }
+        buf[n] = 0;
+        constraint_priority(buf);
+      }
+      if (!end)
+        break;
+      p = end + 1;
     }
   }
 }
@@ -1817,7 +1836,21 @@ instruction
     }
     else
     {
-      op->priority = constraint_priority(str);
+      const char *end = strchr(str, ',');
+      if (end)
+      {
+        char abuf[64];
+        size_t alen = (size_t)(end - str);
+        if (alen >= sizeof(abuf))
+          alen = sizeof(abuf) - 1;
+        memcpy(abuf, str, alen);
+        abuf[alen] = '\0';
+        op->priority = constraint_priority(abuf);
+      }
+      else
+      {
+        op->priority = constraint_priority(str);
+      }
     }
   }
 
@@ -4621,6 +4654,25 @@ static thumb_opcode thumb_vfp_arith_opcode(TCCState *s1, int token, const char *
   return (thumb_opcode){0, 0};
 }
 
+/* Encode a floating-point constant as an 8-bit VFPExpandImm value:
+ * +/- (16..31) / 16 * 2^(-3..4).  Returns 1 on success. */
+static int vfp_encode_imm(double val, uint8_t *out_imm8)
+{
+  uint64_t bits;
+  memcpy(&bits, &val, sizeof(bits));
+  uint32_t sign = (uint32_t)(bits >> 63);
+  int exp = (int)((bits >> 52) & 0x7ffu) - 1023;
+  uint64_t mant = bits & ((1ULL << 52) - 1);
+  if (exp < -3 || exp > 4)
+    return 0;
+  if ((mant & ((1ULL << 48) - 1)) != 0)
+    return 0;
+  uint32_t exp_bits = (exp >= 1) ? (uint32_t)(exp - 1) : (uint32_t)(4 | (exp + 3));
+  uint32_t mant4 = (uint32_t)(mant >> 48);
+  *out_imm8 = (uint8_t)((sign << 7) | (exp_bits << 4) | mant4);
+  return 1;
+}
+
 static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token, const char *orig_token_str)
 {
   /* The suffix is part of the mnemonic token ("vmov.f32"), or follows it. */
@@ -4637,18 +4689,94 @@ static thumb_opcode thumb_vmov_opcode(TCCState *s1, int token, const char *orig_
   if (suffix[0] && strcmp(suffix, "f32") && strcmp(suffix, "f64") && strcmp(suffix, "32"))
     tcc_error("vmov: unsupported suffix '.%s'", suffix);
 
-  Operand ops[3] = {};
-  const int nb_ops = process_operands(s1, sizeof(ops) / sizeof(ops[0]), ops);
+  Operand ops[4] = {};
+  int nb_ops = 0;
 
-  if (nb_ops < 2 || nb_ops > 3)
+  if (!parse_operand(s1, &ops[0]))
+    expect("two to four operands");
+  nb_ops = 1;
+
+  if (tok != ',')
+    expect("two to four operands");
+  next(); // skip ','
+
+  /* Immediate form: vmov.f32 sN, #imm or vmov.f64 dN, #imm.  Must be read
+   * before parse_operand/asm_expr, which rejects floating literals. */
+  if (tok == '#')
   {
-    expect("two or three operands");
+    int neg = 0;
+    next(); // skip '#'
+    if (tok == '-')
+    {
+      neg = 1;
+      next();
+    }
+    else if (tok == '+')
+    {
+      next();
+    }
+    if (tok != TOK_PPNUM)
+      tcc_error("vmov: expected floating-point immediate");
+    char *endp = NULL;
+    double val = strtod(tokc.str.data, &endp);
+    if (!endp || endp == tokc.str.data || *endp != '\0')
+      tcc_error("vmov: invalid floating-point immediate '%s'", tokc.str.data);
+    if (neg)
+      val = -val;
+    next();
+
+    if (ops[0].type != OP_VREG32 && ops[0].type != OP_VREG64)
+      tcc_error("vmov: immediate form requires a VFP destination register");
+    if ((!strcmp(suffix, "f64") && ops[0].type != OP_VREG64) ||
+        (!strcmp(suffix, "f32") && ops[0].type != OP_VREG32))
+      tcc_error("vmov: suffix '.%s' does not match the register", suffix);
+
+    uint8_t imm8 = 0;
+    if (!vfp_encode_imm(val, &imm8))
+      tcc_error("vmov: immediate constant cannot be encoded");
+    return th_vmov_imm(ops[0].reg, imm8, ops[0].type == OP_VREG64);
+  }
+
+  while (nb_ops < 4)
+  {
+    if (!parse_operand(s1, &ops[nb_ops]))
+      expect("operand");
+    nb_ops++;
+    if (tok != ',')
+      break;
+    next(); // skip ','
+  }
+
+  if (nb_ops < 2 || nb_ops > 4)
+  {
+    expect("two to four operands");
   }
 
   /* As GAS: .f64 takes no S register, .f32 does not move D to D. */
   if ((!strcmp(suffix, "f64") && (ops[0].type == OP_VREG32 || ops[1].type == OP_VREG32)) ||
       (!strcmp(suffix, "f32") && ops[0].type == OP_VREG64 && ops[1].type == OP_VREG64))
     tcc_error("vmov: suffix '.%s' does not match the registers", suffix);
+
+  // Four operands: vmov s0, s1, r0, r1 or vmov r0, r1, s0, s1
+  if (nb_ops == 4)
+  {
+    if (ops[0].type == OP_VREG32 && ops[1].type == OP_VREG32 &&
+        thumb_operand_is_register(ops[2].type) && thumb_operand_is_register(ops[3].type))
+    {
+      if (ops[1].reg != ops[0].reg + 1 || ops[0].reg >= 31)
+        tcc_error("vmov: single-precision register pair must be consecutive");
+      return th_vmov_2gp_2sp(ops[2].reg, ops[3].reg, ops[0].reg, 0 /* to VFP registers */);
+    }
+    if (thumb_operand_is_register(ops[0].type) && thumb_operand_is_register(ops[1].type) &&
+        ops[2].type == OP_VREG32 && ops[3].type == OP_VREG32)
+    {
+      if (ops[3].reg != ops[2].reg + 1 || ops[2].reg >= 31)
+        tcc_error("vmov: single-precision register pair must be consecutive");
+      return th_vmov_2gp_2sp(ops[0].reg, ops[1].reg, ops[2].reg, 1 /* to ARM registers */);
+    }
+    tcc_error("unsupported four-operand combination for vmov");
+    return (thumb_opcode){0, 0};
+  }
 
   // Three operands: vmov d0, r0, r1 or vmov r0, r1, d0
   if (nb_ops == 3)
@@ -5526,11 +5654,14 @@ static void thumb_data_processing_opcode(TCCState *s1, int token)
   /* The duplication below is what lets `adds Rd, #imm` and friends name an
      implicit destination.  It also hands a third operand to the encoder as the
      source register, which is wrong for a mnemonic with a fixed operand list:
-     neg{,s} and cpy are GNU as aliases spelled `Rd, Rm` and nothing else, so
-     `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and `cpy r0, r1, r2`
-     `mov r1, r2` -- both silently another instruction, and the output of the
-     cpy one never written.  GAS refuses them ("garbage following instruction"). */
-  if (nb_ops > 2 && (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy))
+     neg{,s}, cpy, and mov{,s,w} are spelled `Rd, Rm` (or `Rd, #imm`) and
+     nothing else, so `neg r0, r1, r2` would assemble `rsb r0, r2, #0` and
+     `cpy r0, r1, r2` / `mov r0, r1, r2` would emit `mov r1, r2` -- silently
+     another instruction, with the destination never written.  GAS refuses
+     them ("garbage following instruction"). */
+  if (nb_ops > 2 &&
+      (token == TOK_ASM_neg || token == TOK_ASM_negs || token == TOK_ASM_cpy ||
+       token == TOK_ASM_mov || token == TOK_ASM_movs || token == TOK_ASM_movw))
     tcc_error("'%s' takes two operands", get_tok_str(token, NULL));
   else if (nb_ops == 2)
   {

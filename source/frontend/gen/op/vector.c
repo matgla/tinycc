@@ -922,6 +922,69 @@ void gen_op_vector(int op)
   }
 }
 
+/* Element-wise unary floating negation on a GCC vector, preserving signed zero. */
+void gen_vec_fneg(void)
+{
+  CType vec_type = vtop->type;
+  CType elem_type = vec_type.ref->type;
+  int elem_align;
+  int elem_size = type_size(&elem_type, &elem_align);
+  int elem_count = vector_elem_count(&vec_type);
+  int vec_size = vec_type.ref->c;
+  int res_vr, res_loc;
+  int elem_bt = elem_type.t & VT_BTYPE;
+  SValue src_sv = vtop[0];
+  vtop--;
+
+  res_loc = get_temp_local_var(vec_size, vec_size > 8 ? 8 : vec_size, &res_vr);
+
+  for (int i = 0; i < elem_count; i++)
+  {
+    int offset = i * elem_size;
+    SValue res_base_sv;
+
+    vec_push_operand_elem(&src_sv, 0, 0, NULL, &elem_type, elem_size, 0, i);
+
+    if (elem_bt == VT_HALF || elem_bt == VT_BF16)
+    {
+      gen_cast_s(VT_FLOAT);
+      gen_opif(TOK_NEG);
+      gen_cast(&elem_type);
+    }
+    else
+    {
+      gen_opif(TOK_NEG);
+    }
+
+    memset(&res_base_sv, 0, sizeof(res_base_sv));
+    res_base_sv.type = vec_type;
+    res_base_sv.r = VT_LOCAL | VT_LVAL;
+    res_base_sv.vr = res_vr;
+    res_base_sv.c.i = res_loc;
+
+    vpushv(&res_base_sv);
+    gaddrof();
+    vtop->type = char_pointer_type;
+    vpushi(offset);
+    gen_op('+');
+    vtop->type = elem_type;
+    vtop->r |= VT_LVAL;
+    vswap();
+    vstore();
+    vpop();
+  }
+
+  {
+    SValue result;
+    memset(&result, 0, sizeof(result));
+    result.type = vec_type;
+    result.r = VT_LOCAL | VT_LVAL;
+    result.vr = res_vr;
+    result.c.i = res_loc;
+    vpushv(&result);
+  }
+}
+
 /* Generate vector element subscript access: vec[index] → element lvalue.
  * Called from the postfix '[]' handler when the base (vtop[-1]) is a
  * GCC vector type.  vtop[-1] = vector lvalue, vtop[0] = integer index.

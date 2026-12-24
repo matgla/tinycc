@@ -123,6 +123,11 @@ const SymLocalFacts *sym_facts_get(const Sym *s)
   return e ? e->f : &sym_no_facts;
 }
 
+ST_FUNC int sym_is_aliased(const Sym *s)
+{
+  return s && sym_facts_get(s)->aliased;
+}
+
 SymLocalFacts *sym_facts(Sym *s)
 {
   FactsSlot *e = facts_find(s);
@@ -1584,6 +1589,15 @@ ST_FUNC void sym_pop(Sym **ptop, Sym *b, int keep)
     /* -Wunused-*: a local or parameter whose scope ends here */
     if (!keep && ptop == &local_stack && (s->ymod & SYM_UNUSED_TRACK))
       unused_sym_popped(s);
+    /* A block-scope `extern` is a copy of the object's Sym: what was done
+       through it happened to the object, whose Sym the optimizers read */
+    if (ptop == &local_stack && (s->r & VT_SYM) && !(v & (SYM_FIELD | SYM_STRUCT)) &&
+        (s->a.addrtaken || s->a.possibly_written))
+    {
+      Sym *object = canonical_global_sym(s);
+      object->a.addrtaken |= s->a.addrtaken;
+      object->a.possibly_written |= s->a.possibly_written;
+    }
     /* remove symbol in token array */
     /* XXX: simplify */
     if (!(v & SYM_FIELD) && (v & ~SYM_STRUCT) < SYM_FIRST_ANOM)
@@ -1661,6 +1675,28 @@ ST_FUNC Sym *label_push(Sym **ptop, int v, int flags)
   s->prev_tok = *ps;
   *ps = s;
   return s;
+}
+
+/* Discard labels pushed onto *ptop since slast without emitting errors,
+   warnings, or ELF symbols (used when unwinding a throw-away parse). */
+ST_FUNC void label_discard(Sym **ptop, Sym *slast)
+{
+  Sym *s, *prev;
+  for (s = *ptop; s != slast; s = prev)
+  {
+    TokHead *th = tok_head_slot(&label_heads, s->v, 0);
+    prev = s->prev;
+    if (th)
+    {
+      Sym **ps = &th->head;
+      while (*ps && *ps != s)
+        ps = &(*ps)->prev_tok;
+      if (*ps == s)
+        *ps = s->prev_tok;
+    }
+    sym_free(s);
+  }
+  *ptop = slast;
 }
 
 /* pop labels until element last is reached. Look if any labels are

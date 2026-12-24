@@ -1010,6 +1010,52 @@ static int sccp_has_hidden_back_edge(SCCPState *s)
   return s->hidden_back;
 }
 
+/* Return 1 if any CFG predecessor path from load_block back to store_block
+ * visits a block laid out outside [store_block, load_block] in IR index order.
+ * The linear scans in sccp_no_aliasing_between / sccp_resolved_stack_write_between
+ * only inspect (store_idx, load_idx), so a backward jump to code placed below
+ * store_idx (or above load_idx) can hide a clobbering write from them. */
+static int sccp_path_leaves_linear_range(IRCFG *cfg, int store_block, int load_block)
+{
+  if (store_block < 0 || load_block < 0 || store_block == load_block)
+    return 0;
+  const int nb = cfg->num_blocks;
+  if (nb <= 0)
+    return 0;
+  const int lo = cfg->blocks[store_block].start_idx;
+  const int hi = cfg->blocks[load_block].end_idx;
+  uint8_t *seen = tcc_mallocz((size_t)(nb + 7) / 8);
+  int *stack = tcc_malloc((size_t)nb * sizeof(int));
+  int sp = 0;
+  int leaves = 0;
+
+  seen[load_block >> 3] |= (uint8_t)(1u << (load_block & 7));
+  stack[sp++] = load_block;
+  while (sp > 0) {
+    int b = stack[--sp];
+    const IRBasicBlock *bb = &cfg->blocks[b];
+    for (int pi = 0; pi < bb->num_preds; pi++) {
+      int p = bb->preds[pi];
+      if (p < 0 || p >= nb || p == store_block)
+        continue;
+      if (seen[p >> 3] & (uint8_t)(1u << (p & 7)))
+        continue;
+      const IRBasicBlock *pb = &cfg->blocks[p];
+      if (pb->start_idx < lo || pb->end_idx > hi) {
+        leaves = 1;
+        break;
+      }
+      seen[p >> 3] |= (uint8_t)(1u << (p & 7));
+      stack[sp++] = p;
+    }
+    if (leaves)
+      break;
+  }
+  tcc_free(stack);
+  tcc_free(seen);
+  return leaves;
+}
+
 static int sccp_resolve_stack_load_raw(SCCPState *s, int soff, int load_btype,
                                        int instr_idx, int64_t *out, int *dep_pos)
 {
@@ -1060,7 +1106,9 @@ static int sccp_resolve_stack_load_raw(SCCPState *s, int soff, int load_btype,
       int store_block = cfg->instr_to_block[matched_idx];
       int aliases_between = 0;
       if (matched_idx >= 0) {
-        if (store_block == entry_block)
+        if (sccp_path_leaves_linear_range(cfg, store_block, block))
+          aliases_between = 1;
+        else if (store_block == entry_block)
           aliases_between = sccp_resolved_stack_write_between(s, matched_idx, instr_idx, soff, load_btype);
         else
           aliases_between = !sccp_no_aliasing_between(s, matched_idx, instr_idx, soff, load_btype);

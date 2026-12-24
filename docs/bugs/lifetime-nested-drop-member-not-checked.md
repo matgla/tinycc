@@ -1,6 +1,6 @@
 # -Wlifetime: a `drop` parameter's owned member inside a nested struct (`o->in.aux`) is not checked at return
 
-**Status:** open · **Severity:** correctness (false negative: missing error, leak) · **Found:** 2026-12-11 (Sonnet review of `lt_exit`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
+**Status:** closed (fixed in `source/ir/lifetime.c`: `lt_add_drop_members` recursively registers owned members of nested structs in `ir->lt_dmembers` with dotted `ntok`, and `lt_path` uses `m->ntok`) · **Severity:** correctness (false negative: missing error, leak) · **Found:** 2026-12-11 (Sonnet review of `lt_exit`) · **Reported by:** Sonnet 5.5 (Claude Code) (program), claude-opus-5-5 (verification)
 
 ## Summary
 `lt_exit`'s self-rule loop (source/ir/lifetime.c:5293-5332) skips every member path whose base `pbase[k]` is not a

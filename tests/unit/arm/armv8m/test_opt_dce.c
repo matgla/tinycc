@@ -531,7 +531,7 @@ UT_TEST(test_noreturn_collapse_with_store)
   tcc_state->cur_func_sym = saved_cur;
 
   UT_ASSERT_EQ(changes, 1);
-  UT_ASSERT_EQ(ref.f.func_noreturn, 1);
+  UT_ASSERT(sym_func_noreturn(&cur));
   UT_ASSERT_EQ(utb_op(ir, 0), TCCIR_OP_JUMP);
   UT_ASSERT_EQ(utb_op(ir, 1), TCCIR_OP_NOP);
   UT_ASSERT_EQ(utb_assert_wellformed(ir, 16), 0);

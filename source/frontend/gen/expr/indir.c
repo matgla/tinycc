@@ -74,7 +74,7 @@ void indir(void)
     vtop->vr = dest.vr;
     vtop->r = 0;
   }
-  if (tcc_state->sanitize & (SAN_NULL | SAN_ALIGN))
+  if ((tcc_state->sanitize & (SAN_NULL | SAN_ALIGN)) && !indir_keep_lvalue)
     ubsan_deref();
   vtop->type = *pointed_type(&vtop->type);
   /* After pointer dereference, the result represents the pointed-to object,
@@ -152,9 +152,13 @@ void indir(void)
               val = (int64_t)((uint64_t)val << shift) >> shift;
             }
           }
+          /* Preserve sym so a later & operator can restore the lvalue form. */
+          indir_folded.at = vtop;
+          indir_folded.sym = vtop->sym;
+          indir_folded.offset = vtop->c.i;
+          indir_folded.type = vtop->type;
           vtop->c.i = val;
           vtop->r = VT_CONST;
-          /* Preserve sym so a later & operator can restore the lvalue form. */
         }
       }
     }
@@ -276,6 +280,10 @@ void gfunc_param_typed(Sym *func, Sym *arg, Sym *callee)
 }
 
 /* parse an expression and return its type without any side effect. */
+int vla_sizeof_operands;
+
+IndirFolded indir_folded;
+
 void expr_type(CType *type, void (*expr_fn)(void))
 {
   nocode_wanted++;
@@ -289,22 +297,30 @@ void expr_type(CType *type, void (*expr_fn)(void))
 
 /* parse an expression of the form '(type)' or '(expr)' and return its
    type */
-void parse_expr_type(CType *type)
+/* A parenthesized type name or expression, for typeof and _Atomic().  Returns
+   the alignment the type name's specifiers declare (a typedef's aligned(N)),
+   in AttributeDef form: it is no part of CType, so the declaration has to take
+   it from here.  A declarator that adds a pointer or array leaves it behind. */
+int parse_expr_type(CType *type)
 {
-  int n;
+  int n, aligned = 0;
   AttributeDef ad;
 
   skip('(');
   if (parse_btype(type, &ad, 0))
   {
     btype_no_auto(&ad);
+    const CType base = *type;
     type_decl(type, &ad, &n, TYPE_ABSTRACT);
+    if (type->t == base.t && type->ref == base.ref)
+      aligned = ad.a.aligned;
   }
   else
   {
     expr_type(type, gexpr);
   }
   skip(')');
+  return aligned;
 }
 
 void parse_type(CType *type)

@@ -170,8 +170,8 @@ def diff_knob(source: Path, high: str, knob: str) -> int:
 # IR pass-dump parsing
 # ---------------------------------------------------------------------------
 
-_PASS_HDR = re.compile(r"^=== AFTER (.+?) ===$")
-_PASS_END = re.compile(r"^=== END AFTER .+? ===$")
+_PASS_HDR = re.compile(r"^=== AFTER (\S+?)(?:: \S+)? ===$")
+_PASS_END = re.compile(r"^=== END AFTER .+?(?:: \S+)? ===$")
 
 
 def dump_passes(source: Path, opt_level: str) -> list[tuple[str, list[str]]]:

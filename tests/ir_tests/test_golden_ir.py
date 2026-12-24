@@ -135,12 +135,13 @@ def _extract_pass_block(output, pass_name):
     lines = output.splitlines()
     start_idx = None
     end_idx = None
-    start_marker = f"=== AFTER {pass_name} ==="
-    end_marker = f"=== END AFTER {pass_name} ==="
+    start_re = re.compile(rf"^=== AFTER {re.escape(pass_name)}(?:: \S+)? ===$")
+    end_re = re.compile(rf"^=== END AFTER {re.escape(pass_name)}(?:: \S+)? ===$")
     for i, line in enumerate(lines):
-        if line.strip() == start_marker:
+        s = line.strip()
+        if start_re.match(s):
             start_idx = i
-        elif line.strip() == end_marker and start_idx is not None:
+        elif end_re.match(s) and start_idx is not None:
             end_idx = i
             break
     if start_idx is None:

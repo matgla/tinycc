@@ -57,7 +57,7 @@ static void ts_anon(char *buf, int buf_size, Sym *ref)
   pstrcat(buf, buf_size, "{");
   for (Sym *f = sym_first(ref); f; f = f->next)
   {
-    char m[256], w[16];
+    char m[1024], w[16];
     int v = f->v & ~SYM_FIELD;
     ts_type(m, sizeof m, &f->type, v < SYM_FIRST_ANOM ? get_tok_str(v, NULL) : NULL, 0);
     pstrcat(buf, buf_size, m);
@@ -99,7 +99,7 @@ static const char *ts_int_name(int t)
 static void ts_type(char *buf, int buf_size, CType *type, const char *varstr, int param)
 {
   int t = type->t, bt = t & VT_BTYPE;
-  char buf1[256];
+  char buf1[2048];
   const char *tstr;
   Sym *s, *sa;
 
@@ -178,7 +178,7 @@ static void ts_type(char *buf, int buf_size, CType *type, const char *varstr, in
           pstrcat(buf1, sizeof buf1, "void");
         for (; sa; sa = sa->next)
         {
-          char buf2[256];
+          char buf2[1024];
           ts_type(buf2, sizeof buf2, &sa->type, NULL, 1);
           pstrcat(buf1, sizeof buf1, buf2);
           if (sa->next)
@@ -380,7 +380,7 @@ static void ts_record(TCCState *s1, const char *name, const char *sig, const cha
 static void ts_layout(TCCState *s1, Sym *ref, const char *unit)
 {
   CString cs;
-  char name[256], kind[300], m[512];
+  char name[256], kind[300], m[2048];
   int v = ref->v & ~SYM_STRUCT;
   cstr_new(&cs);
   snprintf(m, sizeof m, "%lld/%d", (long long)ref->c, ref->r);
@@ -461,7 +461,7 @@ static void ts_unit_id(TCCState *s1, char *buf, int size, const char *name)
 /* the end of a unit: its global symbols' records */
 void tcc_typesig_unit(TCCState *s1, const char *name)
 {
-  char sig[512], kind[300], unit[2200];
+  char sig[2048], kind[300], unit[4096];
   ts_sec = NULL;
   if (s1->output_type == TCC_OUTPUT_PREPROCESS || s1->syntax_only)
   {

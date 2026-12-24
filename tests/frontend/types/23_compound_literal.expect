@@ -1,4 +1,4 @@
-=== IR BEFORE OPTIMIZATIONS ===
+=== IR BEFORE OPTIMIZATIONS: f ===
 0000: StackLoc[-16] <-- #0 [STORE]
 0001: StackLoc[-12] <-- #0 [STORE]
 0002: StackLoc[-16] <-- #1 [STORE]
@@ -12,7 +12,7 @@
 0010: T4 <-- T3 ADD #4
 0011: T5 <-- T2***DEREF*** ADD T4***DEREF***
 0012: RETURNVALUE T5
-=== END IR BEFORE OPTIMIZATIONS ===
+=== END IR BEFORE OPTIMIZATIONS: f ===
 === IR AFTER LOOP ROTATION ===
 0000: StackLoc[-16] <-- #0 [STORE]
 0001: StackLoc[-12] <-- #0 [STORE]

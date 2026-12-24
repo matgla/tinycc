@@ -35,7 +35,7 @@ int tcc_ir_callee_is_noreturn(Sym *callee)
 {
   if (!callee)
     return 0;
-  if (callee->type.ref && callee->type.ref->f.func_noreturn)
+  if (sym_func_noreturn(callee))
     return 1;
 
   /* The name says what the C library's function does: not a static function
@@ -75,6 +75,9 @@ static int tcc_ir_opt_dce__timed(TCCIRState *ir)
     return 0;
   /* This instruction worklist does not enumerate the CFG's asm-goto edges. */
   if (ir->func_has_asm_goto)
+    return 0;
+  /* Keep address-taken label blocks distinct (e.g. `&&L != &&M`). */
+  if (ir->func_has_label_addr)
     return 0;
 
   uint8_t *reachable = tcc_mallocz((n + 7) / 8);

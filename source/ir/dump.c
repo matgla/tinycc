@@ -284,13 +284,23 @@ int tcc_ir_dump_passes_match(TCCState *s, const char *pass_name)
 
 /* Shared by tccgen.c RUN_PASS and ir/opt/ssa_opt.c so every pass is observable the same way */
 #ifdef CONFIG_TCC_DEBUG
+static const char *ir_dump_func_name = NULL;
+
+void tcc_ir_dump_set_func_name(const char *name)
+{
+  ir_dump_func_name = name;
+}
+
 void tcc_ir_dump_after_pass(TCCIRState *ir, const char *pass_name)
 {
   tcc_ir_check_pass(ir, pass_name);
   if (!tcc_ir_dump_passes_match(tcc_state, pass_name))
     return;
   tcc_ir_dump_set_show_physical_regs(0);
-  printf("=== AFTER %s ===\n", pass_name);
+  if (ir_dump_func_name && ir_dump_func_name[0])
+    printf("=== AFTER %s: %s ===\n", pass_name, ir_dump_func_name);
+  else
+    printf("=== AFTER %s ===\n", pass_name);
   tcc_ir_dump(ir, stdout);
   /* Switch side tables consume absolute indices; print them so a stale target is visible */
   for (int t = 0; t < ir->num_switch_tables; t++) {
@@ -301,7 +311,10 @@ void tcc_ir_dump_after_pass(TCCIRState *ir, const char *pass_name)
       printf("%s%d", j ? "," : "", tbl->targets[j]);
     printf("]\n");
   }
-  printf("=== END AFTER %s ===\n", pass_name);
+  if (ir_dump_func_name && ir_dump_func_name[0])
+    printf("=== END AFTER %s: %s ===\n", pass_name, ir_dump_func_name);
+  else
+    printf("=== END AFTER %s ===\n", pass_name);
 }
 #endif
 
