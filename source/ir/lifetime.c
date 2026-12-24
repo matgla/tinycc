@@ -192,6 +192,7 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
     return;
   ir->lt_vars = lt_grow(ir->lt_vars, ir->lt_nb_vars, sizeof(IRLtVar));
   v = &ir->lt_vars[ir->lt_nb_vars++];
+  memset(v, 0, sizeof *v); /* lt_grow's memory is whatever was there */
   v->vreg = vreg;
   v->tok = sym->v;
   v->line = file ? file->line_num : 0;
