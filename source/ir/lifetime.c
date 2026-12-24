@@ -7227,6 +7227,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
   c.vdeep = tcc_malloc((c.nvdeep + 1) * sizeof(int32_t));
   memset(c.vdeep, 0xff, (c.nvdeep + 1) * sizeof(int32_t));
   c.alias_gen = tcc_mallocz((c.nalias + 1) * sizeof(uint32_t));
+  c.gen = 1; /* 0 is "never set" in the *_gen tables: the scans before the first block map temps too */
   c.cur = tcc_malloc(c.nv + 1);
   c.move_line = tcc_mallocz((c.nv + 1) * sizeof(int));
   c.move_drop = tcc_mallocz(c.nv + 1);

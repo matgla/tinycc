@@ -184,6 +184,12 @@ void tcc_ir_lt_add_var(TCCIRState *ir, int32_t vreg, Sym *sym)
   (void)sym;
 }
 
+/* indir notes `*r` of an owned pointer's address */
+void tcc_ir_lt_note_member(TCCIRState *ir, int32_t vreg, int offset, int tok, int ntok, int owned, int esize)
+{
+  (void)ir, (void)vreg, (void)offset, (void)tok, (void)ntok, (void)owned, (void)esize;
+}
+
 /* vstore: does a struct type hold owned members */
 int tcc_ir_lt_type_has_owned(const CType *t)
 {
