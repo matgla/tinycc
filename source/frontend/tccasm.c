@@ -683,6 +683,33 @@ static int asm_has_label(const ExprValue *pe)
   return pe->sym || pe->minus;
 }
 
+/* `$' begins a symbol name for GNU as (`.global $g`), except where an
+ * instruction's operand takes it as the prefix of an immediate -- there the
+ * target's parser has consumed it.  With TOK a `$' and a name behind it, read
+ * both as one name. */
+static void asm_join_dollar_name(void)
+{
+  char name[256];
+  int n = 0;
+
+  if (tok != '$')
+    return;
+  while (tok == '$' && n < 8)
+    name[n++] = '$', next();
+  if (tok < TOK_IDENT)
+    expect("identifier");
+  if (snprintf(name + n, sizeof name - n, "%s", get_tok_str(tok, NULL)) >= (int)sizeof name - n)
+    tcc_error("symbol name too long");
+  tok = tok_alloc_const(name);
+}
+
+/* next(), where a symbol name is due */
+static void asm_next_name(void)
+{
+  next();
+  asm_join_dollar_name();
+}
+
 static void asm_expr_unary(TCCState *s1, ExprValue *pe)
 {
   Sym *sym;
@@ -691,6 +718,7 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
   const char *p;
 
   pe->minus = NULL;
+  asm_join_dollar_name();
   switch (tok)
   {
   case TOK_PPNUM:
@@ -2150,7 +2178,7 @@ static void asm_parse_directive(TCCState *s1, int global)
   break;
   case TOK_ASMDIR_set:
   case TOK_ASMDIR_equ:
-    next();
+    asm_next_name();
     tok1 = tok;
     next();
     /* Also accept '.set stuff', but don't do anything with this.
@@ -2164,7 +2192,7 @@ static void asm_parse_directive(TCCState *s1, int global)
        typed STT_FUNC.  set_symbol()/asm_new_label1 do not add the bit to an
        assigned symbol (only a label under .thumb_func, or .type X, %function
        applied after the definition, does), so add it and the type here. */
-    next();
+    asm_next_name();
     tok1 = tok;
     next();
     if (tok == ',')
@@ -2224,7 +2252,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     do
     {
       Sym *sym;
-      next();
+      asm_next_name();
       if (tok < TOK_IDENT)
         expect("identifier");
       sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL),
@@ -2264,7 +2292,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       int align;
 
       tok1 = tok;
-      next();
+      asm_next_name();
       if (tok < TOK_IDENT)
         expect("symbol name");
       sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL), REGPAIR_ASM_DEFINE);
@@ -2417,7 +2445,7 @@ static void asm_parse_directive(TCCState *s1, int global)
   break;
   case TOK_ASMDIR_size:
   {
-    next();
+    asm_next_name();
     /* A symbol not defined yet is valid (GAS creates it); the size is
        ignored either way, so no label lookup is needed here. */
     /* XXX .size name,label2-label1 */
@@ -2438,7 +2466,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     const char *newtype;
     int st_type;
 
-    next();
+    asm_next_name();
     sym = gfunc_regpair_asm_sym(get_asm_sym(tok, NULL), REGPAIR_ASM_MENTION);
     next();
     skip(',');
@@ -2862,6 +2890,7 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
     tcc_debug_line(s1);
     parse_flags |= PARSE_FLAG_LINEFEED; /* XXX: suppress that hack */
   redo:
+    asm_join_dollar_name(); /* `$g:' */
     if (tok == '#')
     {
       /* horrible gas comment */
@@ -3195,7 +3224,7 @@ static void tcc_assemble_inline(TCCState *s1, const char *str, int len, int glob
   const int *saved_macro_ptr = macro_ptr;
   int dotid = set_idnum('.', IS_ID);
 #ifndef TCC_TARGET_RISCV64
-  int dolid = set_idnum('$', 0);
+  int dolid = set_idnum('$', IS_NUM); /* inside a name; at its start: asm_join_dollar_name */
   asm_inline_dolid = dolid;
 #endif
 
@@ -3374,6 +3403,23 @@ static int find_asm_operand(ASMOperand *operands, int nb_operands, int nb_output
   return index;
 }
 
+/* Is C an operand modifier letter (`%k0')? */
+static int asm_operand_modifier(int c)
+{
+  /* P in GCC would add "@PLT" to symbol refs in PIC mode,
+     and make literal operands not be decorated with '$'.  */
+  if (c && strchr("cnbwhkqlP", c))
+    return 1;
+#if defined(TCC_TARGET_RISCV64)
+  return c == 'z';
+#elif defined(TCC_TARGET_ARM)
+  /* the low and the high word of a 64-bit value, and its second register */
+  return c == 'Q' || c == 'R' || c == 'H';
+#else
+  return 0;
+#endif
+}
+
 static void subst_asm_operands(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
                                CString *out_str, const char *str)
 {
@@ -3392,14 +3438,7 @@ static void subst_asm_operands(ASMOperand *operands, int nb_operands, int nb_out
         goto add_char;
       }
       modifier = 0;
-      if (*str == 'c' || *str == 'n' || *str == 'b' || *str == 'w' || *str == 'h' || *str == 'k' || *str == 'q' ||
-          *str == 'l' ||
-#ifdef TCC_TARGET_RISCV64
-          *str == 'z' ||
-#endif
-          /* P in GCC would add "@PLT" to symbol refs in PIC mode,
-             and make literal operands not be decorated with '$'.  */
-          *str == 'P')
+      if (asm_operand_modifier(*str))
         modifier = *str++;
       index = find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, &str, modifier);
       if (index < 0)
@@ -3433,6 +3472,10 @@ static void subst_asm_operands(ASMOperand *operands, int nb_operands, int nb_out
           if (op->is_memory)
             sv.r |= VT_LVAL;
         }
+#ifdef TCC_TARGET_ARM
+        if ((modifier == 'R' || modifier == 'H') && op->reg >= 0 && !op->is_memory && !op->reg_pair)
+          tcc_error("%%%c names the second register of a 64-bit operand", modifier);
+#endif
         subst_asm_operand(out_str, &sv, modifier);
       }
     }
@@ -3464,12 +3507,7 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
       continue;
     }
     str++;
-    if (*str == 'c' || *str == 'n' || *str == 'b' || *str == 'w' || *str == 'h' || *str == 'k' || *str == 'q' ||
-        *str == 'l' ||
-#ifdef TCC_TARGET_RISCV64
-        *str == 'z' ||
-#endif
-        *str == 'P')
+    if (asm_operand_modifier(*str))
       modifier = *str++;
     if (find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, NULL, modifier) < 0)
       tcc_error("invalid operand reference after %%");
@@ -3477,13 +3515,11 @@ static void asm_check_operands(ASMOperand *operands, int nb_operands, int nb_out
   }
 }
 
-/* Does this asm's text branch to the label operand at index IDX?  `%l[..]' is
-   the only way a statement can name one of its own labels, so a label its text
-   does not name cannot be reached from the asm: no output store is missing on
-   such an edge, and no stub is laid out for it (asm_out_edge_stubs).  The walk
-   is the one asm_check_operands does, stopped at the operand it resolves to. */
-static int asm_text_reaches_label(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
-                                  const char *str, int idx)
+/* Does this asm's text name operand IDX with one of the modifiers in MODS (any
+   way at all when MODS is NULL)?  The walk is the one asm_check_operands does,
+   stopped at the operand it resolves to. */
+static int asm_text_names(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels, const char *str,
+                          int idx, const char *mods)
 {
   for (; *str; str++)
   {
@@ -3497,18 +3533,34 @@ static int asm_text_reaches_label(ASMOperand *operands, int nb_operands, int nb_
       continue;
     }
     str++;
-    if (*str == 'c' || *str == 'n' || *str == 'b' || *str == 'w' || *str == 'h' || *str == 'k' || *str == 'q' ||
-        *str == 'l' ||
-#ifdef TCC_TARGET_RISCV64
-        *str == 'z' ||
-#endif
-        *str == 'P')
+    if (asm_operand_modifier(*str))
       modifier = *str++;
-    if (find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, NULL, modifier) == idx)
+    if ((!mods || (modifier && strchr(mods, modifier))) &&
+        find_asm_operand(operands, nb_operands, nb_outputs, nb_labels, str, NULL, modifier) == idx)
       return 1;
     str--;
   }
   return 0;
+}
+
+/* Does this asm's text branch to the label operand at index IDX?  `%l[..]' is
+   the only way a statement can name one of its own labels, so a label its text
+   does not name cannot be reached from the asm: no output store is missing on
+   such an edge, and no stub is laid out for it (asm_out_edge_stubs). */
+static int asm_text_reaches_label(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels,
+                                  const char *str, int idx)
+{
+  return asm_text_names(operands, nb_operands, nb_outputs, nb_labels, str, idx, NULL);
+}
+
+/* An operand whose text names its second register needs a pair even where a
+   single register would satisfy the constraint (a 64-bit input). */
+static void asm_mark_named_pairs(ASMOperand *operands, int nb_operands, int nb_outputs, int nb_labels, const char *str)
+{
+#ifdef TCC_TARGET_ARM
+  for (int i = 0; i < nb_operands; i++)
+    operands[i].names_pair = asm_text_names(operands, nb_operands, nb_outputs, nb_labels, str, i, "RH");
+#endif
 }
 
 /* Define the assembler symbol NAME — created with the statement that references
@@ -3530,12 +3582,20 @@ static void asm_def_label_here(int name)
   esym->st_value = ind + TCC_FUNC_ADDR_BIAS;
 }
 
-/* One `b <name>` line, assembled at the current position.  The target is a
+#if defined(TCC_TARGET_X86_64) || defined(TCC_TARGET_I386)
+#define ASM_BRANCH "jmp"
+#elif defined(TCC_TARGET_RISCV64)
+#define ASM_BRANCH "j"
+#else
+#define ASM_BRANCH "b"
+#endif
+
+/* One unconditional branch to NAME, assembled at the current position.  The target is a
  * symbol this compiler defines later, so the assembler leaves a relocation. */
 static void asm_branch_to(int name)
 {
   char line[64];
-  int n = snprintf(line, sizeof line, "b %s\n", get_tok_str(name, NULL));
+  int n = snprintf(line, sizeof line, ASM_BRANCH " %s\n", get_tok_str(name, NULL));
   tcc_assemble_inline(tcc_state, line, n, 0);
 }
 
@@ -3653,6 +3713,8 @@ ST_FUNC void tcc_asm_emit_inline(ASMOperand *operands, int nb_operands, int nb_o
   if (!asm_str || asm_len < 0)
     tcc_error("tcc_asm_emit_inline: invalid asm string");
 
+  if (must_subst)
+    asm_mark_named_pairs(operands, nb_operands, nb_outputs, nb_labels, asm_str);
   /* compute constraints */
   asm_compute_constraints(operands, nb_operands, nb_outputs, clobber_regs, reserved_regs, &out_reg);
 
@@ -4239,6 +4301,8 @@ ST_FUNC void asm_instr(void)
     return;
   }
 
+  if (must_subst)
+    asm_mark_named_pairs(operands, nb_operands, nb_outputs, nb_labels, astr.data);
   /* compute constraints */
   asm_compute_constraints(operands, nb_operands, nb_outputs, clobber_regs, NULL, &out_reg);
 

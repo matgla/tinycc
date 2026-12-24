@@ -299,7 +299,7 @@ ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
       if ((uint32_t)sv->c.i == 0)
         goto no_offset;
     }
-    val = sv->c.i;
+    val = modifier == 'R' ? sv->c.i >> 32 : sv->c.i;
     if (modifier == 'n')
       val = -val;
     /* Separate a symbol from a positive offset with '+'; a negative offset
@@ -339,6 +339,8 @@ ST_FUNC void subst_asm_operand(CString *add_str, SValue *sv, int modifier)
     reg = r & VT_VALMASK;
     if (reg >= VT_CONST)
       tcc_internal_error("");
+    if (modifier == 'R' || modifier == 'H')
+      reg++; /* a pair: subst_asm_operands checks */
 
     /* choose register operand size */
     if ((sv->type.t & VT_BTYPE) == VT_BYTE || (sv->type.t & VT_BTYPE) == VT_BOOL)
@@ -412,10 +414,11 @@ static int operand_is_64bit(const ASMOperand *op)
 /* Must the register operand `i` be given the pair (reg, reg+1)?  A 64-bit
  * output: the epilogue stores both words back, and a matching input shares the
  * pair.  A single register would leave the high half as the neighbour's value,
- * so with no pair free the constraint cannot be satisfied. */
+ * so with no pair free the constraint cannot be satisfied.  The same for an
+ * input whose second register the text names. */
 static int operand_needs_reg_pair(ASMOperand *operands, int i, int nb_outputs)
 {
-  return i < nb_outputs && operand_is_64bit(&operands[i]);
+  return (i < nb_outputs || operands[i].names_pair) && operand_is_64bit(&operands[i]);
 }
 
 /* A 64-bit input is best given a pair (that is what it names), but a single

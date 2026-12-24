@@ -17,7 +17,6 @@ cannot run, e.g. with a computed goto).
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
 - [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
-- [Inline asm %Q0 / %R0 / %H0 (Arm 64-bit operand halves) are refused: invalid operand reference after %](inline-asm-arm-q-r-h-operand-modifiers-rejected.md) (every level (front end))
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 
 
@@ -48,10 +47,8 @@ Found while recovering the bench code-size corpus (`optdiff.py`). The four type 
 
 ## Open reports — fresh-clone `make test` (2026-12-03)
 
-- [asm symbol names cannot contain `$` (`.global $g` is rejected)](asm-symbol-name-dollar-rejected.md) (low)
 - [irexec: `__emulm` in newlib cephes_emath.c differs after regalloc, plain configure only](irexec-cephes-emulm-frame-arg-plain-config.md) (-O2)
 - [Inline asm operand on a big-endian `scalar_storage_order` bit-field reads and writes the wrong bits](asm-operand-big-endian-bitfield-read-as-little-endian.md) (every level)
-- [x86_64: `asm goto` with an output is refused with `unknown opcode 'b'`](x86-asm-goto-outputs-emit-arm-branch.md) (x86_64)
 - [A block-scope compound literal of an over-aligned type is not aligned to it](compound-literal-over-aligned-type-not-aligned.md) (every level)
 - [A captured variable's folded address used directly as an ALU operand is loaded instead of computed](chain-rel-address-alu-operand-loaded.md) (latent)
 

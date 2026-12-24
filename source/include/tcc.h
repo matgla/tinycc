@@ -2152,6 +2152,7 @@ typedef struct ASMOperand
   int is_llong;     /* true if double register value */
   int reg_pair;     /* ARM: the pair (reg, reg+1) is this operand's, so the
                        prolog loads (and the body sees) both words of it */
+  int names_pair;   /* ARM: the text names the pair's second register (%R, %H) */
   int is_memory;    /* true if memory operand */
   int is_rw;        /* for '+' modifier */
   int is_label;     /* for asm goto: the name the asm's branch to this label
