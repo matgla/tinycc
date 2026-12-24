@@ -730,4 +730,6 @@ ARM (-0.03% instructions over the QEMU corpus).  Details and limits:
 ## Open decisions
 
 - `long double`: DECIDED 2026-11-26, x87 80-bit (glibc-compatible) on x86_64.
-- `__int128`: not needed for the first gate; torture tests using it are skipped.
+- `__int128`: DECIDED 2026-12-22, added on x86_64 and aarch64 together:
+  [`arm64/06_int128.md`](arm64/06_int128.md).
+- aarch64 (Raspberry Pi 5, Apple Silicon): [`arm64/README.md`](arm64/README.md).
