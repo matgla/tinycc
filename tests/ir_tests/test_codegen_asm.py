@@ -2569,6 +2569,32 @@ def test_optional_copies_between_locals_forwarded():
     assert _copy_loops(fn) <= 5, fn
 
 
+@pytest.mark.parametrize("opt", ["-O1", "-O2"])
+def test_field_load_behind_guard_leaves_loop(opt):
+    # perf-loop-field-loads-not-hoisted: `c->line` / `d->line`, read once
+    # `i < c->len` passes, is loaded once, after the guard and before the loop.
+    obj = _compile("bug_licm_field_second_round", (opt, "-ccompat"), src_dir=ASM_DIR.parent)
+    text = subprocess.run([OBJDUMP, "-d", str(obj)], capture_output=True, text=True, check=True).stdout
+    for name in ("find_space", "find_other"):
+        body = text.split(f"<{name}>:\n", 1)[1].split("\n\n", 1)[0]
+        insns = [(int(m[1], 16), m[2], m[3]) for m in re.finditer(r"^\s*([0-9a-f]+):\t[0-9a-f ]+\t(\S+)\t?(.*)$", body, re.M)]
+        # the backward conditional branch closes the loop at its target
+        head = next(int(o.split()[0], 16) for a, m, o in insns
+                    if re.fullmatch(r"b(lt|ne|cc)(\.w|\.n)?", m) and int(o.split()[0], 16) < a)
+        assert not [a for a, m, _ in insns if re.fullmatch(r"ldr(\.w)?", m) and a >= head], body
+        assert [a for a, m, _ in insns if m.startswith("ldrb") and a >= head], body
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2"])
+def test_compared_quotient_needs_no_divide(opt):
+    # kernel-validate residual: `(x / d) < 1` is `x < d`, `(x / 3) < 5` is
+    # `x < 15`; a quotient used twice keeps its divide.
+    funcs = _disassemble(_compile("bug_cmp_quotient_fold", (opt,), src_dir=ASM_DIR.parent))
+    for name in ("v_lt_1", "v_eq_0", "rv_gt_0", "names_end", "d3_lt_5", "d12_ge_7", "rd12_le_1"):
+        assert not _count_mnem_regex(funcs[name], r"^(udiv|umull|lsrs?)(\.w)? "), (name, funcs[name])
+    assert _count_mnem_regex(funcs["twice"], r"^udiv"), funcs["twice"]
+
+
 def _frame_reserved(fn):
     return [(m, o) for m, o in fn if re.fullmatch(r"sub(?:\.w|w)?", m) and o.startswith("sp,")]
 

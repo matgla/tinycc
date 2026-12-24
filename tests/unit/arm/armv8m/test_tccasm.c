@@ -254,6 +254,14 @@ void tok_str_add_tok(TokenString *s)
   }
 }
 
+/* The real one decodes the literal only to report its errors, which no asm
+ * unit test provokes. */
+void tok_check_string_escapes(const char *str, int len)
+{
+  (void)str;
+  (void)len;
+}
+
 /* Stand-ins for tccpp.c's token-string codec (asm macro expansion uses them).
  * Only the token shapes the asm tests produce are handled: no value, one word
  * (TOK_CCHAR..TOK_LINENUM) and length-prefixed strings. */

@@ -863,6 +863,12 @@ void gv_dup(void)
     t = vtop->type.t;
   }
   sv.type.t = VT_INT;
+#if PTR_SIZE == 8
+  /* a 64-bit value's copy is a 64-bit one: the optimizer reads the width of
+     the temporary, and an `int` cut a folded `long long` or pointer */
+  if ((t & VT_BTYPE) == VT_LLONG || (t & VT_BTYPE) == VT_PTR)
+    sv.type.t = VT_LLONG | (t & VT_UNSIGNED);
+#endif
   sv.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
   sv.r = 0;
   sv.c.i = 0;

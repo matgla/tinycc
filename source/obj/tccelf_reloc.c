@@ -646,8 +646,9 @@ ST_FUNC int set_global_sym(TCCState *s1, const char *name, Section *sec, addr_t 
  * "'__fini_array_start' defined twice" against PROVIDE_HIDDEN(... = .).
  * They are hidden: each module's bounds are its own, so a shared library must
  * neither export them nor bind its references to another module's (GNU ld's
- * scripts PROVIDE_HIDDEN them).  A definition from an input keeps its own
- * visibility -- the merge in set_elf_sym would otherwise hide it. */
+ * scripts PROVIDE_HIDDEN them).  A definition from an input stays as it is:
+ * merged through set_elf_sym it lost its visibility, and one made by `.set`
+ * its value. */
 static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec, addr_t offs)
 {
   int shn, sym_index;
@@ -655,35 +656,28 @@ static void set_default_linker_sym(TCCState *s1, const char *name, Section *sec,
     return;
   sym_index = find_elf_sym(symtab_section, name);
   if (sym_index && ((ElfW(Sym) *)symtab_section->data)[sym_index].st_shndx != SHN_UNDEF)
-  {
-    set_global_sym(s1, name, sec, offs);
     return;
-  }
   shn = sec ? sec->sh_num : offs ? SHN_ABS : SHN_UNDEF;
   if (sec && offs == -1)
     offs = sec->data_offset;
   set_elf_sym(symtab_section, offs, 0, ELFW(ST_INFO)(STB_GLOBAL, STT_NOTYPE), STV_HIDDEN, shn, name);
+  ld_script_adopt_symbol(s1, name);
 }
 
 static void add_init_array_defines(TCCState *s1, const char *section_name)
 {
-  Section *s;
-  addr_t end_offset;
+  Section *first, *last;
+  addr_t end_offset = 0;
   char buf[1024];
-  s = have_section(s1, section_name);
-  if (!s || !(s->sh_flags & SHF_ALLOC))
-  {
-    end_offset = 0;
-    s = text_section;
-  }
+
+  if (tcc_array_bounds(s1, section_name, &first, &last))
+    end_offset = last->data_offset;
   else
-  {
-    end_offset = s->data_offset;
-  }
+    first = last = text_section;
   snprintf(buf, sizeof(buf), "__%s_start", section_name + 1);
-  set_default_linker_sym(s1, buf, s, 0);
+  set_default_linker_sym(s1, buf, first, 0);
   snprintf(buf, sizeof(buf), "__%s_end", section_name + 1);
-  set_default_linker_sym(s1, buf, s, end_offset);
+  set_default_linker_sym(s1, buf, last, end_offset);
 }
 
 ST_FUNC void add_array(TCCState *s1, const char *sec, int c)

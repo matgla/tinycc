@@ -1737,6 +1737,7 @@ typedef struct AttributeDef
   unsigned char ytakes_ok; /* ... `takes(p, ok: 0)` (1) or `ok: >= 0` (2): an int status result */
   unsigned char attr_unused; /* unused / maybe_unused: no -Wunused-* for it */
   unsigned char auto_storage; /* `auto` written: a block-scope function prototype is a nested function's */
+  unsigned char thread_storage; /* `_Thread_local` / `__thread` written (decl.c checks its place) */
   int static_line;  /* the line of a `static` written in the source (not from a macro): -Wredundant-static */
   int vector_size;  /* __attribute__((vector_size(N))) — total bytes, 0 if not a vector */
   int ctor_prio;    /* __attribute__((constructor(N))): priority, when has_ctor_prio */
@@ -2024,6 +2025,7 @@ typedef struct NestedFunc
   const Sym **captured_size_of; /* a VLA dimension whose size slot this entry
                                  * is (its token is 0); NULL: a variable */
   int *captured_chain_depth;    /* 1 = parent, 2 = grandparent, ... */
+  int *captured_overalign;      /* SymAttr.aligned of a VT_LLOCAL capture, else 0 */
   struct NestedFunc *parent_nf; /* parent nested function (for multi-level nesting) */
   int nb_captured;              /* number of captured parent variables */
   int cap_captured;
@@ -2131,6 +2133,7 @@ typedef struct ExprValue
   uint64_t v;
   Sym *sym;
   int pcrel;
+  Sym *minus; /* a data word's subtracted label, not placed yet */
 } ExprValue;
 
 #define MAX_ASM_OPERANDS 30
@@ -4541,6 +4544,7 @@ ST_FUNC void tok_str_add(TokenString *s, int t);
 ST_FUNC void tok_str_add2(TokenString *s, int t, CValue *cv);
 ST_FUNC void tok_str_lead_yasc(TokenString *s, int on);
 ST_FUNC void tok_str_add_tok(TokenString *s);
+ST_FUNC void tok_check_string_escapes(const char *s, int len);
 ST_FUNC void tok_get(int *t, const int **pp, CValue *cv);
 ST_FUNC long long pp_error_name(void);
 ST_FUNC void pp_errno_macros(void (*cb)(int tok, int value));
@@ -4832,6 +4836,7 @@ ST_FUNC Sym *sym_find2(Sym *s, int v);
 ST_INLN Sym *sym_find(int v);
 ST_FUNC Sym *label_find(int v);
 ST_FUNC Sym *label_push(Sym **ptop, int v, int flags);
+ST_FUNC void gen_asm_goto_trampolines(Sym **from, Sym **to, int n, void (*emit)(void *), void *arg);
 ST_FUNC void label_pop(Sym **ptop, Sym *slast, int keep);
 ST_FUNC void label_discard(Sym **ptop, Sym *slast);
 ST_INLN Sym *struct_find(int v);

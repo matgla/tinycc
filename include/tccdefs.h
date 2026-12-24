@@ -249,6 +249,8 @@
 #endif
 #define __INT8_TYPE__ signed char
 #define __INT16_TYPE__ short
+/* int, as the YasOS libc's int32_t (and ARM Linux's) is; bare-metal
+   arm-none-eabi-gcc says long int, with the same size and calling convention */
 #define __INT32_TYPE__ int
 #define __UINT8_TYPE__ unsigned char
 #define __UINT16_TYPE__ unsigned short

@@ -217,6 +217,128 @@ static void asm_resolve_pending_sets(int final)
   pending_sets_free();
 }
 
+/* `.long end - start` with a label defined later: the value is not known where
+   the word is written.  The word is left zero and patched once both labels have
+   a place, at the end of an assembly unit or of the file.  The symbols are kept
+   as Sym pointers: a numeric local label's name is reused by its next
+   definition. */
+typedef struct LabelDiff
+{
+  Section *sec;
+  unsigned long offset;
+  int size;
+  Sym *plus, *minus; /* plus may be NULL */
+  uint64_t addend;
+  char *filename;
+  int line;
+  struct LabelDiff *next;
+} LabelDiff;
+
+static LabelDiff *label_diffs;
+/* the size of the data directive operand being read, the only place a
+   difference may stay unresolved; 0 elsewhere */
+static int asm_defer_diff;
+
+static void label_diff_free(LabelDiff *d)
+{
+  tcc_free(d->filename);
+  tcc_free(d);
+}
+
+static void label_diffs_free(void)
+{
+  while (label_diffs)
+  {
+    LabelDiff *d = label_diffs;
+    label_diffs = d->next;
+    label_diff_free(d);
+  }
+}
+
+/* Write the zero placeholder of the operand E and remember it. */
+static void asm_defer_label_diff(const ExprValue *e, int size)
+{
+  int i;
+
+  if (e->pcrel)
+    tcc_error("invalid operation with label");
+  if (!nocode_wanted && !tcc_gen_machine_dry_run_is_active())
+  {
+    LabelDiff *d = tcc_mallocz(sizeof(LabelDiff));
+    d->sec = cur_text_section;
+    d->offset = ind;
+    d->size = size;
+    d->plus = e->sym;
+    d->minus = e->minus;
+    d->addend = e->v;
+    /* an asm statement's text is a buffer of its own: name the C source */
+    BufferedFile *at = file->prev && !strcmp(file->filename, ":asm:") ? file->prev : file;
+    d->filename = tcc_strdup(at->filename);
+    d->line = at->line_num;
+    d->next = label_diffs;
+    label_diffs = d;
+    /* a symbol table entry is what marks the symbol as referenced */
+    if (d->plus && !d->plus->c)
+      put_extern_sym(d->plus, NULL, 0, 0);
+    if (!d->minus->c)
+      put_extern_sym(d->minus, NULL, 0, 0);
+  }
+  for (i = 0; i < size; i++)
+    g(0);
+}
+
+static void asm_resolve_label_diffs(int final)
+{
+  LabelDiff **pp = &label_diffs, *d;
+
+  while ((d = *pp) != NULL)
+  {
+    ElfSym *a = d->plus ? elfsym(d->plus) : NULL;
+    ElfSym *b = elfsym(d->minus);
+    int b_placed = b && b->st_shndx != SHN_UNDEF && b->st_shndx != SHN_COMMON;
+
+    if (b_placed && (a ? a->st_shndx == b->st_shndx : !d->plus && b->st_shndx == SHN_ABS))
+    {
+      uint64_t v = d->addend + (a ? asm_sym_offset(a) : 0) - asm_sym_offset(b);
+      int i;
+
+      for (i = 0; i < d->size; i++)
+        d->sec->data[d->offset + i] = i < 8 ? v >> (i * 8) : (v >> 63 ? 0xff : 0);
+    }
+    else if (!final)
+    {
+      pp = &d->next;
+      continue;
+    }
+    else if (b_placed && d->plus && d->size == 4 && b->st_shndx == d->sec->sh_num)
+    {
+      /* the other label is external or in another section: PC-relative */
+      Section *saved_section = cur_text_section;
+      int saved_ind = ind, saved_nocode = nocode_wanted;
+      ExprValue e;
+
+      memset(&e, 0, sizeof(e));
+      e.v = d->addend - asm_sym_offset(b);
+      e.sym = d->plus;
+      e.pcrel = 1;
+      cur_text_section = d->sec;
+      ind = d->offset;
+      nocode_wanted = 0;
+      gen_expr32(&e);
+      cur_text_section = saved_section;
+      ind = saved_ind;
+      nocode_wanted = saved_nocode;
+    }
+    else
+    {
+      tcc_error("invalid operation with label: '%s' - '%s' at %s:%d is not a constant",
+                d->plus ? get_tok_str(d->plus->v, NULL) : "0", get_tok_str(d->minus->v, NULL), d->filename, d->line);
+    }
+    *pp = d->next;
+    label_diff_free(d);
+  }
+}
+
 static AsmMacro *asm_macro_find(int name)
 {
   AsmMacro *m;
@@ -226,6 +348,36 @@ static AsmMacro *asm_macro_find(int name)
       return m;
   }
   return NULL;
+}
+
+/* A .macro body's string is kept as text and read at each expansion, so a bad
+ * escape would be reported where the macro is used, or not at all.  Read one
+ * that needs no argument now, at its own line. */
+static void asm_macro_check_escapes(const AsmMacro *m, const char *s, int len)
+{
+  int i, k, may_fail = 0;
+
+  if (*s != '"')
+    return;
+  for (i = 1; i + 1 < len; i++)
+  {
+    const char *after = s + i + 1;
+    if (s[i] != '\\')
+      continue;
+    if (*after == '@' || *after == '(')
+      return;
+    for (k = 0; k < m->nb_args; k++)
+    {
+      const char *name = get_tok_str(m->args[k], NULL);
+      if (!strncmp(after, name, strlen(name)))
+        return;
+    }
+    if (*after == 'x' || *after == 'u' || *after == 'U')
+      may_fail = 1;
+    i++;
+  }
+  if (may_fail)
+    tok_check_string_escapes(s, len);
 }
 
 static void asm_macros_free(void)
@@ -248,6 +400,7 @@ ST_FUNC void tcc_asm_cleanup(void)
 {
   asm_macros_free();
   pending_sets_free();
+  label_diffs_free();
 #ifdef TCC_TARGET_ARM
   tcc_asm_free_symbolic_immediates();
 #endif
@@ -273,6 +426,7 @@ ST_FUNC void tcc_asm_cleanup(void)
 ST_FUNC void tcc_asm_end_file(void)
 {
   asm_resolve_pending_sets(1);
+  asm_resolve_label_diffs(1);
 }
 
 /* GAS reads a macro parameter reference as '\' followed by the parameter's
@@ -508,6 +662,11 @@ static Sym *asm_section_sym(TCCState *s1, Section *sec)
 /* We do not use the C expression parser to handle symbols. Maybe the
    C expression parser could be tweaked to do so. */
 
+static int asm_has_label(const ExprValue *pe)
+{
+  return pe->sym || pe->minus;
+}
+
 static void asm_expr_unary(TCCState *s1, ExprValue *pe)
 {
   Sym *sym;
@@ -515,6 +674,7 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
   uint64_t n;
   const char *p;
 
+  pe->minus = NULL;
   switch (tok)
   {
   case TOK_PPNUM:
@@ -574,7 +734,7 @@ static void asm_expr_unary(TCCState *s1, ExprValue *pe)
     op = tok;
     next();
     asm_expr_unary(s1, pe);
-    if (pe->sym)
+    if (asm_has_label(pe))
       tcc_error("invalid operation with label");
     if (op == '-')
       pe->v = -pe->v;
@@ -662,7 +822,7 @@ static void asm_expr_prod(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_unary(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     switch (op)
     {
@@ -731,7 +891,7 @@ static void asm_expr_logic(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_prod(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     switch (op)
     {
@@ -749,6 +909,22 @@ static void asm_expr_logic(TCCState *s1, ExprValue *pe)
   }
 }
 
+/* PE + E2 or PE - E2 where one side already holds an unresolved difference. */
+static void asm_expr_join_diff(ExprValue *pe, const ExprValue *e2, int op)
+{
+  Sym *plus2 = op == '+' ? e2->sym : e2->minus;
+  Sym *minus2 = op == '+' ? e2->minus : e2->sym;
+
+  if (pe->pcrel || e2->pcrel || (pe->sym && plus2) || (pe->minus && minus2))
+    tcc_error("invalid operation with label");
+  if (plus2)
+    pe->sym = plus2;
+  if (minus2)
+    pe->minus = minus2;
+  if (pe->sym == pe->minus)
+    pe->sym = pe->minus = NULL;
+}
+
 static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
 {
   int op;
@@ -763,10 +939,15 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
     next();
     asm_expr_logic(s1, &e2);
     if (op == '+')
+      pe->v += e2.v;
+    else
+      pe->v -= e2.v;
+    if (pe->minus || e2.minus)
+      asm_expr_join_diff(pe, &e2, op);
+    else if (op == '+')
     {
       if (pe->sym != NULL && e2.sym != NULL)
-        goto cannot_relocate;
-      pe->v += e2.v;
+        tcc_error("invalid operation with label");
       if (pe->sym == NULL && e2.sym != NULL)
         pe->sym = e2.sym;
       /* The flag survives `+` whichever operand the sum takes its symbol
@@ -780,7 +961,6 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
     }
     else
     {
-      pe->v -= e2.v;
       /* NOTE: we are less powerful than gas in that case
          because we store only one symbol in the expression */
       if (!e2.sym)
@@ -797,15 +977,13 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
         ElfSym *esym1, *esym2;
         esym1 = elfsym(pe->sym);
         esym2 = elfsym(e2.sym);
-        if (!esym2)
-          goto cannot_relocate;
-        if (esym1 && esym1->st_shndx == esym2->st_shndx && esym1->st_shndx != SHN_UNDEF)
+        if (esym1 && esym2 && esym1->st_shndx == esym2->st_shndx && esym1->st_shndx != SHN_UNDEF)
         {
           /* we also accept defined symbols in the same section */
           pe->v += asm_sym_offset(esym1) - asm_sym_offset(esym2);
           pe->sym = NULL;
         }
-        else if (esym2->st_shndx == cur_text_section->sh_num)
+        else if (esym2 && esym2->st_shndx == cur_text_section->sh_num && (!asm_defer_diff || asm_defer_diff == 4))
         {
           /* When subtracting a defined symbol in current section
              this actually makes the value PC-relative.  */
@@ -813,9 +991,13 @@ static inline void asm_expr_sum(TCCState *s1, ExprValue *pe)
           pe->pcrel = 1;
           e2.sym = NULL;
         }
+        else if (asm_defer_diff)
+        {
+          /* a data word: maybe both get a place later */
+          pe->minus = e2.sym;
+        }
         else
         {
-        cannot_relocate:
           tcc_error("invalid operation with label");
         }
       }
@@ -836,7 +1018,7 @@ static inline void asm_expr_cmp(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_sum(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     switch (op)
     {
@@ -879,7 +1061,7 @@ static void asm_expr_land(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_cmp(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     pe->v = pe->v && e2.v;
   }
@@ -896,7 +1078,7 @@ static void asm_expr_lor(TCCState *s1, ExprValue *pe)
       break;
     next();
     asm_expr_land(s1, &e2);
-    if (pe->sym || e2.sym)
+    if (asm_has_label(pe) || asm_has_label(&e2))
       tcc_error("invalid operation with label");
     pe->v = pe->v || e2.v;
   }
@@ -907,13 +1089,24 @@ ST_FUNC void asm_expr(TCCState *s1, ExprValue *pe)
   asm_expr_lor(s1, pe);
 }
 
-ST_FUNC int asm_int_expr(TCCState *s1)
+/* A constant operand whose width is the directive's business: a fill value
+ * keeps its low bytes, a .sleb128 takes all of it. */
+static int64_t asm_int64_expr(TCCState *s1)
 {
   ExprValue e;
   asm_expr(s1, &e);
   if (e.sym)
     expect("constant");
   return e.v;
+}
+
+/* A size, count or number: what an int cannot hold is refused, not cut. */
+ST_FUNC int asm_int_expr(TCCState *s1)
+{
+  int64_t v = asm_int64_expr(s1);
+  if (v < INT32_MIN || v > INT32_MAX)
+    tcc_error("operand %lld is out of range", (long long)v);
+  return v;
 }
 
 static Sym *asm_new_label1(TCCState *s1, int label, int is_local, int sh_num, int value)
@@ -1097,6 +1290,36 @@ static int asm_skip_branch(int to_else)
   return tok;
 }
 
+/* `.ifc a,b`: the text up to the first comma against the rest of the line.
+ * Compared token by token, as GAS reads it: blanks around the tokens do not
+ * count, a quoted string keeps its quotes and the blanks inside them. */
+static int asm_ifc_equal(void)
+{
+  CString text[2];
+  int equal, i;
+
+  for (i = 0; i < 2; i++)
+  {
+    cstr_new(&text[i]);
+    while ((i || tok != ',') && tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
+    {
+      cstr_cat(&text[i], get_tok_str(tok, &tokc), -1);
+      cstr_ccat(&text[i], ' ');
+      next();
+    }
+    if (!i)
+    {
+      if (tok != ',')
+        tcc_error("bad format for .ifc or .ifnc");
+      next();
+    }
+  }
+  equal = text[0].size == text[1].size && (!text[0].size || !memcmp(text[0].data, text[1].data, text[0].size));
+  cstr_free(&text[0]);
+  cstr_free(&text[1]);
+  return equal;
+}
+
 /* Read the condition an `.ifXX` directive (or an `.elseif`, which states the
  * same kind of condition) tests.  `tok_dir` is the directive, `tok` its first
  * argument. */
@@ -1129,12 +1352,11 @@ static int asm_cond_condition(TCCState *s1, int tok_dir)
     next();
     return tok_dir == TOK_ASMDIR_ifndef ? !defined : defined;
   }
+  case TOK_ASMDIR_ifc:
+    return asm_ifc_equal();
+  case TOK_ASMDIR_ifnc:
+    return !asm_ifc_equal();
   default:
-    /* `.ifc "str",text` and `.ifnc "str",text` compare text with a string,
-       which is not implemented: the condition is refused rather than guessed,
-       so no branch is assembled on a wrong one.  In a block that is skipped the
-       directive is only counted by asm_skip_branch and never read here, so its
-       nesting stays right. */
     tcc_error("unsupported assembler directive %s", get_tok_str(tok_dir, NULL));
     return 0;
   }
@@ -1325,7 +1547,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       }
       else
       {
-        v = asm_int_expr(s1);
+        v = asm_int64_expr(s1);
         fill_given = 1;
       }
       if (is_align && tok == ',')
@@ -1335,7 +1557,11 @@ static void asm_parse_directive(TCCState *s1, int global)
            empty one is the argument omitted, as for the fill. */
         next();
         if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
-          max_skip = asm_int_expr(s1);
+        {
+          int64_t skip = asm_int64_expr(s1);
+          /* a limit past any padding is no limit */
+          max_skip = skip > INT32_MAX || skip < 0 ? 0 : (int)skip;
+        }
       }
     }
     if (!fill_given && is_align && (sec->sh_flags & SHF_EXECINSTR))
@@ -1427,10 +1653,16 @@ static void asm_parse_directive(TCCState *s1, int global)
     for (;;)
     {
       ExprValue e;
+      asm_defer_diff = size;
       asm_expr(s1, &e);
+      asm_defer_diff = 0;
       if (sec->sh_type != SHT_NOBITS)
       {
-        if (size == 4)
+        if (e.minus)
+        {
+          asm_defer_label_diff(&e, size);
+        }
+        else if (size == 4)
         {
           gen_expr32(&e);
         }
@@ -1471,7 +1703,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     next();
     for (;;)
     {
-      long long sv = asm_int_expr(s1);
+      long long sv = asm_int64_expr(s1);
       for (;;)
       {
         int byte = (int)sv & 0x7f, more;
@@ -1505,7 +1737,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     next();
     v = 0;
     if (tok != ';' && tok != TOK_LINEFEED && tok != CH_EOF)
-      v = asm_int_expr(s1);
+      v = asm_int64_expr(s1);
     offset = (ind + 1) & ~1;
     size = offset - ind;
     if (sec->sh_addralign < 2)
@@ -1538,7 +1770,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       if (tok == ',')
       {
         next();
-        val = asm_int_expr(s1);
+        val = asm_int64_expr(s1);
       }
     }
     /* XXX: endianness */
@@ -1666,7 +1898,7 @@ static void asm_parse_directive(TCCState *s1, int global)
           CValue bcv;
           int bt;
           tok_get(&bt, &bp, &bcv);
-          while (bt == TOK_LINENUM)
+          while (bt == TOK_LINENUM) /* the name opened a line */
             tok_get(&bt, &bp, &bcv);
           if (bt == TOK_EOF)
           {
@@ -1799,7 +2031,7 @@ static void asm_parse_directive(TCCState *s1, int global)
        * of its own and every .endm closes the innermost open .macro, so the
        * body ends only at the .endm that would take the depth below zero. */
       {
-        int first_tok = 1;
+        int first_tok = 1, has_loop = 0;
         for (;;)
         {
           /* A token separated from the previous one by whitespace (or a
@@ -1843,7 +2075,12 @@ static void asm_parse_directive(TCCState *s1, int global)
           }
           else
           {
+            if (tok == TOK_ASMDIR_irp)
+              has_loop = 1;
             tok_str_add_tok(m->body);
+            /* the body's own line is here, not at the invocation */
+            if (tok == TOK_PPSTR && !depth && !has_loop)
+              asm_macro_check_escapes(m, (const char *)tokc.str.data, tokc.str.size - 1);
           }
         }
       }
@@ -1866,6 +2103,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     ElfSym *esym;
     next();
     asm_expr(s1, &e);
+    if ((int64_t)e.v < INT32_MIN || (int64_t)e.v > INT32_MAX)
+      tcc_error("operand %lld is out of range", (long long)e.v);
     n = e.v;
     esym = elfsym(e.sym);
     if (esym)
@@ -1886,7 +2125,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok == ',')
     {
       next();
-      v = asm_int_expr(s1);
+      v = asm_int64_expr(s1);
     }
     size = n - ind;
     goto zero_pad;
@@ -2592,6 +2831,7 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
 {
   int opcode;
   int saved_parse_flags = parse_flags;
+  asm_defer_diff = 0; /* an error may have left it set */
 
   parse_flags = PARSE_FLAG_ASM_FILE | PARSE_FLAG_TOK_STR;
   if (do_preprocess)
@@ -2781,7 +3021,7 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
               CValue bcv;
               int bt;
               tok_get(&bt, &body_ptr, &bcv);
-              while (bt == TOK_LINENUM)
+              while (bt == TOK_LINENUM) /* the name opened a line */
                 tok_get(&bt, &body_ptr, &bcv);
               if (bt == TOK_EOF)
               {
@@ -2915,6 +3155,7 @@ ST_FUNC int tcc_assemble(TCCState *s1, int do_preprocess)
   ret = tcc_assemble_internal(s1, do_preprocess, 1);
   cur_text_section->data_offset = ind;
   asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
+  asm_resolve_label_diffs(0);
 #ifdef TCC_TARGET_ARM
   tcc_asm_resolve_symbolic_immediates();
 #endif
@@ -2950,6 +3191,7 @@ static void tcc_assemble_inline(TCCState *s1, const char *str, int len, int glob
   s1->asm_inline = 1; /* an error in the text: recover.c may go on */
   tcc_assemble_internal(s1, 0, global);
   asm_resolve_pending_sets(0); /* the file may still define a target: tcc_asm_end_file finishes them */
+  asm_resolve_label_diffs(0);
 #ifdef TCC_TARGET_ARM
   tcc_asm_resolve_symbolic_immediates();
 #endif
@@ -3338,6 +3580,46 @@ static void asm_out_edge_stubs(ASMOperand *operands, int nb_operands, int nb_out
   tcc_gen_machine_strldr_cache_reset();
 }
 
+/* A register output to a byte-reversed (big-endian scalar_storage_order)
+   member: the asm works in native order, so it writes elsewhere and the value
+   is stored into the member after the statement. */
+static int asm_output_needs_swap(const ASMOperand *op)
+{
+  const SValue *ov = op->vt;
+  const char *cstr = op->constraint;
+
+  if (!ov || !(ov->r & VT_LVAL) || !ov->sso_reversed || (ov->type.t & VT_ARRAY))
+    return 0;
+  while (*cstr == '=' || *cstr == '&' || *cstr == '+' || *cstr == '%')
+    ++cstr;
+  return !strpbrk(cstr, "mQoV");
+}
+
+/* The outputs written elsewhere, for the store back into their members. */
+typedef struct AsmSsoOutputs
+{
+  SValue orig[MAX_ASM_OPERANDS];
+  ASMOperand *operands;
+  int nb_outputs;
+  uint8_t redirect[MAX_ASM_OPERANDS];
+} AsmSsoOutputs;
+
+static void asm_store_sso_outputs(void *arg)
+{
+  AsmSsoOutputs *o = arg;
+  int i;
+
+  for (i = 0; i < o->nb_outputs; ++i)
+  {
+    if (!o->redirect[i])
+      continue;
+    vpushv(&o->orig[i]);
+    vpushv(o->operands[i].vt);
+    vstore(); /* swaps */
+    vpop();
+  }
+}
+
 /* Lower a fully parsed GCC-style inline asm block.
  * This is shared between the classic front-end path and IR codegen.
  */
@@ -3580,6 +3862,8 @@ ST_FUNC void asm_instr(void)
   nb_operands = 0;
   nb_outputs = 0;
   nb_labels = 0;
+  Sym *swap_from[MAX_ASM_OPERANDS], *swap_to[MAX_ASM_OPERANDS];
+  int nb_swap_labels = 0;
   must_subst = 0;
   memset(clobber_regs, 0, sizeof(clobber_regs));
   if (tok == ':')
@@ -3621,6 +3905,10 @@ ST_FUNC void asm_instr(void)
         if (tok == ':')
         {
           /* goto labels */
+          int swap_edges = 0;
+          if (!nocode_wanted && !tcc_state->check_only)
+            for (i = 0; i < nb_outputs; ++i)
+              swap_edges |= asm_output_needs_swap(&operands[i]);
           next();
           for (;;)
           {
@@ -3645,6 +3933,16 @@ ST_FUNC void asm_instr(void)
             }
             csym->ymod |= SYM_UNUSED_REF; /* -Wunused-label */
             next();
+            if (swap_edges)
+            {
+              /* the asm goes to a label of its own, which stores the outputs
+                 and goes on to CSYM */
+              swap_to[nb_swap_labels] = csym;
+              csym = label_push(&global_label_stack, asm_get_prefix_name(tcc_state, "LGs.", ++asmgoto_n),
+                                LABEL_FORWARD);
+              csym->ymod |= SYM_UNUSED_REF;
+              swap_from[nb_swap_labels++] = csym;
+            }
             if (tcc_state->check_only)
             {
               /* a body parsed for its diagnostics: nothing reaches the
@@ -3782,39 +4080,53 @@ ST_FUNC void asm_instr(void)
       return;
     }
 #endif
-    /* A non-memory output to a byte-reversed (big-endian
-     * scalar_storage_order) member: the asm works in native order, so it
-     * must write a temporary, not the member -- passing the raw lvalue to
-     * TCCIR_OP_ASM_OUTPUT / asm_gen_code would store it unswapped (and the
-     * IR rejects it outright).  A read-write operand is first loaded
-     * through sso_load_operand(), which swaps it; a write-only operand
-     * gets a fresh temp vreg.  The result is stored back into the member
-     * after the ASM_OUTPUT markers, through vstore(), which swaps it.  An
-     * `asm goto' is left alone: its label edges run through output stubs
-     * that store into the operand directly, so a post-asm vstore would
-     * not run on them.  A memory operand hands the asm the object itself,
-     * which is already in byte-reversed order in memory. */
-    SValue sso_orig[MAX_ASM_OPERANDS];
-    int sso_redirect[MAX_ASM_OPERANDS];
-    memset(sso_redirect, 0, sizeof sso_redirect);
-    if (!nocode_wanted && !nb_labels)
+    /* Register outputs to byte-reversed members write a native-order
+     * temporary: passing the raw lvalue to TCCIR_OP_ASM_OUTPUT / asm_gen_code
+     * would store it unswapped (and the IR rejects it outright).  A read-write
+     * operand is first loaded through sso_load_operand(), which swaps it.
+     * The result is stored back after the ASM_OUTPUT markers.  An `asm goto'
+     * leaves from inside the asm too, through output stubs, so there the
+     * temporary is a frame slot that every edge can read. */
+    AsmSsoOutputs sso;
+    sso.operands = operands;
+    sso.nb_outputs = nb_outputs;
+    memset(sso.redirect, 0, sizeof sso.redirect);
+    if (!nocode_wanted)
     {
       for (i = 0; i < nb_outputs; ++i)
       {
         SValue *ov = operands[i].vt;
-        const char *cstr;
-        if (!ov || !(ov->r & VT_LVAL) || !ov->sso_reversed || (ov->type.t & VT_ARRAY))
+        if (!asm_output_needs_swap(&operands[i]))
           continue;
-        cstr = operands[i].constraint;
-        while (*cstr == '=' || *cstr == '&' || *cstr == '+' || *cstr == '%')
-          ++cstr;
-        if (strpbrk(cstr, "mQoV"))
-          continue;
-        sso_orig[i] = *ov;
-        sso_redirect[i] = 1;
+        sso.orig[i] = *ov;
+        sso.redirect[i] = 1;
         operands[i].addr_read = 0;
         operands[i].regvar = 0;
-        if (operands[i].is_rw)
+        SValue tmp;
+        svalue_init(&tmp);
+        tmp.type = ov->type;
+        if (nb_labels)
+        {
+          int align, size;
+          tmp.type.t &= ~(VT_STRUCT_MASK | VT_VOLATILE | VT_CONSTANT);
+          size = type_size(&tmp.type, &align);
+          loc = tcc_ir_frame_alloc(loc, size, -align);
+          tmp.r = VT_LOCAL | VT_LVAL;
+          tmp.c.i = loc;
+          tmp.vr = -1;
+          tmp.volatile_access = 1;
+          if (operands[i].is_rw)
+          {
+            SValue loaded;
+            sso_load_operand(&sso.orig[i], &loaded);
+            vpushv(&tmp);
+            vpushv(&loaded);
+            vstore();
+            vpop();
+          }
+          *ov = tmp;
+        }
+        else if (operands[i].is_rw)
         {
           SValue loaded;
           sso_load_operand(ov, &loaded);
@@ -3822,9 +4134,6 @@ ST_FUNC void asm_instr(void)
         }
         else
         {
-          SValue tmp;
-          svalue_init(&tmp);
-          tmp.type = ov->type;
           tmp.r = 0;
           tmp.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
           *ov = tmp;
@@ -3863,6 +4172,8 @@ ST_FUNC void asm_instr(void)
       if (!strpbrk(cstr, "mQoV") || !(operands[i].vt->r & VT_LVAL))
         continue;
       operands[i].vt->volatile_access = 1;
+      /* ...the bytes as they lie: a byte-reversed member is the asm's to read */
+      operands[i].vt->sso_reversed = 0;
       /* ...and the object must HAVE an address: a scalar local or parameter
        * would otherwise live in a register, and `ldr r0, %0` printed `ldr r0,
        * r4`.  Exactly what `&v` does (unary.c). */
@@ -3894,16 +4205,11 @@ ST_FUNC void asm_instr(void)
     }
 
     /* Store the asm's native-order results back into the byte-reversed
-     * members redirected above, through vstore() so the bytes are swapped. */
-    for (i = 0; i < nb_outputs; ++i)
-    {
-      if (!sso_redirect[i])
-        continue;
-      vpushv(&sso_orig[i]);
-      vpushv(operands[i].vt);
-      vstore();
-      vpop();
-    }
+     * members redirected above: on the fall-through path, then on each edge
+     * the asm can take to a label. */
+    asm_store_sso_outputs(&sso);
+    if (nb_swap_labels)
+      gen_asm_goto_trampolines(swap_from, swap_to, nb_swap_labels, asm_store_sso_outputs, &sso);
 
     cstr_free_s(&astr);
 

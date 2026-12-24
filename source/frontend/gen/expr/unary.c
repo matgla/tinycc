@@ -1375,6 +1375,40 @@ static __attribute__((noinline)) void unary_subscript(int flex, int addr_operand
    unary()'s on the parser's recursion (tests/selfhost/test_parser_stack_frames.py) */
 int fe_lval_kind, fe_lval_tok;
 
+/* `-x` of a half-precision scalar, computed in float.  Out of line, as
+ * unary_plus: no frame growth on the recursive parse path. */
+static __attribute__((noinline)) void half_negate(void)
+{
+  CType orig = vtop->type;
+  gen_cast_s(VT_FLOAT);
+  gen_opif(TOK_NEG);
+  gen_cast(&orig);
+}
+
+/* `+x`: 0 + x for an integer; no arithmetic for a floating, vector or complex
+ * operand (-0.0 stays), but still an unqualified rvalue. */
+static __attribute__((noinline)) void unary_plus(void)
+{
+  const int bt = vtop->type.t & VT_BTYPE;
+  int fp_vector = 0;
+  if ((vtop->type.t & VT_VECTOR) && vtop->type.ref)
+  {
+    const int et = vtop->type.ref->type.t & VT_BTYPE;
+    fp_vector = is_float(et) || et == VT_HALF || et == VT_BF16;
+  }
+  if (fp_vector || (vtop->type.t & VT_COMPLEX))
+    vtop->not_lvalue = 1;
+  else if (!is_float(vtop->type.t) && bt != VT_HALF && bt != VT_BF16)
+  {
+    vpushi_of_type(&vtop->type, 0);
+    gen_op('+');
+    return;
+  }
+  else if (vtop->r & VT_LVAL)
+    gv(RC_TYPE(vtop->type.t));
+  vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
+}
+
 ST_FUNC HOT void unary(void)
 {
   /* `__extension__ -z`, `__extension__ &a[1]`: the operator is the one after it, handled by the arms below */
@@ -1475,12 +1509,7 @@ ST_FUNC HOT void unary(void)
       gen_vec_fneg();
     }
     else if ((vtop->type.t & VT_BTYPE) == VT_HALF || (vtop->type.t & VT_BTYPE) == VT_BF16)
-    {
-      CType orig = vtop->type;
-      gen_cast_s(VT_FLOAT);
-      gen_opif(TOK_NEG);
-      gen_cast(&orig);
-    }
+      half_negate();
     else if (is_float(vtop->type.t))
     {
       gen_opif(TOK_NEG);
@@ -1521,34 +1550,7 @@ ST_FUNC HOT void unary(void)
     /* A complex operand keeps its own complex type: 0 + z would convert a
        narrow integer complex to _Complex int (floating complex is already a
        no-op here, as 0 + z would also turn -0.0 into +0.0). */
-    if ((vtop->type.t & VT_VECTOR) && vtop->type.ref &&
-        (is_float(vtop->type.ref->type.t) ||
-         (vtop->type.ref->type.t & VT_BTYPE) == VT_HALF ||
-         (vtop->type.ref->type.t & VT_BTYPE) == VT_BF16))
-    {
-      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
-      vtop->not_lvalue = 1;
-    }
-    else if (!(vtop->type.t & VT_COMPLEX) &&
-             !is_float(vtop->type.t) &&
-             (vtop->type.t & VT_BTYPE) != VT_HALF &&
-             (vtop->type.t & VT_BTYPE) != VT_BF16)
-    {
-      vpushi_of_type(&vtop->type, 0);
-      gen_op('+');
-    }
-    else if (!(vtop->type.t & VT_COMPLEX))
-    {
-      /* no arithmetic (-0.0 stays), but still an unqualified rvalue */
-      if (vtop->r & VT_LVAL)
-        gv(RC_TYPE(vtop->type.t));
-      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
-    }
-    else
-    {
-      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
-      vtop->not_lvalue = 1;
-    }
+    unary_plus();
     uv_last = UV_VALUE;
     goto postfix;
   case '&':

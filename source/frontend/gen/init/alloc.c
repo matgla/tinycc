@@ -51,6 +51,70 @@ static int str_run_width(void)
   return width;
 }
 
+/* Append the current string literal token to `initstr`, for an array of
+ * elements of SIZE1 bytes; returns its length without the terminator.  Out of
+ * line: decl_initializer is on the recursive parse path. */
+static __attribute__((noinline)) int str_piece_append(int size1)
+{
+  int len = 0;
+  if (literal_width(tok) == size1)
+  {
+    len += tokc.str.size / literal_width(tok) - 1;
+    cstr_cat(&initstr, tokc.str.data, tokc.str.size);
+  }
+  else if (size1 == 2 && tok == TOK_STR)
+  {
+    const unsigned char *np = (const unsigned char *)tokc.str.data;
+    len += tokc.str.size - 1;
+    for (int z = 0; z < tokc.str.size; z++)
+    {
+      const uint16_t u = np[z];
+      cstr_cat(&initstr, (const char *)&u, 2);
+    }
+  }
+  else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
+  {
+    /* Mixing a narrow piece into a wide initializer (C permits e.g.
+     * `L"a" "é"`): decode UTF-8 multibyte characters to nwchar_t
+     * elements instead of widening each byte separately. */
+    const unsigned char *np = (const unsigned char *)tokc.str.data;
+    int z = 0;
+    while (z < tokc.str.size)
+    {
+      unsigned int cp = np[z];
+      if (cp >= 0xc2 && cp <= 0xdf && z + 1 < tokc.str.size && (np[z + 1] & 0xc0) == 0x80)
+      {
+        cp = ((cp & 0x1f) << 6) | (np[z + 1] & 0x3f);
+        z += 2;
+      }
+      else if (cp >= 0xe0 && cp <= 0xef && z + 2 < tokc.str.size &&
+               (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80)
+      {
+        cp = ((cp & 0x0f) << 12) | ((np[z + 1] & 0x3f) << 6) | (np[z + 2] & 0x3f);
+        z += 3;
+      }
+      else if (cp >= 0xf0 && cp <= 0xf4 && z + 3 < tokc.str.size &&
+               (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80 && (np[z + 3] & 0xc0) == 0x80)
+      {
+        cp = ((cp & 0x07) << 18) | ((np[z + 1] & 0x3f) << 12) |
+             ((np[z + 2] & 0x3f) << 6) | (np[z + 3] & 0x3f);
+        z += 4;
+      }
+      else
+        z++;
+      cstr_wccat(&initstr, (nwchar_t)cp);
+      len++;
+    }
+    len--; /* exclude trailing NUL */
+  }
+  else
+  {
+    /* A wide piece in a narrow (char) array is not representable. */
+    tcc_error("unhandled string literal merging");
+  }
+  return len;
+}
+
 /* 't' contains the type and storage info. 'c' is the offset of the
    object in section 'sec'. If 'sec' is NULL, it means stack based
    allocation. 'flags & DIF_FIRST' is true if array '{' must be read (multi
@@ -134,64 +198,9 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         tcc_error("unhandled string literal merging");
       while (TOK_IS_STR(tok))
       {
-        const int tok_width = literal_width(tok);
         if (initstr.size)
           initstr.size -= size1;
-        if (tok_width == size1)
-        {
-          len += tokc.str.size / tok_width - 1;
-          cstr_cat(&initstr, tokc.str.data, tokc.str.size);
-        }
-        else if (size1 == 2 && tok == TOK_STR)
-        {
-          const unsigned char *np = (const unsigned char *)tokc.str.data;
-          len += tokc.str.size - 1;
-          for (int z = 0; z < tokc.str.size; z++)
-          {
-            const uint16_t u = np[z];
-            cstr_cat(&initstr, (const char *)&u, 2);
-          }
-        }
-        else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
-        {
-          /* Mixing a narrow piece into a wide initializer (C permits e.g.
-           * `L"a" "é"`): decode UTF-8 multibyte characters to nwchar_t
-           * elements instead of widening each byte separately. */
-          const unsigned char *np = (const unsigned char *)tokc.str.data;
-          int z = 0;
-          while (z < tokc.str.size)
-          {
-            unsigned int cp = np[z];
-            if (cp >= 0xc2 && cp <= 0xdf && z + 1 < tokc.str.size && (np[z + 1] & 0xc0) == 0x80)
-            {
-              cp = ((cp & 0x1f) << 6) | (np[z + 1] & 0x3f);
-              z += 2;
-            }
-            else if (cp >= 0xe0 && cp <= 0xef && z + 2 < tokc.str.size &&
-                     (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80)
-            {
-              cp = ((cp & 0x0f) << 12) | ((np[z + 1] & 0x3f) << 6) | (np[z + 2] & 0x3f);
-              z += 3;
-            }
-            else if (cp >= 0xf0 && cp <= 0xf4 && z + 3 < tokc.str.size &&
-                     (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80 && (np[z + 3] & 0xc0) == 0x80)
-            {
-              cp = ((cp & 0x07) << 18) | ((np[z + 1] & 0x3f) << 12) |
-                   ((np[z + 2] & 0x3f) << 6) | (np[z + 3] & 0x3f);
-              z += 4;
-            }
-            else
-              z++;
-            cstr_wccat(&initstr, (nwchar_t)cp);
-            len++;
-          }
-          len--; /* exclude trailing NUL */
-        }
-        else
-        {
-          /* A wide piece in a narrow (char) array is not representable. */
-          tcc_error("unhandled string literal merging");
-        }
+        len += str_piece_append(size1);
         next();
       }
       if (tok != ')' && tok != '}' && tok != ',' && tok != ';' && tok != TOK_EOF)
@@ -791,6 +800,84 @@ static void huge_local_to_vla(CType *type, tcc_size_t size)
 }
 #endif
 
+/* The alignment a frame slot gets by itself: the stack's at a call. */
+#define FRAME_SLOT_ALIGN (PTR_SIZE == 8 ? 16 : 8)
+
+/* `vtop` is the over-aligned automatic object `s` (VT_LLOCAL) as vset from the
+ * symbol.  Its frame buffer at s->c is s->a.aligned - 1 bytes longer than the
+ * object, which begins at the first aligned address in it: make vtop that
+ * lvalue, `*(T *)((&buffer + align - 1) & -align)`. */
+void overaligned_local_lvalue(Sym *s)
+{
+  const int align = 1 << (s->a.aligned - 1);
+  CType ptr = vtop->type;
+  mk_pointer(&ptr);
+  /* the buffer's address, taken as `&` does (a captured one comes through the
+     static chain) */
+  vtop->type = char_type;
+  vtop->r = VT_LOCAL | VT_LVAL;
+  vtop->sym = NULL;
+  vtop->vr = -1;
+  mk_pointer(&vtop->type);
+  gaddrof_user();
+  vpushs(align - 1);
+  gen_op('+');
+  gen_cast_s(VT_SIZE_T);
+  vpushs(-(addr_t)align);
+  gen_op('&');
+  vtop->type = ptr;
+  indir();
+  vtop->sym = s; /* the object itself: __alignof__ reads its alignment */
+}
+
+/* Declare `v`, an automatic object aligned past what a frame slot gives: its
+ * buffer, and an initializer's staging slot (the address the ordinary
+ * initialization then fills).  Out of line: no frame growth on
+ * the recursive parse path. */
+static __attribute__((noinline)) Sym *overaligned_local_declare(int v, CType *type, AttributeDef *ad, int size,
+                                                                int align, int has_init)
+{
+  loc = tcc_ir_frame_alloc(loc, size + align - 1, -FRAME_SLOT_ALIGN);
+  Sym *sym = sym_push(v, type, VT_LLOCAL | VT_LVAL, loc);
+  sym->a = ad->a;
+  int log2 = 1;
+  while ((1 << (log2 - 1)) < align)
+    log2++;
+  sym->a.aligned = log2;
+  check_shadow(sym);
+  /* the staging slot is the last allocation: the caller reads it from `loc` */
+  if (has_init)
+    loc = tcc_ir_frame_alloc(loc, size, -FRAME_SLOT_ALIGN);
+  else if (ad->cleanup_func)
+  {
+    Sym *cls = sym_push2(&all_cleanups, SYM_FIELD | ++cur_scope->cl.n, 0, 0);
+    cls->prev_tok = sym;
+    cls->cleanup_func = ad->cleanup_func;
+    cls->next = cur_scope->cl.s;
+    cur_scope->cl.s = cls;
+  }
+  return sym;
+}
+
+/* The initializer of `s` filled the slot at `staging`: copy it into the object
+ * if `s` is an over-aligned one.  Called for every declaration and testing
+ * itself, so that decl_initializer_alloc keeps no state for it. */
+static __attribute__((noinline)) void overaligned_local_init_copy(Sym *s, int staging, int size)
+{
+  if (!s || (s->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != (VT_LLOCAL | VT_LVAL) || (s->type.t & VT_VLA) ||
+      !s->a.aligned || (1 << (s->a.aligned - 1)) <= FRAME_SLOT_ALIGN)
+    return;
+  CType type = s->type;
+  vset(&type, VT_LOCAL | VT_LVAL, s->c);
+  overaligned_local_lvalue(s);
+  mk_pointer(&vtop->type);
+  gaddrof();
+  vset(&char_pointer_type, VT_LOCAL, staging);
+  vpushs(size);
+  gen_builtin_libcall(TOK_memcpy, 3, VT_PTR);
+  vpop();
+}
+
 /* x86_64's va_list: an array of one `struct __va_list_tag` (tccdefs.h),
    which va_start fills -- no initializer to ask for */
 static int type_is_va_list_array(CType *type)
@@ -1002,6 +1089,23 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
     sec = NULL;
     if (tcc_state->stack_protector)
       ssp_note_local(type);
+    /* A slot is only as aligned as the frame: past that, the object is found
+       inside a longer buffer at run time. */
+    if (v && align > FRAME_SLOT_ALIGN && size > 0 && !(type->t & VT_VLA) && !struct_has_vla_member(type) &&
+        !ad->asm_label && !NODATA_WANTED)
+    {
+      sym = overaligned_local_declare(v, type, ad, size, align, has_init);
+      vreg = sym->vreg;
+      addr = has_init ? loc : 0;
+      p.local_offset = addr + size;
+      if (has_init && ad->cleanup_func)
+      {
+        deferred_cleanup = ad->cleanup_func;
+        deferred_cleanup_sym = sym;
+        deferred_cleanup_scope = cur_scope;
+      }
+      goto local_done;
+    }
 #ifdef CONFIG_TCC_BCHECK
     if (bcheck && v)
     {
@@ -1196,6 +1300,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
         p.const_init_base = addr;
       }
     }
+  local_done:;
   }
   else
   {
@@ -1605,6 +1710,7 @@ void decl_initializer_alloc(CType *type, AttributeDef *ad, int r, int has_init, 
       init_self_pop();
     }
     init_ovr_free(&p);
+    overaligned_local_init_copy(sym, addr, size);
 
     if (p.const_init_sym)
       sym_facts_peek(p.const_init_sym)->const_init_in_progress = 0;

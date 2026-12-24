@@ -1188,32 +1188,6 @@
 
 **Open.**  A spilled local as asm operand at -O1+ was not tried; a sub-component (struct member, array element) STACKOFF whose original_offset differs from c.i + delta is unchecked.
 
-## `asm_operand_is_64bit_const`
-
-- hash: f7f53bce09
-- status: draft
-- report: asm-input-int64-register-value-loses-high-word.md
-- by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-10
-- kind: fact
-
-**Says.**  True when the operand is a plain 64-bit constant (no lval, no symbol) with a register constraint.
-
-**Needs.**
-1. The SValue is a pure constant: no VT_LVAL, no VT_SYM.
-2. Memory constraints (mQoV<>) keep it in memory.
-3. Type is long long.
-4. An operand with a multi-alternative constraint containing a memory letter is excluded.
-
-**Checked by.**
-1. line 378.
-2. line 380 (strpbrk on any letter of the constraint).
-3. line 382.
-4. line 380 excludes it whenever any alternative is memory, which loses the pair load for 'rm' constraints (safe direction only if the allocator then picks memory).
-
-**Tried.**  p3: constant tied to a 64-bit output works (both words reach the pair).
-
-**Open.**  A matching-digit constraint ("0") on the constant: strpbrk sees digits not memory letters; tested in p3 and worked. 'rm' not tried.
-
 ## `operand_is_64bit`
 
 - hash: 95706eb481

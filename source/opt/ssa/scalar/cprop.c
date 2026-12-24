@@ -80,6 +80,23 @@ OPT_GEN_SSA(cprop_assign, TCCIR_OP_ASSIGN) {
   return replaced > 0 ? 1 : 0;
 }
 
+/* The immediate IMM as operand USE of UQ.  An IMM32 is read sign-extended, so
+ * an unsigned 32-bit operand of a 64-bit operation (the low half `lbuild` ORs
+ * under the shifted high one) with its top bit set becomes a 64-bit constant. */
+static IROperand ssa_cprop_imm_for_wide_use(TCCIRState *ir, const IRQuadCompact *uq, IROperand imm, IROperand use)
+{
+  IROperand out = ssa_cprop_imm_for_use(imm, use);
+  if (uq->op != TCCIR_OP_OR && uq->op != TCCIR_OP_XOR && uq->op != TCCIR_OP_AND && uq->op != TCCIR_OP_ADD &&
+      uq->op != TCCIR_OP_SUB)
+    return out;
+  if (!use.is_unsigned || use.btype != IROP_BTYPE_INT32 || irop_get_tag(out) != IROP_TAG_IMM32 ||
+      irop_is_sym(out) || out.u.imm32 >= 0 || !irop_is_64bit(tcc_ir_op_get_dest(ir, uq)))
+    return out;
+  IROperand wide = irop_make_i64(-1, tcc_ir_pool_add_i64(ir, (int64_t)(uint32_t)out.u.imm32), IROP_BTYPE_INT64);
+  wide.is_unsigned = 1;
+  return wide;
+}
+
 /* ASSIGN dest=#imm32 (TEMP dest): materialize the immediate into every use of
  * dest.  Hand-written: rewrites many use sites, not instruction i. */
 static int ssa_gen_cprop_imm(IRSSAOptCtx *ctx, int idx)
@@ -177,14 +194,14 @@ static int ssa_gen_cprop_imm(IRSSAOptCtx *ctx, int idx)
     if (irop_config[uq->op].has_src1) {
       IROperand s = tcc_ir_op_get_src1(ir, uq);
       if (irop_get_vreg(s) == dest_vr && !s.is_lval) {
-        tcc_ir_op_set_src1(ir, uq, ssa_cprop_imm_for_use(src, s));
+        tcc_ir_op_set_src1(ir, uq, ssa_cprop_imm_for_wide_use(ir, uq, src, s));
         rewrote = 1;
       }
     }
     if (irop_config[uq->op].has_src2) {
       IROperand s = tcc_ir_op_get_src2(ir, uq);
       if (irop_get_vreg(s) == dest_vr && !s.is_lval) {
-        tcc_ir_op_set_src2(ir, uq, ssa_cprop_imm_for_use(src, s));
+        tcc_ir_op_set_src2(ir, uq, ssa_cprop_imm_for_wide_use(ir, uq, src, s));
         rewrote = 1;
       }
     }

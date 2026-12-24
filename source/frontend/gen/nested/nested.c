@@ -394,7 +394,9 @@ int nested_capture_add(NestedFunc *nf)
     NESTED_TABLE_RESIZE(nf->captured_types, cap);
     NESTED_TABLE_RESIZE(nf->captured_size_of, cap);
     NESTED_TABLE_RESIZE(nf->captured_chain_depth, cap);
+    NESTED_TABLE_RESIZE(nf->captured_overalign, cap);
   }
+  nf->captured_overalign[nf->nb_captured] = 0;
   nf->captured_size_of[nf->nb_captured] = NULL;
   return nf->nb_captured++;
 }
@@ -514,6 +516,8 @@ void nested_func_release(NestedFunc *nf)
   tcc_free(nf->captured_types);
   tcc_free(nf->captured_size_of);
   tcc_free(nf->captured_chain_depth);
+  tcc_free(nf->captured_overalign);
+  nf->captured_overalign = NULL;
   nf->captured_offsets = nf->captured_tokens = nf->captured_vregs = nf->captured_chain_depth = NULL;
   nf->captured_types = NULL;
   nf->captured_size_of = NULL;
@@ -1053,7 +1057,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
 
       /* Look up this identifier in parent's local stack */
       Sym *s = !is_shadowed ? sym_find2(parent_local_stack, t) : NULL;
-      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_PARAM)))
+      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_VALMASK) == VT_LLOCAL || (s->r & VT_PARAM)))
       {
         nested_forget_const_init(s);
         /* Mark as address-taken to force stack allocation */
@@ -1082,6 +1086,8 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
           nf->captured_tokens[c] = t;
           nf->captured_types[c] = s->type;
           nf->captured_chain_depth[c] = 1; /* direct parent */
+          if ((s->r & VT_VALMASK) == VT_LLOCAL)
+            nf->captured_overalign[c] = s->a.aligned;
         }
         nested_capture_vla_sizes(nf, &s->type);
       }
@@ -1110,6 +1116,7 @@ void prescan_captured_vars(NestedFunc *nf, Sym *parent_local_stack, NestedFunc *
             nf->captured_offsets[c] = parent_nf->captured_offsets[j];
             nf->captured_tokens[c] = t;
             nf->captured_types[c] = parent_nf->captured_types[j];
+            nf->captured_overalign[c] = parent_nf->captured_overalign[j];
             nf->captured_vregs[c] = parent_nf->captured_vregs[j];
             nf->captured_chain_depth[c] = parent_nf->captured_chain_depth[j] + 1;
             /* Child needs multi-hop → parent must save chain at FP-4 */
@@ -1344,7 +1351,7 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
     if (t >= TOK_IDENT)
     {
       Sym *s = sym_find2(parent_local_stack, t);
-      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_PARAM)))
+      if (s && ((s->r & VT_VALMASK) == VT_LOCAL || (s->r & VT_VALMASK) == VT_LLOCAL || (s->r & VT_PARAM)))
       {
         nested_forget_const_init(s);
         s->a.addrtaken = 1;
@@ -1366,6 +1373,8 @@ static void prescan_token_buf_for_captures(NestedFunc *nf, const int *p, Sym *pa
           nf->captured_tokens[c] = t;
           nf->captured_types[c] = s->type;
           nf->captured_chain_depth[c] = 1;
+          if ((s->r & VT_VALMASK) == VT_LLOCAL)
+            nf->captured_overalign[c] = s->a.aligned;
         }
       }
     }

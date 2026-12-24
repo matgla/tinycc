@@ -250,23 +250,23 @@
 
 **Open.**  nothing
 
-## `set_or_update_global_sym`
+## `provide_global_sym`
 
-- hash: 3f4db8029b
+- hash: 933c1d2948
 - status: draft
-- report: link-without-script-boundary-symbols-end-bss-start.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
 - kind: fact
 
-**Says.**  Sets symbol NAME as an absolute symbol with VALUE, or overwrites the value of an already defined one.
+**Says.**  Defines NAME as an absolute symbol with VALUE where nobody defined it; a definition (`.set` included) stays.
 
 **Needs.**  
-1. A symbol defined by input or script must not be overwritten (the report's missing condition).
+1. A symbol defined by input or script must not be overwritten.
 2. Value 0 stays defined.
 
 **Checked by.**  
-1. NOTHING: lines 1093-1098 overwrite any defined symbol (link-without-script-boundary-symbols-end-bss-start.md; the -T path of the same kind is ld-boundary-names-override-user-definitions.md, other code).
-2. line 1102 uses SHN_ABS.
+1. The early return on any `st_shndx` but `SHN_UNDEF`; test_ld_export_standard_symbols_provides_only_undefined, test_asm_set_boundary_symbols_are_kept (the -T path of the same kind is ld-boundary-names-override-user-definitions.md, other code).
+2. It defines with SHN_ABS.
 
 **Tried.**  Rework 2026-12-10, x86_64 mode (x86_64-tcc on the host links without -T, so ld_export_standard_symbols runs): out/x1.c same, 9 of 9 lines. out/x4.c (`int end = 5;` read back): o0, hosts `5`, tcc -O0/-O1 `1702112768` (Need 1 false: the variable is overwritten by the layout end). out/x3.c (`extern char end[], __bss_start[]`): error at every level, "undefined symbol": the undefined check (bind_exe_dynsyms, tccelf_output.c:1426) runs before this function can define the names. Both in link-without-script-boundary-symbols-end-bss-start.md (new). out/x2.c: error too (references etext/__bss_start; etext tcc never defines, so not a clean reproducer).
 
@@ -412,7 +412,7 @@
 
 **Checked by.**
 1. `ld_export_standard_symbols:1122-1156`.
-2. NOTHING: `set_or_update_global_sym` (`source/obj/tccelf_ld.c:1087-1103`) overwrites existing non-`SHN_UNDEF` definitions (`link-without-script-boundary-symbols-end-bss-start.md`).
+2. FIXED: `provide_global_sym` keeps existing non-`SHN_UNDEF` definitions.
 3. NOTHING: `bind_exe_dynsyms` (`source/obj/tccelf_output.c:1426`) runs before `ld_export_standard_symbols` (`1522`), rejecting `end`/`__bss_start` references (`link-without-script-boundary-symbols-end-bss-start.md`).
 
 **Tried.**  `out/dyn2.c` (`36 of 36` lines ran) and `out/dyn4_empty_data.c` (empty `.data`/`.bss`) both judged `same`.

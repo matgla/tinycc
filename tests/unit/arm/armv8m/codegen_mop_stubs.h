@@ -100,4 +100,10 @@ SValue *cgstub_vtop_push(void);
  * when the fake stack is empty). */
 SValue *cgstub_vtop_get(void);
 
+#include "source/backend/arch/arm/thumb/thumb.h"
+
+#define UT_OT_LOG_MAX 16
+extern thumb_opcode ut_ot_log[UT_OT_LOG_MAX];
+extern int ut_ot_log_n;
+
 #endif /* CODEGEN_MOP_STUBS_H */

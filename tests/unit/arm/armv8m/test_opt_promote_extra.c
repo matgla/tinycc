@@ -870,6 +870,81 @@ UT_TEST(test_backedge_phi_hoist_dead_reg_alias_still_hoists)
   return 0;
 }
 
+/* The exit path splits: one arm assigns the copy's dest T1, the other (OTHER)
+ * comes after it in the code. */
+static TCCIRState *phi_hoist_split_exit(int other_reads_dest)
+{
+  TCCIRState *ir = utb_new();
+  utb_ls_new(ir);
+  utb_ls_reg(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_TEMP, 1), 7);
+  utb_ls_reg(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_TEMP, 2), 2);
+
+  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(5, I32));           /* 0 */
+  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(4), utb_imm(TOK_NE, I32), UTB_NONE);     /* 1: exit=4 */
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_temp(2, I32), UTB_NONE);       /* 2: phi copy */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_jtarget(0), UTB_NONE, UTB_NONE);                   /* 3: back edge */
+  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(4, I32));           /* 4: exit */
+  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(8), utb_imm(TOK_NE, I32), UTB_NONE);     /* 5 */
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_temp(3, I32), UTB_NONE);       /* 6: this arm redefines T1 */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_jtarget(0), UTB_NONE, UTB_NONE);                   /* 7 */
+  if (other_reads_dest)
+    utb_emit(ir, TCCIR_OP_ADD, utb_temp(1, I32), utb_temp(1, I32), utb_imm(1, I32)); /* 8: `at++` */
+  else
+    utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_temp(3, I32), UTB_NONE);
+  utb_emit(ir, TCCIR_OP_JUMP, utb_jtarget(0), UTB_NONE, UTB_NONE);                   /* 9 */
+  return ir;
+}
+
+/* NEGATIVE: a redefinition in one arm of the exit path does not end the value
+ * for the arm after it, which reads T1.  libc's regex.yc follow() lost `at`
+ * this way (`at = x` of OP_SPLIT hid the `at++` of the arms below it). */
+UT_TEST(test_backedge_phi_hoist_exit_other_arm_reads_dest_kept)
+{
+  TCCIRState *ir = phi_hoist_split_exit(1);
+  UT_ASSERT_EQ(tcc_ir_opt_backedge_phi_hoist(ir), 0);
+  UT_ASSERT_EQ(utb_op(ir, 1), TCCIR_OP_JUMPIF);
+  UT_ASSERT_EQ(utb_op(ir, 2), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ(utb_op(ir, 3), TCCIR_OP_JUMP);
+  utb_free(ir);
+  utb_ls_free(ir);
+  return 0;
+}
+
+/* POSITIVE control: every arm of the exit path redefines T1 first.  The first
+ * arm's own latch hoists as well. */
+UT_TEST(test_backedge_phi_hoist_exit_arms_all_redefine_hoists)
+{
+  TCCIRState *ir = phi_hoist_split_exit(0);
+  UT_ASSERT_EQ(tcc_ir_opt_backedge_phi_hoist(ir), 2);
+  UT_ASSERT_EQ(utb_op(ir, 1), TCCIR_OP_ASSIGN);
+  UT_ASSERT_EQ(utb_op(ir, 2), TCCIR_OP_JUMPIF);
+  utb_free(ir);
+  utb_ls_free(ir);
+  return 0;
+}
+
+/* NEGATIVE: the exit path returns to the loop body without redefining T1, and
+ * the read is above the branch. */
+UT_TEST(test_backedge_phi_hoist_exit_loops_back_to_read_kept)
+{
+  TCCIRState *ir = utb_new();
+  utb_ls_new(ir);
+  utb_ls_reg(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_TEMP, 1), 7);
+  utb_ls_reg(ir, TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_TEMP, 2), 2);
+
+  utb_emit(ir, TCCIR_OP_ADD, utb_temp(3, I32), utb_temp(1, I32), utb_imm(1, I32));   /* 0: reads T1 */
+  utb_emit(ir, TCCIR_OP_CMP, UTB_NONE, utb_temp(0, I32), utb_imm(5, I32));           /* 1 */
+  utb_emit(ir, TCCIR_OP_JUMPIF, utb_jtarget(5), utb_imm(TOK_NE, I32), UTB_NONE);     /* 2: exit=5 */
+  utb_emit(ir, TCCIR_OP_ASSIGN, utb_temp(1, I32), utb_temp(2, I32), UTB_NONE);       /* 3: phi copy */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_jtarget(0), UTB_NONE, UTB_NONE);                   /* 4: back edge */
+  utb_emit(ir, TCCIR_OP_JUMP, utb_jtarget(0), UTB_NONE, UTB_NONE);                   /* 5: `continue`, T1 as it was */
+  UT_ASSERT_EQ(tcc_ir_opt_backedge_phi_hoist(ir), 0);
+  UT_ASSERT_EQ(utb_op(ir, 2), TCCIR_OP_JUMPIF);
+  utb_free(ir);
+  utb_ls_free(ir);
+  return 0;
+}
+
 /* ================================================================== post_ra_forward_diamond */
 
 /* POSITIVE: a strict forward diamond `JUMPIF cond->T; ASSIGN(coalesced

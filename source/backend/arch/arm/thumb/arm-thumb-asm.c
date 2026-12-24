@@ -398,53 +398,31 @@ static IROperand asm_operand_irop(const SValue *sv)
   return src;
 }
 
-/* A 64-bit constant that reaches a register constraint as an immediate holds
- * its value in the register pair (reg, reg+1): the prolog must load both
- * words.  Loading only the low word left the high half whatever the register
- * next to the operand happened to hold
- * (docs/bugs/asm-input-int64-immediate-loses-high-word.md).
- * Only a plain constant value: a register or spilled operand names its own home,
- * and a memory constraint keeps the value in memory. */
-static int asm_operand_is_64bit_const(const ASMOperand *op)
-{
-  const SValue *sv = op->vt;
-  if (!sv)
-    return 0;
-  if ((sv->r & (VT_VALMASK | VT_LVAL | VT_SYM)) != VT_CONST)
-    return 0;
-  if (strpbrk(op->constraint, "mQoV<>"))
-    return 0;
-  return (sv->type.t & VT_BTYPE) == VT_LLONG;
-}
-
-/* Is the operand's own value 64-bit?  An output's epilogue store then moves
- * 64 bits through (op->reg, op->reg+1): both words of the pair are read. */
+/* Is the operand's own value 64-bit?  In a register constraint it then lives
+ * in the pair (reg, reg+1), and both words have to be moved between that pair
+ * and the value's home (a register pair, a spill slot, a global, a constant). */
 static int operand_is_64bit(const ASMOperand *op)
 {
-  return op->vt && (op->vt->type.t & VT_BTYPE) == VT_LLONG;
+  if (!op->vt)
+    return 0;
+  const int bt = op->vt->type.t & VT_BTYPE;
+  return bt == VT_LLONG || bt == VT_DOUBLE || bt == VT_LDOUBLE;
 }
 
 /* Must the register operand `i` be given the pair (reg, reg+1)?  A 64-bit
- * output whose register a matching 64-bit constant input shares: the prolog
- * loads the constant into the pair and the epilogue stores the pair back, so
- * the pair belongs to the register, not to the operand that happened to name
- * the constant.  Taking a single register for it would load only the low word
- * and leave the high half as the neighbour's value -- the very miscompile the
- * pair reservation exists to prevent -- so when no pair is free this operand
- * must not fall back to one register: the constraint is not satisfiable. */
-static int operand_needs_reg_pair(ASMOperand *operands, int i)
+ * output: the epilogue stores both words back, and a matching input shares the
+ * pair.  A single register would leave the high half as the neighbour's value,
+ * so with no pair free the constraint cannot be satisfied. */
+static int operand_needs_reg_pair(ASMOperand *operands, int i, int nb_outputs)
 {
-  const int ref = operands[i].input_index;
-  return ref >= 0 && operand_is_64bit(&operands[i]) && asm_operand_is_64bit_const(&operands[ref]);
+  return i < nb_outputs && operand_is_64bit(&operands[i]);
 }
 
-/* Does the operand itself name a 64-bit constant?  Best given a pair (that is
- * what the operand names), but a single register still satisfies it: the body
- * can only reference %N -- the low register -- and no store of this operand
- * reads its high half. */
+/* A 64-bit input is best given a pair (that is what it names), but a single
+ * register still satisfies it: no store of this operand reads its high half. */
 static int operand_prefers_reg_pair(ASMOperand *operands, int i)
 {
-  return asm_operand_is_64bit_const(&operands[i]);
+  return operand_is_64bit(&operands[i]);
 }
 
 /* Must a read/write bit-field operand wider than 32 bits be given a register
@@ -756,8 +734,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
     /* generate reg save code */
     if (saved_regset)
     {
-      gen_le16(0xe92d);       /* STMDB SP!, first halfword */
-      gen_le16(saved_regset); /* register list second halfword */
+      ot_check(th_push((uint16_t)saved_regset));
     }
     asm_save_sp_bias = 4 * __builtin_popcount(saved_regset) + 4 * __builtin_popcount(vfp_saved);
 
@@ -848,9 +825,10 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       const int src_reg = (probe.kind == MACH_OP_REG && !probe.needs_deref) ? probe.u.reg.r0 : -1;
       const int src_reg2 = (probe.kind == MACH_OP_REG && !probe.needs_deref && probe.u.reg.r1 >= 0) ? probe.u.reg.r1 : -1;
 
-      /* A 64-bit operand ('w' double or int64 const) holds its value in (reg, reg+1);
-       * the solver reserved the pair for it, so both words are loaded. */
-      const int dest_hi = op->reg_pair ? op->reg + 1 : -1;
+      /* A 64-bit operand holds its value in (reg, reg+1); the solver reserved
+       * the pair for it, so both words are loaded.  A narrower input matched to
+       * a 64-bit output has only its own low word to give. */
+      const int dest_hi = (op->reg_pair && (operand_is_64bit(op) || op->vfp_double)) ? op->reg + 1 : -1;
 
       loads[nb_loads].dest = op->reg;
       loads[nb_loads].dest_hi = dest_hi;
@@ -947,24 +925,20 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
               /* Pop in reverse push order to maintain stack LIFO across both halves. */
               if (loads[l].from_stack > loads[l].from_stack2)
               {
-                gen_le16(0xe8bd);
-                gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+                ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
                 if (loads[l].from_stack2)
                 {
-                  gen_le16(0xe8bd);
-                  gen_le16((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR));
+                  ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR))));
                 }
                 else
                   tcc_gen_mach_load_to_reg(loads[l].dest_hi, &hi);
               }
               else
               {
-                gen_le16(0xe8bd);
-                gen_le16((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR));
+                ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest_hi) | (1u << R_LR))));
                 if (loads[l].from_stack)
                 {
-                  gen_le16(0xe8bd);
-                  gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+                  ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
                 }
                 else
                   tcc_gen_mach_load_to_reg(loads[l].dest, &lo);
@@ -984,15 +958,14 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         }
         else if (loads[l].from_stack)
         {
-          /* LDMIA SP!, {dest, lr} -- same raw encoding idiom as the register
-           * save/restore above.  lr rides along purely to keep the transfer two
-           * registers wide: a single-register STMDB/LDMIA SP! is UNPREDICTABLE,
-           * and operand registers reach r8, past what the 16-bit push/pop
-           * encodes.  lr comes back with the value it was pushed with, and
-           * dest < lr always, so the register-number-to-address order pairs
+          /* LDMIA SP!, {dest, lr}, through ot() so that the register-content
+           * caches see the write.  lr rides along purely to keep the transfer
+           * two registers wide: a single-register STMDB/LDMIA.W SP! is
+           * UNPREDICTABLE, and operand registers reach r8, past what the 16-bit
+           * push/pop encodes.  lr comes back with the value it was pushed with,
+           * and dest < lr always, so the register-number-to-address order pairs
            * them correctly. */
-          gen_le16(0xe8bd);
-          gen_le16((1u << (uint32_t)loads[l].dest) | (1u << R_LR));
+          ot_check(th_pop((uint16_t)((1u << (uint32_t)loads[l].dest) | (1u << R_LR))));
         }
         else
         {
@@ -1101,16 +1074,14 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         if (loads[l].src >= 0)
         {
           /* STMDB SP!, {src, lr}; see the pop above for why lr is paired in. */
-          gen_le16(0xe92d);
-          gen_le16((1u << (uint32_t)loads[l].src) | (1u << R_LR));
+          ot_check(th_push((1u << (uint32_t)loads[l].src) | (1u << R_LR)));
           loads[l].src = -1;
           loads[l].from_stack = ++stack_seq;
           broke = 1;
         }
         else if (loads[l].src2 >= 0)
         {
-          gen_le16(0xe92d);
-          gen_le16((1u << (uint32_t)loads[l].src2) | (1u << R_LR));
+          ot_check(th_push((1u << (uint32_t)loads[l].src2) | (1u << R_LR)));
           loads[l].src2 = -1;
           loads[l].from_stack2 = ++stack_seq;
           broke = 1;
@@ -1198,6 +1169,9 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         continue;
       int bf_pos = -1, bf_size = 0, bf_bits = 0;
       asm_bitfield_info(op->vt, &bf_pos, &bf_size, &bf_bits);
+      /* Both words of the pair go back: a 'w' double or any other 64-bit value
+       * (a wide bit-field is inserted from the pair separately, below). */
+      const int pair64 = op->vfp_double || (op->reg_pair && operand_is_64bit(op) && !bf_size);
 
       if ((op->vt->r & VT_VALMASK) == VT_LLOCAL)
       {
@@ -1210,12 +1184,12 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
          * a register no pending store reads. */
         stores[nb_stores].op_index = i;
         stores[nb_stores].src = op->reg;
-        stores[nb_stores].src_hi = op->vfp_double ? op->reg + 1 : -1;
+        stores[nb_stores].src_hi = pair64 ? op->reg + 1 : -1;
         stores[nb_stores].dst = out_reg;
         stores[nb_stores].kind = ST_LLOCAL;
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
-        stores[nb_stores].is_64bit = op->vfp_double;
+        stores[nb_stores].is_64bit = pair64;
         stores[nb_stores].bf_pos = bf_pos;
         stores[nb_stores].bf_size = bf_size;
         stores[nb_stores].bf_bits = bf_bits;
@@ -1245,7 +1219,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
       MachineOperand mop = machine_op_from_ir(tcc_state->ir, &ir_op);
       if (op->is_llong)
         tcc_error("long long not implemented");
-      if (op->vfp_double && (mop.kind == MACH_OP_REG || mop.kind == MACH_OP_VFP_REG) && mop.needs_deref)
+      if (pair64 && (mop.kind == MACH_OP_REG || mop.kind == MACH_OP_VFP_REG) && mop.needs_deref)
       {
         stores[nb_stores].op_index = i;
         stores[nb_stores].src = op->reg;
@@ -1263,23 +1237,23 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
         continue;
       }
 
-      const int n_halves = op->vfp_double ? 2 : 1;
+      const int n_halves = pair64 ? 2 : 1;
       for (int h = 0; h < n_halves; h++)
       {
-        MachineOperand half = op->vfp_double ? (h == 0 ? mach_make_lo_half(&mop) : mach_make_hi_half(&mop)) : mop;
+        MachineOperand half = pair64 ? (h == 0 ? mach_make_lo_half(&mop) : mach_make_hi_half(&mop)) : mop;
         stores[nb_stores].op_index = i;
         stores[nb_stores].src = op->reg + h;
         /* A register pair holding a >32-bit bit-field: the high half lives in
          * op->reg + 1 and is inserted separately, not shifted out of src. */
         stores[nb_stores].src_hi =
-            (!op->vfp_double && op->reg_pair && bf_bits == 64 && bf_size > 32) ? op->reg + 1 : -1;
+            (!pair64 && op->reg_pair && bf_bits == 64 && bf_size > 32) ? op->reg + 1 : -1;
         stores[nb_stores].dst = -1;
         stores[nb_stores].done = 0;
         stores[nb_stores].from_stack = 0;
         stores[nb_stores].is_64bit = 0;
-        stores[nb_stores].bf_pos = (h == 0 && !op->vfp_double) ? bf_pos : -1;
-        stores[nb_stores].bf_size = (h == 0 && !op->vfp_double) ? bf_size : 0;
-        stores[nb_stores].bf_bits = (h == 0 && !op->vfp_double) ? bf_bits : 0;
+        stores[nb_stores].bf_pos = (h == 0 && !pair64) ? bf_pos : -1;
+        stores[nb_stores].bf_size = (h == 0 && !pair64) ? bf_size : 0;
+        stores[nb_stores].bf_bits = (h == 0 && !pair64) ? bf_bits : 0;
         stores[nb_stores].home = half;
         const int is_reg_home =
             half.kind == MACH_OP_REG && !half.needs_deref && half.u.reg.r1 < 0 && half.u.reg.r0 >= 0 &&
@@ -1630,8 +1604,7 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands, int nb_outputs,
      * GPR save area), then the VFP registers, in reverse prolog order. */
     if (saved_regset)
     {
-      gen_le16(0xe8bd);       /* LDMIA SP!, first halfword */
-      gen_le16(saved_regset); /* register list second halfword */
+      ot_check(th_pop((uint16_t)saved_regset)); /* writes registers: ot() must see it */
     }
     if (vfp_saved)
       asm_emit_vfp_save(vfp_saved, 1);
@@ -1990,12 +1963,12 @@ instruction
       if ((reg = op->reg) >= 0)
       {
         /* A register variable's register is already chosen.  A 64-bit output
-         * sharing it with a 64-bit constant input still needs the neighbour
+         * in it still needs the neighbour
          * of that register: the user's register cannot move, so without a
          * free neighbour the constraint is not satisfiable -- taking the
          * single register would load only the low word and leave the high
          * half as the neighbour's value. */
-        if (operand_needs_reg_pair(operands, j) || operand_needs_bf_pair(operands, j))
+        if (operand_needs_reg_pair(operands, j, nb_outputs) || operand_needs_bf_pair(operands, j))
         {
           if (reg + 1 <= 8 && !is_reg_allocated(reg + 1))
             goto reg_found_pair;
@@ -2003,9 +1976,9 @@ instruction
         }
         goto reg_found;
       }
-      else if (operand_needs_reg_pair(operands, j) || operand_needs_bf_pair(operands, j))
+      else if (operand_needs_reg_pair(operands, j, nb_outputs) || operand_needs_bf_pair(operands, j))
       {
-        /* A 64-bit constant operand holds its value in (reg, reg+1) and the
+        /* A 64-bit operand holds its value in (reg, reg+1) and the
          * 64-bit output stores that pair back: take a pair whose second
          * register is free too.  With no pair free the constraint cannot be
          * satisfied -- a single register would leave the high half as the
@@ -2019,7 +1992,7 @@ instruction
       }
       else if (operand_prefers_reg_pair(operands, j))
       {
-        /* A 64-bit constant input: take a pair when one is free, that is
+        /* A 64-bit input: take a pair when one is free, that is
          * what the operand names.  With none free a single register still
          * satisfies it -- nothing reads this operand's high half. */
         for (reg = 0; reg + 1 <= 8; reg++)
@@ -2219,7 +2192,7 @@ instruction
       }
       break;
     default:
-      if (operand_needs_reg_pair(operands, j) || operand_needs_bf_pair(operands, j))
+      if (operand_needs_reg_pair(operands, j, nb_outputs) || operand_needs_bf_pair(operands, j))
         tcc_error("asm constraint %d ('%s'): no register pair free for its 64-bit operand", j, op->constraint);
       tcc_error("asm constraint %d ('%s') could not be satisfied", j, op->constraint);
       break;

@@ -65,6 +65,8 @@ static void clinl_push_vs_arg(Sym *vs)
   vset(&vs->type, vs->r, vs->c);
   vtop->sym = vs;
   vtop->vr = vs->vreg; /* Set vreg so gaddrof() can compute correct address */
+  if ((vs->r & VT_VALMASK) == VT_LLOCAL)
+    overaligned_local_lvalue(vs);
   if (vs->type.t & VT_VLA)
   {
     /* Load the base pointer out of the VLA's slot. */

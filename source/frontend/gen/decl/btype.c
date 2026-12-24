@@ -55,9 +55,12 @@ void parse_btype_qualify(CType *type, int qualifiers)
 
 /* Where a type is read but no initializer follows -- a parameter, a member,
    a type name -- an `auto` that would take the initializer's type is an
-   error. */
+   error, and so is `_Thread_local`. */
 void btype_no_auto(AttributeDef *ad)
 {
+  /* nor does a thread have a parameter, a member or a type name of its own */
+  if (ad->thread_storage)
+    tcc_error("'_Thread_local' is for an object with static storage");
   /* yasc `alias T f(auto a, auto *p) = ...`: a parameter of any type, the
      target's to check (decl/module.c) */
   if (ad->auto_tok == TOK_AUTO && yasc_alias_params && func_param_decl_depth == 1)
@@ -678,10 +681,20 @@ static int parse_btype_body(CType *type, AttributeDef *ad, int ignore_label)
       }
       break;
     case TOK_THREAD_LOCAL:
+#ifdef TARGETOS_YasOS
+      /* a process has one thread: its static storage is the thread's */
+      ad->thread_storage = 1;
+      next();
+      break;
+#else
       tcc_error("_Thread_local is not implemented");
+#endif
     default:
       if (tok_is_ident(tok, "__thread", 8))
       {
+#ifdef TARGETOS_YasOS
+        ad->thread_storage = 1;
+#endif
         next();
         break;
       }

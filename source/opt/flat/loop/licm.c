@@ -2298,13 +2298,21 @@ int ssa_opt_licm_field_ptr_load(TCCIRState *ir)
 {
   if (!ir || tcc_ir_opt_pass_disabled("licm_field_ptr"))
     return 0;
-  IRLoops *loops = tcc_ir_detect_loops(ir);
-  if (!loops)
-    return 0;
   int changed = 0;
-  if (loops->num_loops > 0)
-    changed = tcc_ir_hoist_invariant_field_ptr_loads(ir, loops);
-  tcc_ir_free_loops(loops);
+  /* A second round: a header that held a load of its own (`i < c->len`) is a
+   * bare test only once that load is out, and only then can its copy guard the
+   * loads of the body. */
+  for (int round = 0; round < 2; round++)
+  {
+    IRLoops *loops = tcc_ir_detect_loops(ir);
+    if (!loops)
+      break;
+    int n = loops->num_loops > 0 ? tcc_ir_hoist_invariant_field_ptr_loads(ir, loops) : 0;
+    tcc_ir_free_loops(loops);
+    changed += n;
+    if (!n)
+      break;
+  }
   return changed;
 }
 

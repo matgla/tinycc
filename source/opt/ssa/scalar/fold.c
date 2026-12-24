@@ -1224,6 +1224,35 @@ static int fbt_target_flag_free(TCCIRState *ir, const IRQuadCompact *jq)
 }
 
 /* See fold.h. */
+int ssa_opt_flags_sole_reader(TCCIRState *ir, int c)
+{
+  int n = ir->next_instruction_index;
+  int reader = -1;
+  int k;
+  for (k = c + 1; k < n && k < c + 64; k++) {
+    const IRQuadCompact *q = &ir->compact_instructions[k];
+    if (q->op == TCCIR_OP_NOP)
+      continue;
+    if (reader < 0) {
+      if (fbt_flag_cond(ir, q) < 0 || (q->op == TCCIR_OP_JUMPIF && !fbt_target_flag_free(ir, q)))
+        return -1;
+      reader = k;
+      continue;
+    }
+    if (ir_op_has(q->op, IR_HZ_FLAGS_READ))
+      return -1;
+    if (ir_op_has(q->op, IR_HZ_FLAGS_SET | IR_HZ_CALL) ||
+        q->op == TCCIR_OP_RETURNVALUE || q->op == TCCIR_OP_RETURNVOID)
+      return reader;
+    if (q->op == TCCIR_OP_JUMP)
+      return fbt_target_flag_free(ir, q) ? reader : -1;
+    if (ir_op_has(q->op, IROP_ENDS_BLOCK) || ir_op_has(q->op, IR_HZ_ASM))
+      return -1;
+  }
+  return k == n ? reader : -1;
+}
+
+/* See fold.h. */
 int ssa_opt_flags_test_zero_only(TCCIRState *ir, int c, int unsigned_ok)
 {
   int n = ir->next_instruction_index;

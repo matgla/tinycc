@@ -402,6 +402,70 @@ static void ld_order_within_output_sections(TCCState *s1, int *sec_order, int *s
   tcc_free(by_name);
 }
 
+static const char *const array_names[3] = {".preinit_array", ".init_array", ".fini_array"};
+
+/* 0, 1 or 2 (array_names) for a constructor or destructor array, else -1: by
+   type, or for a PROGBITS section by name (`.init_array`, or a priority one,
+   `.init_array.00200`, which C makes PROGBITS). */
+static int array_kind(const Section *s)
+{
+  int k;
+
+  if (s->sh_type == SHT_PREINIT_ARRAY)
+    return 0;
+  if (s->sh_type == SHT_INIT_ARRAY)
+    return 1;
+  if (s->sh_type == SHT_FINI_ARRAY)
+    return 2;
+  if (s->sh_type != SHT_PROGBITS)
+    return -1;
+  for (k = 0; k < 3; k++)
+  {
+    size_t len = strlen(array_names[k]);
+    if (!strncmp(s->name, array_names[k], len) && (s->name[len] == '.' || !s->name[len]))
+      return k;
+  }
+  return -1;
+}
+
+/* The order within one array: prioritized sections first, by name, then the
+   plain ones in their input order. */
+static int array_before(const Section *a, const Section *b)
+{
+  int kind = array_kind(a);
+  size_t len = strlen(array_names[kind]);
+  int a_prio = strlen(a->name) > len && a->name[len] == '.';
+  int b_prio = strlen(b->name) > len && b->name[len] == '.';
+
+  if (a_prio != b_prio)
+    return a_prio;
+  if (a_prio && strcmp(a->name, b->name) != 0)
+    return strcmp(a->name, b->name) < 0;
+  return a->sh_num < b->sh_num;
+}
+
+/* The first and last section of the array NAME (".init_array", ...) as the
+   layout puts them; 0 when the output has none. */
+ST_FUNC int tcc_array_bounds(TCCState *s1, const char *name, Section **first, Section **last)
+{
+  int i;
+
+  *first = *last = NULL;
+  for (i = 1; i < s1->nb_sections; i++)
+  {
+    Section *s = s1->sections[i];
+    int kind = array_kind(s);
+
+    if (kind < 0 || strcmp(array_names[kind], name) || !(s->sh_flags & SHF_ALLOC) || !s->data_offset)
+      continue;
+    if (!*first || array_before(s, *first))
+      *first = s;
+    if (!*last || array_before(*last, s))
+      *last = s;
+  }
+  return *first != NULL;
+}
+
 /* Without a linker script, SHT_PREINIT_ARRAY / INIT_ARRAY / FINI_ARRAY
    sections all share one sort class and would stay in creation order.
    Order each run by name with the prioritized (.init_array.%05d) sections
@@ -424,25 +488,13 @@ static void sort_init_array_runs(TCCState *s1, int *sec_order, int *sec_cls, int
       j++;
     if (j - i > 1)
     {
-      int prio_len = k == 0x141 ? 14 : 11; /* ".preinit_array" / ".init_array" / ".fini_array" */
       for (a = i + 1; a < j; a++) /* stable insertion sort */
       {
         int v = sec_order[a];
-        const char *vn = s1->sections[v]->name;
-        int v_prio = strlen(vn) > (size_t)prio_len && vn[prio_len] == '.';
         for (b = a; b > i; b--)
         {
           int u = sec_order[b - 1];
-          const char *un = s1->sections[u]->name;
-          int u_prio = strlen(un) > (size_t)prio_len && un[prio_len] == '.';
-          int before;
-          if (v_prio != u_prio)
-            before = v_prio;
-          else if (v_prio && strcmp(vn, un) != 0)
-            before = strcmp(vn, un) < 0;
-          else
-            before = v < u;
-          if (!before)
+          if (!array_before(s1->sections[v], s1->sections[u]))
             break;
           sec_order[b] = u;
         }
@@ -531,17 +583,9 @@ static int sort_sections(TCCState *s1, int *sec_order, struct dyn_inf *d)
       }
       /* RELRO sections --> */
     }
-    else if (s->sh_type == SHT_PREINIT_ARRAY)
+    else if (array_kind(s) >= 0)
     {
-      k = 0x41;
-    }
-    else if (s->sh_type == SHT_INIT_ARRAY)
-    {
-      k = 0x42;
-    }
-    else if (s->sh_type == SHT_FINI_ARRAY)
-    {
-      k = 0x43;
+      k = 0x41 + array_kind(s);
     }
     else if (s->sh_type == SHT_DYNAMIC)
     {
@@ -1124,6 +1168,17 @@ void put_dt(Section *dynamic, int dt, addr_t val)
   dyn->d_un.d_val = val;
 }
 
+/* The dynamic tags of one array, over all its priority sections. */
+static void put_dt_array(TCCState *s1, Section *dynamic, const char *name, int tag, int size_tag)
+{
+  Section *first, *last;
+
+  if (!tcc_array_bounds(s1, name, &first, &last))
+    return;
+  put_dt(dynamic, tag, first->sh_addr);
+  put_dt(dynamic, size_tag, last->sh_addr + last->data_offset - first->sh_addr);
+}
+
 /* Fill the dynamic section with tags describing the address and size of
    sections */
 void fill_dynamic(TCCState *s1, struct dyn_inf *dyninf)
@@ -1170,24 +1225,9 @@ void fill_dynamic(TCCState *s1, struct dyn_inf *dyninf)
     put_dt(dynamic, DT_VERNEED, verneed_section->sh_addr);
     put_dt(dynamic, DT_VERNEEDNUM, dt_verneednum);
   }
-  s = have_section(s1, ".preinit_array");
-  if (s && s->data_offset)
-  {
-    put_dt(dynamic, DT_PREINIT_ARRAY, s->sh_addr);
-    put_dt(dynamic, DT_PREINIT_ARRAYSZ, s->data_offset);
-  }
-  s = have_section(s1, ".init_array");
-  if (s && s->data_offset)
-  {
-    put_dt(dynamic, DT_INIT_ARRAY, s->sh_addr);
-    put_dt(dynamic, DT_INIT_ARRAYSZ, s->data_offset);
-  }
-  s = have_section(s1, ".fini_array");
-  if (s && s->data_offset)
-  {
-    put_dt(dynamic, DT_FINI_ARRAY, s->sh_addr);
-    put_dt(dynamic, DT_FINI_ARRAYSZ, s->data_offset);
-  }
+  put_dt_array(s1, dynamic, ".preinit_array", DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ);
+  put_dt_array(s1, dynamic, ".init_array", DT_INIT_ARRAY, DT_INIT_ARRAYSZ);
+  put_dt_array(s1, dynamic, ".fini_array", DT_FINI_ARRAY, DT_FINI_ARRAYSZ);
   s = have_section(s1, ".init");
   if (s && s->data_offset)
   {

@@ -1036,6 +1036,18 @@ def test_shared_library_input_definition_of_linker_symbol_stays_exported(tinycc_
 
 @pytest.mark.linker
 @pytest.mark.linker_section
+def test_asm_set_boundary_symbols_are_kept(tinycc_root):
+    src = LINKER_DIR / "sections" / "17_asm_set_boundary_symbols.c"
+    out = BUILD_DIR / "sections" / "17_asm_set_boundary_symbols.elf"
+    result, cmd = _gc_link(tinycc_root, [src], out, ["-Wl,-e,entry", "-Wl,-oformat=elf32-littlearm"])
+    assert result.returncode == 0, f"link failed: {cmd}\n{result.stdout}\n{result.stderr}"
+    syms = {s["name"]: s for s in _readelf_syms(out)}
+    assert int(syms["_edata"]["value"], 16) == 0x1234
+    assert int(syms["__text_end__"]["value"], 16) == 0x5678
+
+
+@pytest.mark.linker
+@pytest.mark.linker_section
 def test_gc_sections_per_object_data(tinycc_root):
     """Each object's .data/.rodata/.bss is its own GC node.
 
@@ -1759,6 +1771,47 @@ def test_loadaddr_nonlinear_is_refused():
     result = _link(ROOT, [obj], out, extra)
     assert result.returncode != 0, f"expected a link error: {result.cmd}\n{result.stdout}\n{result.stderr}"
     assert "data_load_rhs: LOADADDR() can only have a constant added to or subtracted from it" in result.stderr
+
+
+@pytest.mark.linker
+@pytest.mark.linker_symbol
+def test_script_symbols_assigned_from_symbols():
+    """`end = __end__;` follows __end__ to its address after layout.  It kept
+    the value __end__ had while the script was parsed (0): the yasos kernel's
+    heap started at a null `end`.  The same for differences, ALIGN(sym, n), a
+    symbol assigned further down, and '.' between output sections."""
+    obj = _compile_to_object("16_symbol_expressions", "sections")
+    elf = BUILD_DIR / "sections" / "16_symbol_expressions.elf"
+    extra = ["-static", "-g", "-Wl,-oformat=elf32-littlearm", "-T", str(LINKER_DIR / "sections" / "16_symbol_expressions.ld")]
+    result = _link(ROOT, [obj], elf, extra)
+    assert result.returncode == 0, f"link failed: {result.cmd}\n{result.stdout}\n{result.stderr}"
+    syms = {s["name"]: int(s["value"], 16) for s in _readelf_syms(elf)}
+    heap = syms["__end__"]
+    assert heap >= syms["__bss_end__"] > 0x20000000 and heap % 8 == 0
+    text = next(s for s in _readelf_sections(elf) if s["name"] == ".text")
+    data = next(s for s in _readelf_sections(elf) if s["name"] == ".data")
+    expected = {
+        "end": heap,
+        "provided": heap,
+        "__heap_start__": heap,
+        "heap_stop": heap + 0x100,
+        "forward": heap + 0x100,
+        "aligned_dot": heap + 0x100,
+        "heap_size": 0x100,
+        "heap_dot_size": 0x100,
+        "end_aligned": ((heap + 0xFF) & ~0xFF) + 0x40,
+        "after_bss": syms["__bss_end__"],
+        "provided_after_bss": syms["__bss_end__"],
+        "data_load_pad": _load_address(elf, syms["__data_start__"]) + 0x100,
+        "reserve": 0x40,
+        "constant": 0x80,
+        # not named by the script: the linker's defaults, after layout
+        "_edata": int(data["addr"], 16) + int(data["size"], 16),
+    }
+    assert {n: hex(syms[n]) for n in expected} == {n: hex(v) for n, v in expected.items()}
+    assert syms["after_text"] >= int(text["addr"], 16) + int(text["size"], 16) - 3
+    assert 0x10000000 < syms["_etext"] <= syms["after_text"]
+    assert syms["_end"] >= syms["__bss_end__"]
 
 
 @pytest.mark.linker
