@@ -1011,6 +1011,8 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
 {
   ElfW(Sym) *symtab;
   int i, nb_syms, n_veneers = 0;
+  int fd = -1; /* the object file section_peek4 reads */
+  const char *fd_path = NULL;
   for (i = 1; i < s1->nb_sections; i++)
   {
     Section *sr = s1->sections[i], *s, *vr = NULL;
@@ -1051,22 +1053,13 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
       diff = (long)dst_origin - (long)src_origin;
       if (diff < 0x800000 && diff > -0x800000) /* regions close enough for a direct branch */
         continue;
-      /* Do not redirect `bl sym+N` (addend != -4) to a bare-symbol veneer. */
-      if (rel->r_offset + 4 <= s->data_offset)
-      {
-        uint16_t hi = read16le(s->data + rel->r_offset);
-        uint16_t lo = read16le(s->data + rel->r_offset + 2);
-        int32_t S = (hi >> 10) & 1;
-        int32_t J1 = (lo >> 13) & 1;
-        int32_t J2 = (lo >> 11) & 1;
-        int32_t I1 = ~(J1 ^ S) & 1;
-        int32_t I2 = ~(J2 ^ S) & 1;
-        int32_t imm25 = (S << 24) | (I1 << 23) | (I2 << 22) | ((hi & 0x3ff) << 12) | ((lo & 0x7ff) << 1);
-        if (S)
-          imm25 |= ~0x01ffffff;
-        if (imm25 != -4)
-          continue;
-      }
+      /* Do not redirect `bl sym+N` to a veneer for the bare symbol.  An
+       * addend of -4 is imm24 all ones: F7FF FFFE, or B.W's 97FF... in its
+       * second half; J1 and J2 are 1 as I1 = I2 = S. */
+      unsigned char insn[4];
+      if (section_peek4(s, rel->r_offset, insn, &fd, &fd_path) < 0 || (read16le(insn) & 0x7ff) != 0x7ff ||
+          (read16le(insn + 2) & 0x2fff) != 0x2ffe)
+        continue;
       if (!veneer_of[sym_index])
       {
         char name[48];
@@ -1087,4 +1080,6 @@ ST_FUNC void arm_add_range_veneers(TCCState *s1)
     }
     tcc_free(veneer_of);
   }
+  if (fd >= 0)
+    close(fd);
 }

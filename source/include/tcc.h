@@ -5008,6 +5008,7 @@ ST_FUNC Section *new_section(TCCState *s1, const char *name, int sh_type, int sh
 ST_FUNC void section_realloc(Section *sec, unsigned long new_size);
 ST_FUNC void section_fit(Section *sec);
 ST_FUNC void section_materialize(TCCState *s1, Section *sec);
+ST_FUNC int section_peek4(Section *s, unsigned long off, unsigned char *out, int *fd, const char **fd_path);
 ST_FUNC int deferred_chunks_read(TCCState *s1, DeferredChunk **chunks, unsigned char *dest, int *fd, const char **fd_path);
 ST_FUNC void section_reserve_exact(Section *sec, unsigned long size);
 ST_FUNC void section_release(Section *sec);
