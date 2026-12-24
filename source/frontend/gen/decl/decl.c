@@ -1098,9 +1098,7 @@ static void save_function_body(TokenString **str, int **pack, OptSnap *snap, int
     tok_macro_restore(saved_macro_stack, saved_macro_ptr);
     /* the replay owns the tokens now: the function's record lets them go
        (the compile ends, its records are freed after the macro stack) */
-    TokenString *cut = *str;
-    *str = NULL;
-    save_body_cut(cut, stop, sym);
+    save_body_cut(saved_block_take(), stop, sym);
   }
   s1->save_body_jmp = &jb;
   /* a body a regular-C macro defines in yasc code: its expansion's "yasc off"
@@ -1364,8 +1362,9 @@ static void define_global_function(Sym *sym, Section *ad_section)
     fn->filename = tcc_filename_intern(file->filename);
     fn->anchor = tcc_state->diag_anchor;
     fn->sym = sym;
-    fn->func_str = NULL;
+    tcc_state->save_body_inline = fn;
     save_function_body(&fn->func_str, &fn->pack, &fn->opts, 1, sym);
+    tcc_state->save_body_inline = NULL;
 
     int threshold = TCC_OPT(tcc_state, opt_inline_limit) > 0 ? TCC_OPT(tcc_state, opt_inline_limit)
                                                     : (TCC_OPT(tcc_state, opt_inline_functions) ? 60 : 30);
@@ -2064,9 +2063,11 @@ static int defer_static_data(CType *type, AttributeDef *ad, int r, int v)
   skip_save_stop_semicolon = 0;
   if (unsized)
   {
+    saved_block_hold(init);
     size_array_from_saved_init(type, init);
     if (type_size(type, &align) < 0)
       tcc_error("unknown type size");
+    saved_block_take();
   }
   /* A replay starts in the dialect of that file's name (tccpp_setfile_replay),
      which a `#pragma tcc c_begin` section of a yasc file is not in, though it

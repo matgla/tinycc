@@ -405,8 +405,15 @@ static void patch_type(Sym *sym, CType *type)
         sym->type.t &= ~(VT_STATIC | VT_INLINE);
         /* the replaced body is no longer what a call may expand */
         for (int i = 0; i < tcc_state->nb_inline_fns; i++)
-          if (tcc_state->inline_fns[i]->sym == sym)
-            tcc_state->inline_fns[i]->sym = NULL;
+        {
+          InlineFunc *replaced = tcc_state->inline_fns[i];
+          if (replaced->sym != sym)
+            continue;
+          replaced->sym = NULL;
+          if (replaced->func_str)
+            tok_str_free(replaced->func_str);
+          replaced->func_str = NULL;
+        }
         sym->type.ref->f.func_auto_inline = 0;
         sym->type.ref->f.func_eval_only_inline = 0;
       }

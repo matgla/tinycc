@@ -1,3 +1,5 @@
+import functools
+import subprocess
 import pytest
 import re
 from pathlib import Path
@@ -3829,6 +3831,16 @@ SLOW_UNDER_INSTRUMENTATION = {
 }
 
 
+# C11 _Thread_local is implemented for YasOS only, whose processes have one thread.
+YASOS_ONLY_TEST_FILES = {"bug_thread_local_static.c"}
+
+
+@functools.lru_cache(maxsize=None)
+def _targets_yasos():
+    proc = subprocess.run([str(Path(__file__).parents[2] / "armv8m-tcc"), "-dM", "-E", "-"], input="", capture_output=True, text=True)
+    return "__YasOS__" in proc.stdout
+
+
 @pytest.mark.parametrize("test_file,expected_exit_code,timeout,opt_level", _MATRIX_PARAMS, ids=_MATRIX_IDS)
 def test_qemu_execution(test_file, expected_exit_code, timeout, opt_level, tmp_path):
     if test_file is None:
@@ -3836,6 +3848,8 @@ def test_qemu_execution(test_file, expected_exit_code, timeout, opt_level, tmp_p
     primary = _primary_test_file(test_file) if isinstance(test_file, list) else test_file
     if (ASAN_ENABLED or VALGRIND_ENABLED) and primary in SLOW_UNDER_INSTRUMENTATION:
         pytest.skip("Skipped under ASan/valgrind (too slow)")
+    if primary in YASOS_ONLY_TEST_FILES and not _targets_yasos():
+        pytest.skip("needs a YasOS armv8m-tcc (TARGETOS_YasOS)")
 
     defines = TEST_FILE_DEFINES.get(primary)
     if primary in TEST_FILE_CFLAGS:

@@ -66,6 +66,7 @@ typedef struct AsmMacro
 } AsmMacro;
 
 static AsmMacro *asm_macros = NULL;
+static AsmMacro *asm_macro_open; /* the .macro being read: in the list once its .endm is */
 
 /* GAS's macro invocation counter, the number \@ expands to: the number of
  * macro expansions executed so far in this assembler state (the first one
@@ -380,17 +381,32 @@ static void asm_macro_check_escapes(const AsmMacro *m, const char *s, int len)
     tok_check_string_escapes(s, len);
 }
 
+static void asm_macro_free(AsmMacro *m)
+{
+  for (int i = 0; i < ASM_MACRO_MAX_ARGS; i++)
+    if (m->defs[i])
+      tok_str_free(m->defs[i]);
+  if (m->body)
+    tok_str_free(m->body);
+  tcc_free(m);
+}
+
+/* a .macro an error cut short */
+static void asm_macro_open_drop(void)
+{
+  if (asm_macro_open)
+    asm_macro_free(asm_macro_open);
+  asm_macro_open = NULL;
+}
+
 static void asm_macros_free(void)
 {
   AsmMacro *m, *next;
+  asm_macro_open_drop();
   for (m = asm_macros; m; m = next)
   {
     next = m->next;
-    for (int i = 0; i < m->nb_args; i++)
-      if (m->defs[i])
-        tok_str_free(m->defs[i]);
-    tok_str_free(m->body);
-    tcc_free(m);
+    asm_macro_free(m);
   }
   asm_macros = NULL;
   asm_macro_count = 0;
@@ -1951,7 +1967,8 @@ static void asm_parse_directive(TCCState *s1, int global)
     if (tok < TOK_IDENT)
       expect("macro name");
     macro_name = tok;
-    m = tcc_mallocz(sizeof(AsmMacro));
+    asm_macro_open_drop();
+    m = asm_macro_open = tcc_mallocz(sizeof(AsmMacro));
     m->name = macro_name;
     m->nb_args = 0;
     /* Accept strays for the whole parameter list, as the body is collected:
@@ -2000,7 +2017,7 @@ static void asm_parse_directive(TCCState *s1, int global)
       /* default value: the tokens up to the next ',' or end of line */
       if (tok == '=')
       {
-        TokenString *def = tok_str_alloc();
+        TokenString *def = m->defs[m->nb_args] = tok_str_alloc();
         next();
         while (tok != ',' && tok != TOK_LINEFEED && tok != ';' && tok != CH_EOF)
         {
@@ -2008,7 +2025,6 @@ static void asm_parse_directive(TCCState *s1, int global)
           next();
         }
         tok_str_add(def, TOK_EOF);
-        m->defs[m->nb_args] = def;
       }
       m->nb_args++;
       if (tok == ',')
@@ -2090,6 +2106,7 @@ static void asm_parse_directive(TCCState *s1, int global)
     /* add macro to list */
     m->next = asm_macros;
     asm_macros = m;
+    asm_macro_open = NULL;
     next();
     break;
   }
