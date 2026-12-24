@@ -57,8 +57,9 @@ typedef struct MachineOperand MachineOperand;
 /* Assembly interface: AT&T syntax, upstream tinycc's x86 assembler
  * (x86_64-asm.c) with the IR operand lowering of this fork */
 #define CONFIG_TCC_ASM
-#define NB_ASM_REGS 24 /* the 16 GPRs, then st(0)..st(7) as clobbers */
+#define NB_ASM_REGS 40 /* the 16 GPRs, st(0)..st(7), xmm0..xmm15 as clobbers */
 #define ASM_REG_ST0 16
+#define ASM_REG_XMM0 24
 
 /* Register file: the hardware encoding numbers of the GPRs.  SValue.r keeps a
  * register below VT_CONST (0x10), so the xmm registers have no TREG_ number:

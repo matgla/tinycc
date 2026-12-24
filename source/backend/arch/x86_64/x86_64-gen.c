@@ -3379,6 +3379,16 @@ void tcc_gen_x87_asm_pop(const MachineOperand *op)
     x87_drop();
 }
 
+void tcc_gen_xmm_asm_load(int xmm, const MachineOperand *op)
+{
+  load_xmm(xmm, op);
+}
+
+void tcc_gen_xmm_asm_store(int xmm, const MachineOperand *op)
+{
+  store_xmm(op, xmm);
+}
+
 static void x87_fp_mop(MachineOperand src1, MachineOperand src2, MachineOperand dest, TccIrOp op)
 {
   switch (op)

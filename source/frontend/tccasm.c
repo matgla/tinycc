@@ -3158,6 +3158,11 @@ static void subst_asm_operands(ASMOperand *operands, int nb_operands, int nb_out
           cstr_cat(out_str, op->x87_slot == 1 ? "%st" : "%st(1)", -1);
           continue;
         }
+        if (op->xmm_reg >= 0)
+        {
+          cstr_printf(out_str, "%%xmm%d", op->xmm_reg);
+          continue;
+        }
         if (op->vfp_reg >= 0)
         {
           cstr_printf(out_str, "%c%d", op->vfp_double ? 'd' : 's', op->vfp_reg);
@@ -3429,6 +3434,7 @@ static void parse_asm_operands(ASMOperand *operands, int *nb_operands_ptr, int i
       op->id = 0;
       op->reg = -1;
       op->x87_slot = 0;
+      op->xmm_reg = -1;
       op->vfp_reg = -1;
       op->vfp_double = 0;
       if (tok == '[')
