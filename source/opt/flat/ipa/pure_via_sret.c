@@ -89,6 +89,33 @@ void tcc_ir_analyze_pure_via_sret(TCCIRState *ir, Sym *func_sym)
     _r;                                                                                                                \
   })
 
+  /* Greatest fixpoint ("must" analysis): a vreg is sret-derived only when
+     every definition of it comes from the sret buffer (so a pointer that holds
+     the sret buffer on one path and an external pointer on another is never
+     treated as sret-derived). */
+  uint8_t *has_def = tcc_mallocz((size_t)((max_vreg + 7) / 8));
+  if (!has_def)
+  {
+    tcc_free(is_sret_derived);
+    return;
+  }
+  for (int i = 0; i < n; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
+      continue;
+    if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
+      continue;
+    int32_t dest_vr = tcc_ir_op_dest_vreg(ir, q);
+    if (dest_vr < 0 || tcc_ir_op_dest_is_lval(ir, q))
+      continue;
+    int b = SRET_VR_TO_BIT(dest_vr);
+    if (b >= 0 && b < max_vreg)
+    {
+      has_def[b / 8] |= (uint8_t)(1u << (b % 8));
+      is_sret_derived[b / 8] |= (uint8_t)(1u << (b % 8));
+    }
+  }
   if (has_sret)
     SRET_MARK(sret_param_vr);
 
@@ -99,33 +126,28 @@ void tcc_ir_analyze_pure_via_sret(TCCIRState *ir, Sym *func_sym)
     for (int i = 0; i < n; i++)
     {
       IRQuadCompact *q = &ir->compact_instructions[i];
-      if (q->op == TCCIR_OP_NOP)
+      if (q->op == TCCIR_OP_NOP || !irop_config[q->op].has_dest)
         continue;
-      if (!irop_config[q->op].has_dest)
+      if (q->op == TCCIR_OP_STORE || q->op == TCCIR_OP_STORE_INDEXED || q->op == TCCIR_OP_STORE_POSTINC)
         continue;
-
       int32_t dest_vr = tcc_ir_op_dest_vreg(ir, q);
-      if (dest_vr < 0)
+      if (dest_vr < 0 || tcc_ir_op_dest_is_lval(ir, q))
         continue;
-      if (SRET_TEST(dest_vr))
+      if (!SRET_TEST(dest_vr))
         continue;
 
+      int derived = 0;
       if (q->op == TCCIR_OP_LOAD || q->op == TCCIR_OP_ASSIGN)
       {
         IROperand src = tcc_ir_op_get_src1(ir, q);
         if (has_sret && irop_is_local(src) && irop_get_tag(src) == IROP_TAG_STACKOFF &&
             (int32_t)irop_get_stack_offset(src) == sret_slot)
+          derived = 1;
+        else
         {
-          SRET_MARK(dest_vr);
-          changes++;
-          continue;
-        }
-        int32_t src_vr = irop_get_vreg(src);
-        if (!src.is_lval && src_vr >= 0 && SRET_TEST(src_vr))
-        {
-          SRET_MARK(dest_vr);
-          changes++;
-          continue;
+          int32_t src_vr = irop_get_vreg(src);
+          if (!src.is_lval && src_vr >= 0 && SRET_TEST(src_vr))
+            derived = 1;
         }
       }
       else if (q->op == TCCIR_OP_ADD)
@@ -133,13 +155,20 @@ void tcc_ir_analyze_pure_via_sret(TCCIRState *ir, Sym *func_sym)
         IROperand src2 = tcc_ir_op_get_src2(ir, q);
         int32_t src1_vr = tcc_ir_op_src1_vreg(ir, q);
         if (src1_vr >= 0 && SRET_TEST(src1_vr) && irop_is_immediate(src2) && !irop_is_sym(src2))
+          derived = 1;
+      }
+      if (!derived)
+      {
+        int b = SRET_VR_TO_BIT(dest_vr);
+        if (b >= 0 && b < max_vreg)
         {
-          SRET_MARK(dest_vr);
+          is_sret_derived[b / 8] &= (uint8_t)~(1u << (b % 8));
           changes++;
         }
       }
     }
   }
+  tcc_free(has_def);
 
   int pure = 1;
   for (int i = 0; i < n && pure; i++)

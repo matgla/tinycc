@@ -913,4 +913,9 @@ void tcc_ir_opt_run_function_pipeline(TCCIRState *ir, Sym *sym, int func_var,
   run_post_pipeline_passes(ir);
 
   analyze_function_properties(ir, sym, func_var, nonstatic_global_copier_out);
+
+  /* Run before register allocation (e.g. ra:fwd_diamond), which can remove
+     one incoming copy of a merged pointer and leave only the sret-derived def. */
+  if (TCC_OPT(tcc_state, opt_dead_store))
+    tcc_ir_analyze_pure_via_sret(ir, sym);
 }

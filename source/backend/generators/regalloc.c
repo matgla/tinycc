@@ -1223,9 +1223,6 @@ static void run_post_alloc_passes(TCCIRState *ir, Sym *sym,
                                    Sym *global_label_stack_start)
 {
   if (TCC_OPT(tcc_state, opt_dead_store))
-    tcc_ir_analyze_pure_via_sret(ir, sym);
-
-  if (TCC_OPT(tcc_state, opt_dead_store))
     tcc_ir_compute_func_write_summary(ir, sym);
 
   if (TCC_OPT(tcc_state, opt_dead_store) && !tcc_state->ir_late_reopt_phase)

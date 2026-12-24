@@ -169,6 +169,12 @@ uint32_t tcc_ir_pool_add_symref(TCCIRState *ir, Sym *sym, int32_t addend, uint32
 {
   if (tcc_ir_sym_canonicalizer)
     sym = tcc_ir_sym_canonicalizer(sym);
+  for (int i = ir->pool_symref_count - 1; i >= 0 && i >= ir->pool_symref_count - 64; i--)
+  {
+    const IRPoolSymref *e = &ir->pool_symref[i];
+    if (e->sym == sym && e->addend == addend && e->flags == flags)
+      return (uint32_t)i;
+  }
   if (ir->pool_symref_count >= ir->pool_symref_capacity)
   {
     ir->pool_symref_capacity *= 2;
@@ -210,6 +216,12 @@ IRPoolSymref *tcc_ir_pool_get_symref_ptr(const TCCIRState *ir, uint32_t idx)
 
 uint32_t tcc_ir_pool_add_ctype(TCCIRState *ir, const CType *ctype)
 {
+  for (int i = ir->pool_ctype_count - 1; i >= 0 && i >= ir->pool_ctype_count - 64; i--)
+  {
+    const CType *e = &ir->pool_ctype[i];
+    if (e->t == ctype->t && e->ref == ctype->ref)
+      return (uint32_t)i;
+  }
   if (ir->pool_ctype_count >= ir->pool_ctype_capacity)
   {
     ir->pool_ctype_capacity *= 2;
@@ -681,6 +693,8 @@ done:
   {
     uint32_t ctype_idx = tcc_ir_pool_add_ctype(ir, &sv->type);
     int tag = irop_get_tag(result);
+    if (ctype_idx > 0xffffu)
+      tcc_error("internal: struct operand ctype pool index %u exceeds 16-bit encoding range", ctype_idx);
 
     if (tag == IROP_TAG_STACKOFF)
     {
@@ -697,6 +711,8 @@ done:
     {
       /* Symbol ref: store symref pool index in aux_data (max 64K symbols) */
       uint32_t symref_idx = result.u.pool_idx;
+      if (symref_idx > 0xffffu)
+        tcc_error("internal: struct operand symref pool index %u exceeds 16-bit encoding range", symref_idx);
       result.u.s.ctype_idx = (uint16_t)ctype_idx;
       result.u.s.aux_data = (int16_t)symref_idx;
     }
@@ -710,6 +726,8 @@ done:
     {
       /* Immediate constant (e.g. GCC union cast): store imm32 in aux_data (±32K range) */
       int32_t imm_val = result.u.imm32;
+      if (imm_val < -32768 || imm_val > 32767)
+        tcc_error("internal: struct immediate operand %d is out of the 16-bit encoding range", imm_val);
       result.u.s.ctype_idx = (uint16_t)ctype_idx;
       result.u.s.aux_data = (int16_t)imm_val;
     }
@@ -717,6 +735,8 @@ done:
     {
       /* 64-bit integer constant: store pool index in aux_data */
       uint32_t i64_idx = result.u.pool_idx;
+      if (i64_idx > 0xffffu)
+        tcc_error("internal: struct operand i64 pool index %u exceeds 16-bit encoding range", i64_idx);
       result.u.s.ctype_idx = (uint16_t)ctype_idx;
       result.u.s.aux_data = (int16_t)i64_idx;
     }
