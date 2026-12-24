@@ -943,6 +943,33 @@ static int lt_self_kind(Sym *pa)
   return (pa->type.ref->type.t & VT_CONSTANT) ? 2 : 1;
 }
 
+static int lt_is_owned_item(CType *t)
+{
+  int q = type_yasc(t);
+  return (((t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR) || type_is_handle(t)) && (q & YASC_OWNED) && !(q & YASC_UNCHECKED);
+}
+
+/* T is or holds an owned item */
+static int lt_holds_owned(CType *t)
+{
+  if (lt_is_owned_item(t))
+    return 1;
+  if ((t->t & VT_ARRAY) && t->ref)
+    return lt_holds_owned(&t->ref->type);
+  if ((t->t & VT_BTYPE) == VT_STRUCT && t->ref)
+    for (Sym *f = sym_first(t->ref); f; f = f->next)
+      if (!(f->type.t & VT_BITFIELD) && lt_holds_owned(&f->type))
+        return 1;
+  return 0;
+}
+
+/* the struct pointer type T points at, NULL */
+static Sym *lt_struct_ptr(CType *t)
+{
+  return (t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR && (t->ref->type.t & (VT_BTYPE | VT_ARRAY)) == VT_STRUCT ? t->ref->type.ref
+                                                                                                             : NULL;
+}
+
 /* an inlined callee's self parameter (lt_self_kind), *tok its callee */
 static int lt_iself_of(const TCCIRState *ir, int32_t vreg, int *tok)
 {
@@ -1129,6 +1156,14 @@ void tcc_ir_lt_note_call(TCCIRState *ir, int call_id, Sym *ftype, Sym *callee)
   c->dropobj_dealloc = dropobj_dealloc;
   c->borrows = (rq & YASC_VIEW) && !(rq & YASC_UNCHECKED) ? (uint32_t)type_borrows(&ftype->type) & YASC_BORROWS_ARGS : 0;
   c->frame = (rq & YASC_VIEW) && !(rq & YASC_UNCHECKED) && (type_borrows(&ftype->type) & YASC_BORROWS_FRAME);
+  c->bself = 0;
+  if (c->borrows && lt_struct_ptr(&ftype->type) && lt_holds_owned(&ftype->type.ref->type))
+  {
+    int j = 0;
+    for (Sym *pa = sym_first(ftype); pa && j < 32; pa = pa->next, j++)
+      if (((c->borrows >> j) & 1) && lt_struct_ptr(&pa->type) == lt_struct_ptr(&ftype->type))
+        c->bself |= 1u << j;
+  }
   c->bderef = lt_borrows_deref(ftype, c->borrows);
   c->tborrow = tborrow;
   c->tbsrc = tbsrc;
@@ -1385,26 +1420,6 @@ typedef struct LtElem
 #define LT_MAX_SLOTS 1024
 #define LT_MAX_ELEMS 256
 #define LT_MAX_DEPTH 16
-
-static int lt_is_owned_item(CType *t)
-{
-  int q = type_yasc(t);
-  return (((t->t & (VT_BTYPE | VT_ARRAY)) == VT_PTR) || type_is_handle(t)) && (q & YASC_OWNED) && !(q & YASC_UNCHECKED);
-}
-
-/* T is or holds an owned item */
-static int lt_holds_owned(CType *t)
-{
-  if (lt_is_owned_item(t))
-    return 1;
-  if ((t->t & VT_ARRAY) && t->ref)
-    return lt_holds_owned(&t->ref->type);
-  if ((t->t & VT_BTYPE) == VT_STRUCT && t->ref)
-    for (Sym *f = sym_first(t->ref); f; f = f->next)
-      if (!(f->type.t & VT_BITFIELD) && lt_holds_owned(&f->type))
-        return 1;
-  return 0;
-}
 
 /* 0: more of them than is followed */
 static int lt_slot_items(TCCIRState *ir, int base, int base_size, int off, CType *t, const char *name, int depth,
@@ -13194,6 +13209,7 @@ void tcc_ir_dealloc_check(TCCIRState *ir)
 #define SC_K_VIT 1
 #define SC_K_RES 2
 #define SC_MAX_VIT 16
+#define SC_MAX_PV 16
 #define SC_MAX_PAIR 16
 #define SC_MAX_TOUCH 8192
 #define SC_MAX_CAND 64 /* loops looked at in a function */
@@ -13233,6 +13249,8 @@ typedef struct ScCtx
   int ntemps, report, ret_owned;
   int32_t *dg; /* i != j guards (sc_find_guards): i, j, the block the edge where they differ enters */
   int ndg;
+  int32_t pv[2 * SC_MAX_PV]; /* pointer variables that only ever hold a local's address: which, what */
+  int npv;
 } ScCtx;
 
 static int sc_item_at(ScCtx *c, int32_t off)
@@ -13241,6 +13259,97 @@ static int sc_item_at(ScCtx *c, int32_t off)
     if (c->it[i].off == off && !c->untracked[i])
       return i;
   return -1;
+}
+
+static int lt_temp_dest(IROperand d, int ntemps)
+{
+  int32_t v = irop_get_vreg(d);
+  return v >= 0 && TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_TEMP && TCCIR_DECODE_VREG_POSITION(v) < ntemps
+             ? TCCIR_DECODE_VREG_POSITION(v)
+             : -1;
+}
+
+/* OP is a vreg's value (a variable's reads as its home slot), not what it
+   points at nor its address */
+static int sc_is_value(IROperand op)
+{
+  int tag = irop_get_tag(op);
+  return (tag == IROP_TAG_VREG && !op.is_lval) || (tag == IROP_TAG_STACKOFF && op.is_lval && !irop_is_llocal(op));
+}
+
+/* the frame address OP, a pointer variable's value, is (sc_ptr_followed),
+   SC_NOADDR */
+static int32_t sc_ptrvar(const ScCtx *c, IROperand op)
+{
+  for (int k = 0; k < c->npv; k++)
+    if (c->pv[2 * k] == irop_get_vreg(op) && sc_is_value(op))
+      return c->pv[2 * k + 1];
+  return SC_NOADDR;
+}
+
+/* `struct box *p = &b;`, B the frame address: 1 p is b by another name, 0 an
+   owned item is reached through p (`p->buf`: the member paths follow it
+   there), -1 it is written again or its own address is taken */
+static int sc_ptr_followed(ScCtx *c, int32_t vr, int32_t a)
+{
+  TCCIRState *ir = c->ir;
+  int32_t *at = tcc_malloc((c->ntemps + 1) * sizeof(int32_t));
+  int ndef = 0, item = 0;
+  for (int t = 0; t <= c->ntemps; t++)
+    at[t] = SC_NOADDR;
+  for (int i = 0; i < c->n && ndef < 2; i++)
+  {
+    IRQuadCompact *q = &ir->compact_instructions[i];
+    const IRRegistersConfig *cfg = &irop_config[q->op];
+    IROperand ops[3] = {cfg->has_dest ? tcc_ir_op_get_dest(ir, q) : irop_make_none(),
+                        cfg->has_src1 ? tcc_ir_op_get_src1(ir, q) : irop_make_none(),
+                        cfg->has_src2 ? tcc_ir_op_get_src2(ir, q) : irop_make_none()};
+    int defs = !irop_is_none(ops[0]) && irop_dest_defines_vreg(ops[0]);
+    int32_t from = SC_NOADDR;
+    for (int k = 0; k < 3; k++)
+    {
+      int32_t v = irop_is_none(ops[k]) ? -1 : irop_get_vreg(ops[k]), fa = SC_NOADDR;
+      if (v < 0)
+        continue;
+      if (v == vr)
+      {
+        fa = a;
+        if ((k == 0 && defs) || (!ops[k].is_lval && !sc_is_value(ops[k])) || q->op == TCCIR_OP_LEA)
+        {
+          ndef += k == 0 && defs ? 1 : 2;
+          continue;
+        }
+      }
+      else if (!(k == 0 && defs) && TCCIR_DECODE_VREG_TYPE(v) == TCCIR_VREG_TYPE_TEMP &&
+               TCCIR_DECODE_VREG_POSITION(v) < c->ntemps)
+        fa = at[TCCIR_DECODE_VREG_POSITION(v)];
+      if (fa == SC_NOADDR)
+        continue;
+      if (!sc_is_value(ops[k]))
+      {
+        for (int x = 0; x < c->nslot; x++)
+          item |= c->it[x].off == fa;
+      }
+      else if (k == 1)
+        from = fa;
+    }
+    if (from != SC_NOADDR && defs && lt_temp_dest(ops[0], c->ntemps) >= 0)
+    {
+      if ((q->op == TCCIR_OP_ADD || q->op == TCCIR_OP_SUB) && irop_get_tag(ops[2]) == IROP_TAG_IMM32)
+        from += (q->op == TCCIR_OP_ADD ? 1 : -1) * (int32_t)irop_get_imm64_ex(ir, ops[2]);
+      else if (q->op != TCCIR_OP_ASSIGN)
+      {
+        /* at a variable index: any element of an array with items */
+        for (int x = 0; x < c->nslot; x++)
+          item |= c->it[x].esize > 0 && c->it[x].off - c->it[x].idx * c->it[x].esize <= from &&
+                  from < c->it[x].off + (c->it[x].nelem - c->it[x].idx) * c->it[x].esize;
+        from = SC_NOADDR;
+      }
+      at[lt_temp_dest(ops[0], c->ntemps)] = from;
+    }
+  }
+  tcc_free(at);
+  return item ? 0 : ndef < 2 ? 1 : -1;
 }
 
 static int sc_temp(ScCtx *c, IROperand op)
@@ -13269,6 +13378,8 @@ static int sc_addr(ScCtx *c, IROperand op, int32_t *off)
     *off = c->tfa[pos];
     return 1;
   }
+  if (c->npv && (*off = sc_ptrvar(c, op)) != SC_NOADDR)
+    return 1;
   return 0;
 }
 
@@ -14595,6 +14706,8 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
                  TCCIR_DECODE_VREG_POSITION(sv) < c.ntemps && pfa[TCCIR_DECODE_VREG_POSITION(sv)] != SC_NOADDR)
           sp = TCCIR_DECODE_VREG_POSITION(sv), a = pfa[sp], is_addr_src = 1;
       }
+      if (!is_addr_src && c.npv && !irop_is_none(ops[1]) && (a = sc_ptrvar(&c, ops[1])) != SC_NOADDR)
+        is_addr_src = 1;
       /* what the instruction reads or writes of a followed local */
       for (int k = 0; k < 3; k++)
       {
@@ -14704,7 +14817,8 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
             int64_t enc = irop_get_imm64_ex(ir, ops[2]);
             int cid = TCCIR_DECODE_CALL_ID(enc), kk = TCCIR_DECODE_PARAM_IDX(enc);
             IRLtCall *call = cid >= 0 && cid < ir->lt_nb_calls ? &ir->lt_calls[cid] : NULL;
-            escape = !(call && call->known && (kk -= call->implicit) >= 0 && kk < 32 &&
+            say = call && (kk - call->implicit) >= 0 && kk - call->implicit < 32 && ((call->bself >> (kk - call->implicit)) & 1);
+            escape = say || !(call && call->known && (kk -= call->implicit) >= 0 && kk < 32 &&
                        (((call->outown | call->dropobj | call->keep | call->vmem | call->dropmem) >> kk) & 1));
           }
           if (!escape && ntouch < SC_MAX_TOUCH)
@@ -14754,10 +14868,17 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
             }
           }
         }
-        /* an element's address at a variable index going anywhere is said; the
-           whole local's address to a call (a method's self) is not */
-        if (escape && ixsrc)
+        /* the address going anywhere is said, but for the whole local's to a
+           call (a method's self) */
+        if (escape && (ixsrc || q->op != TCCIR_OP_FUNCPARAMVAL))
           say = 1;
+        if (escape && !ixsrc && dv >= 0 && dpos < 0 && (q->op == TCCIR_OP_ASSIGN || q->op == TCCIR_OP_LEA))
+        {
+          int f = sc_ptr_followed(&c, dv, a);
+          if (f == 1 && c.npv < SC_MAX_PV)
+            c.pv[2 * c.npv] = dv, c.pv[2 * c.npv++ + 1] = a, escape = 0;
+          say = f != 0;
+        }
         if (escape)
           SC_ESCAPE(a, say);
       }

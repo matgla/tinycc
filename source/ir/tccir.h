@@ -801,6 +801,7 @@ typedef struct IRLtCall
   uint8_t galias;    /* an argument it may write through may point into a global: gkeep does not apply */
   uint32_t borrows;  /* a view result: the arguments it points into (borrows(...), the elision) */
   uint8_t frame;     /* ... or the caller's frame: borrows(frame), alloca's memory */
+  uint32_t bself;    /* of them, structs of the result's type that own something: the result may be the argument */
   uint32_t bderef;   /* of them, a level deeper than the result (`char *borrows(c) f(char **c)`):
                         the result is what the argument points at, not into it */
   uint32_t sborrows; /* a borrowing struct's result (`struct T borrows(src)`): the arguments it borrows */
