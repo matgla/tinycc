@@ -563,8 +563,12 @@ void gfunc_return(CType *func_type)
           for (int i = 0; i < n_words; ++i)
             tmp_vregs[i] = ret_load_sret_word(&src_mem, word_type, i * 4, src_is_reg_deref);
 
+          int sret_from = tcc_state->ir->next_instruction_index;
           for (int i = 0; i < n_words; ++i)
             ret_store_sret_word(&sret_ptr, word_type, i * 4, tmp_vregs[i]);
+          if (tcc_state->ir->lt_on && !yasc_borrowing_struct(func_type) &&
+              tcc_ir_lt_type_has_owned(func_type))
+            tcc_ir_lt_note_owned_store(tcc_state->ir, sret_from, tcc_state->ir->next_instruction_index);
         }
         else
         {

@@ -1527,6 +1527,7 @@ void tcc_ir_lt_call_select(TCCIRState *ir, int call_id, int k, int prove);
 #define TCC_SEL_RET_OTHER 3
 void tcc_ir_lt_sel_return(TCCIRState *ir, int kind, int32_t pvreg);
 void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to);
+int tcc_ir_lt_type_has_owned(const CType *t);
 /* yasc: instructions [from, to) store a read-only value into a plain local
    (LT_RO_LOCAL: it holds one now), or store into memory a read-only value is
    safe in: one whose pointer is to const, or not a pointer at all

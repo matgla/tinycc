@@ -17,7 +17,6 @@ cannot run, e.g. with a computed goto).
 Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed by hand before it was filed.
 
 - [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
-- [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
 - [Inline asm %Q0 / %R0 / %H0 (Arm 64-bit operand halves) are refused: invalid operand reference after %](inline-asm-arm-q-r-h-operand-modifiers-rejected.md) (every level (front end))
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 
@@ -54,7 +53,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [-Wlifetime: a correct function with correlated conditions gets "may be used after it was moved" once it has ~4100 blocks](lifetime-context-budget-false-positive.md) (false positive)
 - [-Wlifetime: owned members of local structs beyond the 64th in a function are silently not checked](lifetime-owned-member-slots-cap-64.md) (false negative)
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
-- [-Wlifetime slot check: a local struct moved out by value (return, `*r = b`, by-value argument) is reported as leaking](slot-struct-move-out-leak.md) (false positive)
 - [`_Thread_local` / `thread_local` is not implemented](thread-local-not-implemented.md) (rejects correct code)
 - [A 64-bit inline-asm input operand that is a value, not a constant, has only its low word loaded](asm-input-int64-register-value-loses-high-word.md) (-O0 up, inline asm; left open by the fix above)
 - [`asm_int_expr` narrows every directive operand to `int`: sizes and counts above 32 bits are silently truncated](asm-int-expr-truncates-sizes-and-counts.md) (every level, integrated asm)

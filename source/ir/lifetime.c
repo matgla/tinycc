@@ -1193,6 +1193,35 @@ void tcc_ir_lt_suppress_leak(TCCIRState *ir, int32_t vreg)
     }
 }
 
+/* True if struct/array type t contains any checked owned pointer/handle member. */
+static int lt_type_has_owned_rec(const CType *t, int depth)
+{
+  if (!t || depth > 8)
+    return 0;
+  int bt = t->t & (VT_BTYPE | VT_ARRAY);
+  if (bt == (VT_ARRAY | VT_PTR))
+    return t->ref ? lt_type_has_owned_rec(&t->ref->type, depth + 1) : 0;
+  if (bt != VT_STRUCT || !t->ref)
+    return 0;
+  for (Sym *f = sym_first(t->ref); f; f = f->next)
+  {
+    if ((f->type.t & VT_BITFIELD) || (f->v & ~SYM_FIELD) >= SYM_FIRST_ANOM)
+      continue;
+    int fq = type_yasc(&f->type), fh = type_is_handle(&f->type);
+    if ((fq & YASC_OWNED) && !(fq & YASC_UNCHECKED) &&
+        ((f->type.t & (VT_BTYPE | VT_ARRAY)) == VT_PTR || fh))
+      return 1;
+    if (lt_type_has_owned_rec(&f->type, depth + 1))
+      return 1;
+  }
+  return 0;
+}
+
+int tcc_ir_lt_type_has_owned(const CType *t)
+{
+  return lt_type_has_owned_rec(t, 0);
+}
+
 void tcc_ir_lt_note_owned_store(TCCIRState *ir, int from, int to)
 {
   if (to <= from)
@@ -13114,7 +13143,19 @@ static void sc_block(ScCtx *c, int b, uint8_t *out)
       call = call_id >= 0 && call_id < ir->lt_nb_calls ? &ir->lt_calls[call_id] : NULL;
       if (call && call->known && (k -= call->implicit) >= 0 && k < 32)
       {
-        if ((x = sc_value(c, src1)) >= 0)
+        if (src1.btype == IROP_BTYPE_STRUCT && irop_get_tag(src1) == IROP_TAG_STACKOFF &&
+            irop_is_local(src1) && irop_get_vreg(src1) < 0)
+        {
+          int32_t boff = (int32_t)irop_get_imm64_ex(ir, src1);
+          CType *ct = irop_get_ctype(src1);
+          int al, sz = ct ? type_size(ct, &al) : -1;
+          for (x = 0; x < c->ni; x++)
+            if (!c->untracked[x] && c->kind[x] != SC_K_RES && !(c->it[x].kind & LTV_OBJECT) &&
+                (sz > 0 ? (boff <= c->it[x].off && c->it[x].off < boff + sz)
+                        : (c->it[x].base <= boff && boff < c->it[x].base + c->it[x].base_size)))
+              sc_move(c, x, 0, line);
+        }
+        else if ((x = sc_value(c, src1)) >= 0)
         {
           if ((call->owned >> k) & 1)
           {
@@ -14047,7 +14088,9 @@ void tcc_ir_slot_check(TCCIRState *ir, Sym *func)
   c.txat = c.tisc + c.ntemps + 1;
   c.tdelta = c.txat + c.ntemps + 1;
   c.tgen = tcc_mallocz((c.ntemps + 1) * sizeof(uint32_t));
-  c.ret_owned = func && func->type.ref && (type_yasc(&func->type.ref->type) & YASC_OWNED);
+  c.ret_owned = func && func->type.ref &&
+                ((type_yasc(&func->type.ref->type) & YASC_OWNED) ||
+                 tcc_ir_lt_type_has_owned(&func->type.ref->type));
   {
     int maxs = 1;
     for (int b = 0; b < nb; b++)

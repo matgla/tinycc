@@ -350,7 +350,10 @@ ST_FUNC void vstore(void)
     tcc_yasc_rule(
         "a 'struct %s' borrows: stored here it outlives the function (it must borrow static storage)",
         get_tok_str(vtop[-1].type.ref->v & ~SYM_STRUCT, NULL));
-  int owned_dst = ir && ir->lt_on && (type_yasc(&vtop[-1].type) & YASC_OWNED);
+  int owned_dst = ir && ir->lt_on &&
+                  ((type_yasc(&vtop[-1].type) & YASC_OWNED) ||
+                   (!yasc_borrowing_struct(&vtop[-1].type) &&
+                    tcc_ir_lt_type_has_owned(&vtop[-1].type)));
   /* yasc: a register store with w1c bits -- what it writes back is checked
      (ir/regaccess.c); out of line, its fields on the heap: vstore is on the
      parser's recursion (tests/selfhost/test_parser_stack_frames.py) */
