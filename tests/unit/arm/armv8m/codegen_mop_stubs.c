@@ -1362,9 +1362,15 @@ int is_valid_opcode(thumb_opcode op)
   return (op.size == 2 || op.size == 4);
 }
 
+/* The opcodes ot_check() was asked to emit, for tests that read them back. */
+thumb_opcode ut_ot_log[UT_OT_LOG_MAX];
+int ut_ot_log_n;
+
 int ot_check(thumb_opcode op)
 {
   if (!is_valid_opcode(op))
     tcc_ice("received invalid opcode: 0x%x\n", op.opcode);
+  if (ut_ot_log_n < UT_OT_LOG_MAX)
+    ut_ot_log[ut_ot_log_n++] = op;
   return 0;
 }

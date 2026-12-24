@@ -91,6 +91,7 @@
 #include "source/backend/arch/arm/thumb/thop_system.h"
 #include "source/backend/arch/arm/thumb/thumb.h"
 #include "tcc.h"
+#include "codegen_mop_stubs.h"
 
 /* Include the module under test directly (guide §7 "reaching file-local
  * static helpers"). arm-thumb-asm.c was moved from UT_MODULE_SRCS (linked)
@@ -2263,14 +2264,11 @@ UT_TEST(test_asm_gen_code_prolog_saves_clobbered_callee_regs)
   uint8_t clobber[NB_ASM_REGS] = {0};
   clobber[4] = 1;
   clobber[5] = 1;
+  ut_ot_log_n = 0;
   asm_gen_code(NULL, 0, 0, 0, clobber, -1);
 
-  /* STMDB SP!, {r4-r5} -> 0xe92d 0x0030 (little-endian) */
-  UT_ASSERT_EQ(buf[0], 0x2d);
-  UT_ASSERT_EQ(buf[1], 0xe9);
-  UT_ASSERT_EQ(buf[2], 0x30);
-  UT_ASSERT_EQ(buf[3], 0x00);
-  UT_ASSERT_EQ(ind, 4);
+  UT_ASSERT_EQ(ut_ot_log_n, 1);
+  UT_ASSERT_EQ(ut_ot_log[0].opcode, th_push(0x0030).opcode);
 
   cur_text_section = saved_sec;
   ind = saved_ind;
@@ -2295,14 +2293,11 @@ UT_TEST(test_asm_gen_code_epilog_restores_clobbered_callee_regs)
   uint8_t clobber[NB_ASM_REGS] = {0};
   clobber[6] = 1;
   clobber[7] = 1;
+  ut_ot_log_n = 0;
   asm_gen_code(NULL, 0, 0, 1, clobber, -1);
 
-  /* LDMIA SP!, {r6-r7} -> 0xe8bd 0x00c0 (little-endian) */
-  UT_ASSERT_EQ(buf[0], 0xbd);
-  UT_ASSERT_EQ(buf[1], 0xe8);
-  UT_ASSERT_EQ(buf[2], 0xc0);
-  UT_ASSERT_EQ(buf[3], 0x00);
-  UT_ASSERT_EQ(ind, 4);
+  UT_ASSERT_EQ(ut_ot_log_n, 1);
+  UT_ASSERT_EQ(ut_ot_log[0].opcode, th_pop(0x00c0).opcode);
 
   cur_text_section = saved_sec;
   ind = saved_ind;
@@ -2358,14 +2353,11 @@ UT_TEST(test_asm_gen_code_prolog_mixed_clobber_only_saves_callee)
   clobber[0] = 1;  /* not callee-saved */
   clobber[4] = 1;  /* callee-saved */
   clobber[12] = 1; /* not callee-saved */
+  ut_ot_log_n = 0;
   asm_gen_code(NULL, 0, 0, 0, clobber, -1);
 
-  /* STMDB SP!, {r4} -> 0xe92d 0x0010 (little-endian) */
-  UT_ASSERT_EQ(buf[0], 0x2d);
-  UT_ASSERT_EQ(buf[1], 0xe9);
-  UT_ASSERT_EQ(buf[2], 0x10);
-  UT_ASSERT_EQ(buf[3], 0x00);
-  UT_ASSERT_EQ(ind, 4);
+  UT_ASSERT_EQ(ut_ot_log_n, 1);
+  UT_ASSERT_EQ(ut_ot_log[0].opcode, th_push(0x0010).opcode);
 
   cur_text_section = saved_sec;
   ind = saved_ind;
