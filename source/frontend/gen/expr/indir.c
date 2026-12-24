@@ -74,7 +74,7 @@ void indir(void)
     vtop->vr = dest.vr;
     vtop->r = 0;
   }
-  if (tcc_state->sanitize & (SAN_NULL | SAN_ALIGN))
+  if ((tcc_state->sanitize & (SAN_NULL | SAN_ALIGN)) && !indir_keep_lvalue)
     ubsan_deref();
   vtop->type = *pointed_type(&vtop->type);
   /* After pointer dereference, the result represents the pointed-to object,
