@@ -105,24 +105,48 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         int tok_width = (tok == TOK_STR) ? 1 : (int)sizeof(nwchar_t);
         if (initstr.size)
           initstr.size -= size1;
-        if (tok == TOK_STR)
-          len += tokc.str.size;
-        else
-          len += tokc.str.size / sizeof(nwchar_t);
-        len--;
         if (tok_width == size1)
         {
+          if (tok == TOK_STR)
+            len += tokc.str.size - 1;
+          else
+            len += tokc.str.size / sizeof(nwchar_t) - 1;
           cstr_cat(&initstr, tokc.str.data, tokc.str.size);
         }
         else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
         {
           /* Mixing a narrow piece into a wide initializer (C permits e.g.
-           * `L"a" "b"`): widen each byte to an nwchar_t element instead of
-           * byte-copying it, which would otherwise be read back at the wider
-           * element stride below and over-read initstr. */
+           * `L"a" "é"`): decode UTF-8 multibyte characters to nwchar_t
+           * elements instead of widening each byte separately. */
           const unsigned char *np = (const unsigned char *)tokc.str.data;
-          for (int z = 0; z < tokc.str.size; z++)
-            cstr_wccat(&initstr, np[z]);
+          int z = 0;
+          while (z < tokc.str.size)
+          {
+            unsigned int cp = np[z];
+            if (cp >= 0xc2 && cp <= 0xdf && z + 1 < tokc.str.size && (np[z + 1] & 0xc0) == 0x80)
+            {
+              cp = ((cp & 0x1f) << 6) | (np[z + 1] & 0x3f);
+              z += 2;
+            }
+            else if (cp >= 0xe0 && cp <= 0xef && z + 2 < tokc.str.size &&
+                     (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80)
+            {
+              cp = ((cp & 0x0f) << 12) | ((np[z + 1] & 0x3f) << 6) | (np[z + 2] & 0x3f);
+              z += 3;
+            }
+            else if (cp >= 0xf0 && cp <= 0xf4 && z + 3 < tokc.str.size &&
+                     (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80 && (np[z + 3] & 0xc0) == 0x80)
+            {
+              cp = ((cp & 0x07) << 18) | ((np[z + 1] & 0x3f) << 12) |
+                   ((np[z + 2] & 0x3f) << 6) | (np[z + 3] & 0x3f);
+              z += 4;
+            }
+            else
+              z++;
+            cstr_wccat(&initstr, (nwchar_t)cp);
+            len++;
+          }
+          len--; /* exclude trailing NUL */
         }
         else
         {

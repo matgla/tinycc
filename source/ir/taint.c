@@ -471,7 +471,7 @@ static int shape_intern(const char *str)
 
 static int taint_shape(Sym *ftype)
 {
-  char buf[512];
+  char buf[2048];
   CType t;
   if (!ftype)
     return 0;
