@@ -2847,6 +2847,7 @@ TEST_FILES = [
     ("1000_ptr_dse_offset_overflow.c", 0),
     ("1001_asm_input_int64_immediate.c", 0),
     ("bug_asm_input_int64_value.c", 0),
+    ("bug_stack_arg_half_read_as_pair.c", 0),
     ("bug_asm_forward_label_diff.c", 0),
     ("bug_thread_local_static.c", 0),
     ("bug_asm_operand_halves.c", 0),

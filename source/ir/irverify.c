@@ -28,6 +28,8 @@
  *   V6  a call finds each of its arguments exactly once
  *   V7  at level 2: a temporary is defined on every path to a read
  *   V8  two instructions do not share an orig_index (the key of the side tables)
+ *   V9  a flag reader has a compare before it, and stands right behind the
+ *       compare's first reader if it is not the first
  *
  * What was broken before the pass is not reported again.  A host debug tool,
  * off unless TCC_IR_VERIFY=<level> is set (docs/ir_checks.md). */
@@ -50,14 +52,14 @@ static struct VState
   int on, quiet, nbad, uninit; /* uninit: some phi has an operand without a value */
   uint8_t *said; /* per temporary: reported by this walk */
   int nsaid;
-  int bad[9], known[9]; /* times each rule is broken: now, and before this pass */
+  int bad[10], known[10]; /* times each rule is broken: now, and before this pass */
 } V;
 
 static void vf_say(const char *pass, int rule, int at, const char *fmt, ...)
 {
   va_list ap;
   char b[200];
-  if (V.bad[rule]++ < V.known[rule] || V.quiet)
+  if (V.bad[rule]++ < V.known[rule] || (V.quiet && rule != 9)) /* V9 is the frontend's to keep too */
     return;
   /* A program that reads uninitialised variables has such temps from the start; passes rename and copy them. */
   if (rule == 3 && (V.known[3] || V.uninit))
@@ -158,6 +160,36 @@ static void vf_orig(TCCIRState *ir, const char *pass)
       first[q->orig_index] = i + 1;
   }
   tcc_free(first);
+}
+
+/* A pass that folds a compare rewrites the readers it finds right behind the
+ * first one and drops the compare. */
+static void vf_flags(TCCIRState *ir, const char *pass)
+{
+  int set = 0, read = 0, gap = 0; /* flags are set; read once; something stands behind that read */
+  for (int i = 0; i < ir->next_instruction_index; i++)
+  {
+    const IRQuadCompact *q = &ir->compact_instructions[i];
+    const int op = q->op;
+    if (q->is_jump_target)
+      set = 1, read = gap = 0; /* by another block, perhaps */
+    if (op == TCCIR_OP_NOP)
+      continue;
+    if (op == TCCIR_OP_SETIF || op == TCCIR_OP_SELECT || op == TCCIR_OP_JUMPIF)
+    {
+      if (!set)
+        vf_say(pass, 9, i, "%s reads flags that nothing before it sets", tcc_ir_get_op_name(op));
+      else if (gap)
+        vf_say(pass, 9, i, "%s reads the flags again, away from their first reader", tcc_ir_get_op_name(op));
+      read = 1;
+      continue;
+    }
+    /* a soft-float compare leaves its answer in the flags */
+    if (ir_op_has(op, IR_HZ_FLAGS_SET) || op == TCCIR_OP_FUNCCALLVOID)
+      set = 1, read = gap = 0;
+    else if (read)
+      gap = 1;
+  }
 }
 
 /* Does control still go from block A to block B?  In SSA form the CFG keeps
@@ -391,6 +423,7 @@ static void vf_run(TCCIRState *ir, const char *pass)
     return;
   vf_calls(ir, pass);
   vf_orig(ir, pass);
+  vf_flags(ir, pass);
   vf_temps(ir, pass, 0);
   if (vf_level() >= 2)
     vf_temps(ir, pass, 1);

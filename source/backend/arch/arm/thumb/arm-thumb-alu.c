@@ -277,10 +277,19 @@ MachineOperand mach_resolve_deref_64(MachineCodegenContext *mctx, const MachineO
  * Only call mach_make_hi_half on a 64-bit operand (is_64bit=true or
  * MACH_OP_SPILL); the result for 32-bit REG is the next register (r0+1).
  */
+/* the word's own type: as INT64 its load read a pair, with a scratch for the
+ * half nobody asked for */
+static void mach_half_btype(MachineOperand *half)
+{
+  if (half->btype == IROP_BTYPE_INT64 || half->btype == IROP_BTYPE_FLOAT64)
+    half->btype = IROP_BTYPE_INT32;
+}
+
 MachineOperand mach_make_lo_half(const MachineOperand *op)
 {
   MachineOperand lo = *op;
   lo.is_64bit = false;
+  mach_half_btype(&lo);
   if (lo.kind == MACH_OP_REG || lo.kind == MACH_OP_VFP_REG)
     lo.u.reg.r1 = -1;
   /* SPILL: keep the same offset — low word is at the base offset.   */
@@ -292,6 +301,7 @@ MachineOperand mach_make_hi_half(const MachineOperand *op)
 {
   MachineOperand hi = *op;
   hi.is_64bit = false;
+  mach_half_btype(&hi);
   switch (hi.kind)
   {
   case MACH_OP_REG:

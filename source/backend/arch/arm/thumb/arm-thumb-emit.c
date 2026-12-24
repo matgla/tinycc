@@ -2558,6 +2558,8 @@ void load_from_base(int r, int r1, int irop_btype, int is_unsigned, int fc, int 
        * registers (ip:lr pair) before the handler. */
       ir_high_alloc = get_scratch_reg_with_save((1u << r) | (1u << base));
       ir_high = ir_high_alloc.reg;
+      if (ir_high_alloc.saved && base == R_SP) /* pushed: fc is from the sp before */
+        fc += sign ? -4 : 4;
     }
 
     /* If base overlaps with destination, preserve it */

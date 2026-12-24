@@ -251,6 +251,15 @@ def test_umaal_pack_has_its_own_orig_index(tmp_path):
     assert "V8" not in err, err
 
 
+# --b of a _Bool in memory read the flags for the store and again for the value: const_prop_tmp folded the first read and
+# dropped the compare, and the second took whatever flags the caller left.
+@pytest.mark.parametrize("level", ["-O0", "-O1", "-O2"])
+def test_predecrement_of_a_bool_reads_the_flags_once(tmp_path, level):
+    err = interpret(tmp_path, "int f(void) { _Bool b[1] = {1}; b[0] = 0; int r = --b[0]; return r * 10 + b[0]; }"
+                    " int g(_Bool *p) { return --*p + ++p[1]; }", level, TCC_IR_VERIFY="1")
+    assert "V9" not in err, err
+
+
 # `make full-test` only (TCC_TEST_FULL=1): the passes are checked on every
 # compile there.  One test per shard of the compiles, one compile at a time: xdist spreads the
 # shards over its workers.  As a single test running four compiles at once this

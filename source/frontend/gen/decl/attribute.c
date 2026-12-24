@@ -69,6 +69,9 @@ ST_FUNC void inc(int post, int c)
       CType dt = vtop[-1].type;
       dt.t &= ~(VT_CONSTANT | VT_VOLATILE);
       gen_cast(&dt);
+      /* a _Bool is still in the flags: one read of them for the store and the value */
+      if ((vtop->r & VT_VALMASK) == VT_CMP)
+        tcc_ir_codegen_cmp_jmp_set(tcc_state->ir);
     }
     saved_new_value = *vtop; /* save computed new value (N+1 / N-1) */
     captured_preinc = 1;
