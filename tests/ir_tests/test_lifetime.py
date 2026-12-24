@@ -1359,3 +1359,117 @@ def test_member_nonnull_survives_inlined_recheck(tmp_path, opt):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "may be null" not in r.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_context_budget_drops_may_findings(tmp_path, opt):
+    """When a large function exceeds LT_CTX_TOTAL / LT_CTX_BUDGET and drops
+    path-condition tracking to one context, 'may' findings that depend on
+    correlated conditions are suppressed while definite errors stay."""
+    def make(cond_move, cond_free):
+        lines = [
+            "#pragma yasc",
+            "void take(void *owned p);",
+            "void free(drop void *?owned p);",
+            "void *owned alloc(void);",
+            "void sink(int x);",
+            "void f(int k);",
+            "void f(int k) {",
+            "  void *owned p = alloc();",
+            f"  {cond_move}take(move(p));",
+        ]
+        for i in range(5000):
+            lines.append(f"  if (k == {i + 2}) sink({i});")
+        lines.append(f"  {cond_free}free(move(p));")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    def run(name, cond_move, cond_free, *flags):
+        p = tmp_path / f"{name}.yc"
+        p.write_text(make(cond_move, cond_free))
+        return subprocess.run(
+            [str(TCC), "-c", opt, *flags, str(p), "-o", str(tmp_path / f"{name}.o")],
+            capture_output=True,
+            text=True,
+        )
+
+    r_ok = run("ok", "if (k) ", "if (!k) ", "-Wlifetime", "-Werror=lifetime")
+    assert r_ok.returncode == 0, r_ok.stderr
+    assert r_ok.stderr == ""
+
+    r_bad = run("bad", "", "", "-Wlifetime")
+    assert r_bad.returncode != 0
+    assert "'p' is used after it was moved" in r_bad.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_out_param_plain_copy_tracked(tmp_path, opt):
+    """Plain copies of an `out` pointer (`int *q = x;`, `int *q = x + 0;`)
+    keep tracking writes/reads of `*x`, read-only calls do not count as writes,
+    and `&x` escaping warns that the check stopped following `x`."""
+    src = (
+        "#pragma yasc\n"
+        "void sink(int *q);\n"
+        "void inout_sink(inout int *q);\n"
+        "void p_plain(out int *x, int c);\n"
+        "void p_copy(out int *x, int c);\n"
+        "void p_copy_write(out int *x, int c);\n"
+        "void p_copy_plus0(out int *x, int c);\n"
+        "void p_copy_inout(out int *x);\n"
+        "void p_copy_write_ok(out int *x);\n"
+        "int p_copy_read_first(out int *x);\n"
+        "void p_addr(out int *x, int c);\n"
+        "void p_plain(out int *x, int c) { if (c) *x = 1; }\n"
+        "void p_copy(out int *x, int c) { int *q = x; sink(q); if (c) *x = 1; }\n"
+        "void p_copy_write(out int *x, int c) { int *q = x; if (c) *q = 5; }\n"
+        "void p_copy_plus0(out int *x, int c) { int *q = x + 0; if (c) *q = 5; }\n"
+        "void p_copy_inout(out int *x) { int *q = x; inout_sink(q); }\n"
+        "void p_copy_write_ok(out int *x) { int *q = x; *q = 5; }\n"
+        "int p_copy_read_first(out int *x) { int *q = x; return *q; }\n"
+        "void p_addr(out int *x, int c) { int **pp = &x; if (c) **pp = 3; }\n"
+    )
+    p = tmp_path / "out_copy.c"
+    p.write_text(src)
+    r = subprocess.run([str(TCC), "-Wlifetime", "-c", opt, str(p), "-o", str(tmp_path / "out_copy.o")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    for fn in ("p_plain", "p_copy", "p_copy_write", "p_copy_plus0"):
+        assert f"'*x' is not written when '{fn}' returns" in r.stderr
+    assert "'*x' is read before it is written" in r.stderr
+    assert "the lifetime check does not follow 'x'" in r.stderr
+    assert "'p_copy_inout'" not in r.stderr
+    assert "'p_copy_write_ok'" not in r.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_owned_target_of_param_followed(tmp_path, opt):
+    """`*r` of an `inout char *?owned *r` or `out char *?owned *r` parameter
+    is tracked like an owned member at offset 0 of what `r` points at."""
+    src = (
+        "#pragma yasc\n"
+        "char *?owned malloc(unsigned long n);\n"
+        "void free(drop char *?owned p);\n"
+        "void use(char *? p);\n"
+        "void drop_it(inout char *?owned *r);\n"
+        "void use_after(inout char *?owned *r);\n"
+        "void leak(inout char *?owned *r);\n"
+        "void twice(out char *?owned *r);\n"
+        "void ok_inout(inout char *?owned *r);\n"
+        "void ok_out(out char *?owned *r);\n"
+        "void drop_it(inout char *?owned *r) { free(*r); }\n"
+        "void use_after(inout char *?owned *r) { free(*r); use(*r); }\n"
+        "void leak(inout char *?owned *r) { use(*r); *r = nullptr; }\n"
+        "void twice(out char *?owned *r) { *r = malloc(1); *r = malloc(2); }\n"
+        "void ok_inout(inout char *?owned *r) { free(*r); *r = malloc(1); }\n"
+        "void ok_out(out char *?owned *r) { *r = malloc(1); }\n"
+    )
+    p = tmp_path / "owned_target.yc"
+    p.write_text(src)
+    r = subprocess.run([str(TCC), "-Wlifetime", "-c", opt, str(p), "-o", str(tmp_path / "owned_target.o")],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "'*r' is freed when 'drop_it' returns: 'r' still owns it" in r.stderr
+    assert "'*r' is used after it was freed" in r.stderr
+    assert r.stderr.count("'*r' leaks: it still owns memory when it is assigned again") == 2
+    assert "ok_inout" not in r.stderr
+    assert "ok_out" not in r.stderr

@@ -1252,6 +1252,7 @@ static inline int constraint_priority(const char *str)
         case 'r':
         case 'R':
         case 'p':
+        case 'x':
             pr = 3;
             break;
         case 'N':
@@ -1381,6 +1382,7 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
         op->is_memory = 0;
         op->is_rw = 0;
         op->x87_slot = 0;
+        op->xmm_reg = -1;
     }
     for(i=0;i<nb_operands;i++) {
         op = &operands[i];
@@ -1505,6 +1507,17 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
                and pops the outputs; no register is allocated */
             op->x87_slot = c == 't' ? 1 : 2;
             break;
+        case 'x':
+            for (k = 0; k < 16; k++) {
+                if (!is_reg_allocated(ASM_REG_XMM0 + k))
+                    goto xmm_found;
+            }
+            goto try_next;
+        xmm_found:
+            op->is_llong = 0;
+            op->xmm_reg = k;
+            regs_allocated[ASM_REG_XMM0 + k] |= reg_mask;
+            break;
         case 'q':
         case 'Q':
             if (op->reg >= 0) {
@@ -1568,6 +1581,15 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
                         if (!(regs_allocated[reg] & REG_IN_MASK) && !(reserved_regs && reserved_regs[reg]))
                             goto reg_found1;
                     }
+                    /* Every unreserved register is taken: fall back to a
+                       callee-saved register holding a live non-operand value,
+                       which asm_gen_code saves and restores around the asm. */
+                    for(k = 0; k < NB_ASM_ANY_REGS; k++) {
+                        reg = asm_any_regs[k];
+                        if ((reg == TREG_RBX || reg >= TREG_R12) &&
+                            !(regs_allocated[reg] & (REG_IN_MASK | REG_OUT_MASK)))
+                            goto reg_found1;
+                    }
                     goto try_next;
                 reg_found1:
                     regs_allocated[reg] |= REG_IN_MASK;
@@ -1585,6 +1607,7 @@ ST_FUNC void asm_compute_constraints(ASMOperand *operands,
             operands[op->input_index].reg = op->reg;
             operands[op->input_index].is_llong = op->is_llong;
             operands[op->input_index].x87_slot = op->x87_slot;
+            operands[op->input_index].xmm_reg = op->xmm_reg;
         }
     }
 
@@ -1812,6 +1835,26 @@ static void asm_pop(int r)
     g(0x58 + (r & 7));
 }
 
+static void asm_push_xmm(int xmm)
+{
+    /* sub $8, %rsp; movq %xmm, (%rsp) */
+    g(0x48); g(0x83); g(0xec); g(0x08);
+    g(0x66);
+    if (xmm >= 8) g(0x44);
+    g(0x0f); g(0xd6);
+    g(0x04 | ((xmm & 7) << 3)); g(0x24);
+}
+
+static void asm_pop_xmm(int xmm)
+{
+    /* movq (%rsp), %xmm; add $8, %rsp */
+    g(0xf3);
+    if (xmm >= 8) g(0x44);
+    g(0x0f); g(0x7e);
+    g(0x04 | ((xmm & 7) << 3)); g(0x24);
+    g(0x48); g(0x83); g(0xc4); g(0x08);
+}
+
 /* generate prolog and epilog code for asm statement */
 ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
                          int nb_outputs, int is_output,
@@ -1838,6 +1881,68 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
         for(i = 0; i < (int)sizeof(reg_saved); i++)
             if (saved_regset & (1u << reg_saved[i]))
                 asm_push(reg_saved[i]);
+
+        /* xmm inputs: parallel move before GPR operand loads can overwrite
+           their sources, breaking any cycle through the stack */
+        {
+            struct {
+                int dest, src, done;
+                MachineOperand mop;
+            } xloads[MAX_ASM_OPERANDS];
+            int pushed_dest[MAX_ASM_OPERANDS];
+            int nb_xloads = 0, nb_pushed = 0;
+
+            for (i = 0; i < nb_operands; i++) {
+                op = &operands[i];
+                if (op->xmm_reg < 0 || (i < nb_outputs && !op->is_rw))
+                    continue;
+                MachineOperand mop = asm_x87_mop(op->vt);
+                int src_xmm = (mop.kind == MACH_OP_VFP_REG && !mop.needs_deref)
+                              ? mop.u.reg.r0 : -1;
+                if (src_xmm == op->xmm_reg)
+                    continue;
+                xloads[nb_xloads].dest = op->xmm_reg;
+                xloads[nb_xloads].src = src_xmm;
+                xloads[nb_xloads].done = 0;
+                xloads[nb_xloads].mop = mop;
+                nb_xloads++;
+            }
+
+            int xrem = nb_xloads;
+            while (xrem > 0) {
+                int progress = 0;
+                for (int l = 0; l < nb_xloads; l++) {
+                    if (xloads[l].done)
+                        continue;
+                    int blocked = 0;
+                    for (int m = 0; m < nb_xloads && !blocked; m++)
+                        if (m != l && !xloads[m].done && xloads[m].src == xloads[l].dest)
+                            blocked = 1;
+                    if (blocked)
+                        continue;
+                    tcc_gen_xmm_asm_load(xloads[l].dest, &xloads[l].mop);
+                    xloads[l].done = 1;
+                    xrem--;
+                    progress = 1;
+                }
+                if (progress)
+                    continue;
+                int broke = 0;
+                for (int l = 0; l < nb_xloads && !broke; l++) {
+                    if (xloads[l].done || xloads[l].src < 0)
+                        continue;
+                    asm_push_xmm(xloads[l].src);
+                    pushed_dest[nb_pushed++] = xloads[l].dest;
+                    xloads[l].done = 1;
+                    xrem--;
+                    broke = 1;
+                }
+                if (!broke)
+                    tcc_internal_error("cannot sequence inline asm xmm operand loads");
+            }
+            for (int k = nb_pushed - 1; k >= 0; k--)
+                asm_pop_xmm(pushed_dest[k]);
+        }
 
         /* The loads are a parallel move: a destination may still hold
            another operand's source.  Emit a load once no pending load reads
@@ -2071,6 +2176,13 @@ ST_FUNC void asm_gen_code(ASMOperand *operands, int nb_operands,
                 break;
             }
         }
+        for (i = 0; i < nb_outputs; i++) {
+            op = &operands[i];
+            if (op->xmm_reg >= 0) {
+                MachineOperand mop = asm_x87_mop(op->vt);
+                tcc_gen_xmm_asm_store(op->xmm_reg, &mop);
+            }
+        }
         for(i = (int)sizeof(reg_saved) - 1; i >= 0; i--)
             if (saved_regset & (1u << reg_saved[i]))
                 asm_pop(reg_saved[i]);
@@ -2087,8 +2199,13 @@ ST_FUNC void asm_clobber(uint8_t *clobber_regs, const char *str)
         !strcmp(str, "cc") ||
         !strcmp(str, "flags"))
         return;
-    if (str[0] == 'x' && !strncmp(str, "xmm", 3))
+    if (str[0] == 'x' && !strncmp(str, "xmm", 3)) {
+        char *end = NULL;
+        long idx = strtol(str + 3, &end, 10);
+        if (end != str + 3 && *end == '\0' && idx >= 0 && idx < 16)
+            clobber_regs[ASM_REG_XMM0 + idx] = 1;
         return; /* the IR keeps no value in an xmm register across an asm */
+    }
     if (!strcmp(str, "st")) {
         clobber_regs[ASM_REG_ST0] = 1;
         return;

@@ -2166,6 +2166,7 @@ typedef struct ASMOperand
   int addr_read;    /* IR: a memory output addressed through a register; its
                        ASM_INPUT marker keeps that address live (tccasm.c) */
   int x87_slot;     /* x86_64: 1 = st(0) ("t"), 2 = st(1) ("u"); 0 none */
+  int xmm_reg;      /* x86_64: xmm register 0..15 ("x"), -1 if none */
   int vfp_reg;      /* ARM: VFP register ('t' s0..s31 or 'w' d0..d15), -1 if none */
   uint8_t vfp_double; /* ARM: 1 for 'w' (dN), 0 for 't' (sN) */
 } ASMOperand;
@@ -5782,6 +5783,8 @@ void tcc_gen_mach_load_to_reg(int dest_reg, const MachineOperand *op);
  * st(0) into an operand (NULL: drop it) */
 void tcc_gen_x87_asm_push(const MachineOperand *op);
 void tcc_gen_x87_asm_pop(const MachineOperand *op);
+void tcc_gen_xmm_asm_load(int xmm, const MachineOperand *op);
+void tcc_gen_xmm_asm_store(int xmm, const MachineOperand *op);
 #endif
 void tcc_gen_mach_store_from_reg(int src_reg, const MachineOperand *op);
 

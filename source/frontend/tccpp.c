@@ -5493,13 +5493,14 @@ static int pragma_parse(TCCState *s1)
      * like #pragma pack; and once a file says it, a saved body starts with the
      * state it was saved under (skip_or_save_block): -O1 parses function
      * bodies at the end of the file. */
-    next();
+    /* #pragma STDC ... directives are not macro-expanded (C11 6.10.6). */
+    next_nomacro();
     if (tok < TOK_IDENT || strcmp(get_tok_str(tok, NULL), "FP_CONTRACT"))
     {
       tcc_warning_c(warn_all)("#pragma STDC %s ignored", get_tok_str(tok, &tokc));
       return 0;
     }
-    next();
+    next_nomacro();
     const char *w = tok >= TOK_IDENT ? get_tok_str(tok, NULL) : "";
     int v = !strcmp(w, "ON") ? 1 : !strcmp(w, "OFF") ? 0 : !strcmp(w, "DEFAULT") ? 2 : -1;
     if (v < 0)
@@ -9110,9 +9111,11 @@ static void pp_run_pragma_text(TCCState *s1, const char *text, int len)
   const int saved_parse_flags = parse_flags;
   const int *saved_macro_ptr = macro_ptr;
   TokenString *saved_macro_stack = macro_stack;
+  TokenString saved_tokstr_buf = tokstr_buf;
 
   macro_ptr = NULL;
   macro_stack = NULL;
+  tok_str_new(&tokstr_buf);
   parse_flags = PARSE_FLAG_PREPROCESS | PARSE_FLAG_TOK_NUM | PARSE_FLAG_TOK_STR | PARSE_FLAG_LINEFEED;
   /* the buffer's open and close set the dialect to the file's: inside a
      regular-C macro's expansion it is not (the markers), so it is kept --
@@ -9125,7 +9128,12 @@ static void pp_run_pragma_text(TCCState *s1, const char *text, int len)
   tok_flags = 0;
   s1->yasc = saved_yasc;
   pragma_parse(s1);
+  while (macro_stack)
+    end_macro();
   tcc_close(); /* also restores tok_flags */
+  if (tokstr_buf.allocated_len > 0)
+    tok_str_free_str(tokstr_buf.data.str);
+  tokstr_buf = saved_tokstr_buf;
   s1->yasc = pp_yasc_pragma_set >= 0 ? pp_yasc_pragma_set : saved_yasc;
   macro_ptr = saved_macro_ptr;
   macro_stack = saved_macro_stack;

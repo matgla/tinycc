@@ -250,18 +250,18 @@
 
 **Open.**  nothing
 
-## `set_or_update_global_sym`
+## `provide_global_sym`
 
-- hash: 3f4db8029b
+- hash: 933c1d2948
 - status: draft
-- report: link-without-script-boundary-symbols-end-bss-start.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, card reworked 2026-12-10
 - kind: fact
 
-**Says.**  Sets symbol NAME as an absolute symbol with VALUE, or overwrites the value of an already defined one.
+**Says.**  Defines NAME as an absolute symbol with VALUE where nobody defined it; a definition (`.set` included) stays.
 
 **Needs.**  
-1. A symbol defined by input or script must not be overwritten (the report's missing condition).
+1. A symbol defined by input or script must not be overwritten.
 2. Value 0 stays defined.
 
 **Checked by.**  
@@ -412,7 +412,7 @@
 
 **Checked by.**
 1. `ld_export_standard_symbols:1122-1156`.
-2. NOTHING: `set_or_update_global_sym` (`source/obj/tccelf_ld.c:1087-1103`) overwrites existing non-`SHN_UNDEF` definitions (`link-without-script-boundary-symbols-end-bss-start.md`).
+2. FIXED: `provide_global_sym` keeps existing non-`SHN_UNDEF` definitions.
 3. NOTHING: `bind_exe_dynsyms` (`source/obj/tccelf_output.c:1426`) runs before `ld_export_standard_symbols` (`1522`), rejecting `end`/`__bss_start` references (`link-without-script-boundary-symbols-end-bss-start.md`).
 
 **Tried.**  `out/dyn2.c` (`36 of 36` lines ran) and `out/dyn4_empty_data.c` (empty `.data`/`.bss`) both judged `same`.
