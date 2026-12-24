@@ -361,6 +361,13 @@ void tcc_sys_mark_file(TCCState *s1, const char *filename, int line)
   (void)line;
 }
 
+void tcc_sys_unmark_file(TCCState *s1, const char *filename, int line)
+{
+  (void)s1;
+  (void)filename;
+  (void)line;
+}
+
 int tcc_sys_file(TCCState *s1, const char *filename, int line)
 {
   (void)s1;
