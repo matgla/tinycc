@@ -1621,7 +1621,7 @@ static const uint8_t *ft_carry_end; /* where the old buffer ended */
 static unsigned ft_refills;
 /* a fall-through comment's blanks reached the end of the buffer: the label
    may be at the start of the next one */
-static unsigned char ft_pending, ft_partial_len;
+static unsigned char ft_pending, ft_partial_len, ft_in_comment;
 static uint8_t ft_partial[8]; /* the start of `case` / `default` it ended in */
 static int ft_label_after(const uint8_t *q, const uint8_t *e, int *lines);
 
@@ -1691,7 +1691,66 @@ static int handle_eob(void)
       /* the label after a fall-through comment the last buffer ended in */
       int lines = 0;
       ft_pending = 0;
-      if (ft_partial_len)
+      if (ft_in_comment)
+      {
+        const uint8_t *q = bf->buffer, *e = bf->buf_end;
+        unsigned char kind = ft_in_comment;
+        ft_in_comment = 0;
+        if (kind == 3)
+        {
+          if (q < e && *q == '*')
+          {
+            kind = 1;
+            q++;
+          }
+          else if (q < e && *q == '/')
+          {
+            kind = 2;
+            q++;
+          }
+          else
+            q = e; /* lone '/' followed by something else: not a label */
+        }
+        if (kind == 1 || kind == 4)
+        {
+          if (kind == 4 && q < e && *q == '/')
+            q++;
+          else
+          {
+            for (; q + 1 < e && !(q[0] == '*' && q[1] == '/'); q++)
+              lines += *q == '\n';
+            if (q + 1 >= e)
+            {
+              ft_in_comment = (q < e && *q == '*') ? 4 : 1;
+              if (bf->fd >= 0)
+                ft_pending = 1;
+              q = e;
+            }
+            else
+              q += 2;
+          }
+        }
+        else if (kind == 2)
+        {
+          while (q < e && *q != '\n')
+            q++;
+          if (q >= e)
+          {
+            ft_in_comment = 2;
+            if (bf->fd >= 0)
+              ft_pending = 1;
+          }
+        }
+        if (!ft_pending && q < e)
+        {
+          int r = ft_label_after(q, e, &lines);
+          if (r > 0)
+            tcc_diag_first(tcc_state, bf->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);
+          else if (r < 0 && bf->fd >= 0)
+            ft_pending = 1;
+        }
+      }
+      else if (ft_partial_len)
       {
         /* `ca` + `se ...`: the word across the two buffers */
         uint8_t w[24];
@@ -1702,6 +1761,7 @@ static int handle_eob(void)
         if (ft_label_after(w, w + ft_partial_len + n + 1, &lines) > 0)
           tcc_diag_first(tcc_state, bf->line_num, DIAG_KEY_FALLTHROUGH_COMMENT);
         ft_partial_len = 0;
+  ft_in_comment = 0;
       }
       else
       {
@@ -2008,14 +2068,27 @@ static int ft_label_after(const uint8_t *q, const uint8_t *e, int *lines)
       for (q += 2; q + 1 < e && !(q[0] == '*' && q[1] == '/'); q++)
         *lines += *q == '\n';
       if (q + 1 >= e)
-        return 0;
+      {
+        ft_in_comment = (q < e && *q == '*') ? 4 : 1;
+        return -1;
+      }
       q++;
     }
     else if (*q == '/' && q + 1 < e && q[1] == '/')
     {
       while (q < e && *q != '\n')
         q++;
+      if (q >= e)
+      {
+        ft_in_comment = 2;
+        return -1;
+      }
       q--;
+    }
+    else if (*q == '/' && q + 1 == e)
+    {
+      ft_in_comment = 3;
+      return -1;
     }
     else if (!(*q == ' ' || *q == '\t' || *q == '\r' || *q == '\f' || *q == '\v'))
       break;
@@ -2044,6 +2117,7 @@ static void fallthrough_comment(const uint8_t *text, const uint8_t *text_end, co
   if (!fallthrough_comment_text(text, text_end))
     return;
   ft_partial_len = 0;
+  ft_in_comment = 0;
   r = ft_label_after(q, file->buf_end, &lines);
   if (r > 0)
     tcc_diag_first(tcc_state, file->line_num + lines, DIAG_KEY_FALLTHROUGH_COMMENT);

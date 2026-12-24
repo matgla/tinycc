@@ -1666,8 +1666,8 @@ static void asm_parse_directive(TCCState *s1, int global)
           CValue bcv;
           int bt;
           tok_get(&bt, &bp, &bcv);
-          if (bt == TOK_LINENUM)
-            continue;
+          while (bt == TOK_LINENUM)
+            tok_get(&bt, &bp, &bcv);
           if (bt == TOK_EOF)
           {
             tok_str_add2(expanded, '\\', &cv);
@@ -2781,8 +2781,8 @@ static int tcc_assemble_internal(TCCState *s1, int do_preprocess, int global)
               CValue bcv;
               int bt;
               tok_get(&bt, &body_ptr, &bcv);
-              if (bt == TOK_LINENUM)
-                continue;
+              while (bt == TOK_LINENUM)
+                tok_get(&bt, &body_ptr, &bcv);
               if (bt == TOK_EOF)
               {
                 ASM_EMIT('\\', &cv, 0);

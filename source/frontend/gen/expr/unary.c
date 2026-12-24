@@ -1452,6 +1452,20 @@ ST_FUNC HOT void unary(void)
        complex alike (0 - z with an int zero gave _Complex int). */
     if (vtop->type.t & VT_COMPLEX)
       gen_complex_negate();
+    else if ((vtop->type.t & VT_VECTOR) && vtop->type.ref &&
+             (is_float(vtop->type.ref->type.t) ||
+              (vtop->type.ref->type.t & VT_BTYPE) == VT_HALF ||
+              (vtop->type.ref->type.t & VT_BTYPE) == VT_BF16))
+    {
+      gen_vec_fneg();
+    }
+    else if ((vtop->type.t & VT_BTYPE) == VT_HALF || (vtop->type.t & VT_BTYPE) == VT_BF16)
+    {
+      CType orig = vtop->type;
+      gen_cast_s(VT_FLOAT);
+      gen_opif(TOK_NEG);
+      gen_cast(&orig);
+    }
     else if (is_float(vtop->type.t))
     {
       gen_opif(TOK_NEG);
@@ -1492,7 +1506,18 @@ ST_FUNC HOT void unary(void)
     /* A complex operand keeps its own complex type: 0 + z would convert a
        narrow integer complex to _Complex int (floating complex is already a
        no-op here, as 0 + z would also turn -0.0 into +0.0). */
-    if (!(vtop->type.t & VT_COMPLEX) && !is_float(vtop->type.t))
+    if ((vtop->type.t & VT_VECTOR) && vtop->type.ref &&
+        (is_float(vtop->type.ref->type.t) ||
+         (vtop->type.ref->type.t & VT_BTYPE) == VT_HALF ||
+         (vtop->type.ref->type.t & VT_BTYPE) == VT_BF16))
+    {
+      vtop->type.t &= ~(VT_CONSTANT | VT_VOLATILE);
+      vtop->not_lvalue = 1;
+    }
+    else if (!(vtop->type.t & VT_COMPLEX) &&
+             !is_float(vtop->type.t) &&
+             (vtop->type.t & VT_BTYPE) != VT_HALF &&
+             (vtop->type.t & VT_BTYPE) != VT_BF16)
     {
       vpushi_of_type(&vtop->type, 0);
       gen_op('+');

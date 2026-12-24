@@ -437,8 +437,12 @@ static void parse_operand(TCCState *s1, Operand *op)
             if (op->e.v == (uint16_t)op->e.v)
                 op->type |= OP_IM16;
 #ifdef TCC_TARGET_X86_64
-            if (op->e.v != (int32_t)op->e.v && op->e.v != (uint32_t)op->e.v)
-                op->type = OP_IM64;
+            if (op->e.v != (int32_t)op->e.v) {
+                if (op->e.v != (uint32_t)op->e.v)
+                    op->type = OP_IM64;
+                else
+                    op->type |= OP_IM64;
+            }
 #endif
         }
     } else {
@@ -814,7 +818,7 @@ again:
 	/* Special case for moves.  Selecting the IM64->REG64 form
 	   should only be done if we really have an >32bit imm64, and that
 	   is hardcoded.  Ignore it here.  */
-	if (pa->opcode == 0xb0 && ops[0].type != OP_IM64
+	if (pa->opcode == 0xb0 && !(ops[0].type & OP_IM64)
 	    && (ops[1].type & OP_REG) == OP_REG64
 	    && !(pa->instr_type & OPC_0F))
 	    continue;
@@ -854,6 +858,14 @@ again:
 	    op_type[i] = v;
             if ((ops[i].type & v) == 0)
                 goto next;
+#ifdef TCC_TARGET_X86_64
+            /* An immediate in [2^31, 2^32) cannot be encoded as a sign-extended
+               imm32 for a 64-bit operand (movq uses movabs instead). */
+            if ((s == 3 || (pa->instr_type & OPC_48))
+                && (ops[i].type & OP_IM64) && !(v & OP_IM64)
+                && !ops[i].e.sym && ops[i].e.v != (int32_t)ops[i].e.v)
+                goto next;
+#endif
 	    alltypes |= ops[i].type;
         }
         (void)alltypes; /* maybe unused */

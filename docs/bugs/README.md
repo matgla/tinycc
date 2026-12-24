@@ -81,7 +81,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [A bad escape in a `.macro` body string is diagnosed where the macro is invoked, not where the body is written](asm-macro-body-string-bad-escape-diagnosed-at-invocation.md) (every level (integrated assembler; diagnostics))
 - [`"a" L"b"` (narrow piece first) is rejected with "unhandled string literal merging"](narrow-first-wide-concat-rejected.md) (every level)
 - [TCC_IR_SAVE writes two same-named block-scope statics as one object (static int c; twice)](tir-save-merges-same-named-statics.md) (debug tool (TCC_IR_SAVE), every level)
-- [Unary - / + on a float vector or _Float16 is computed as 0 - x / 0 + x: signed zero is lost](neg-plus-float-vector-half-lose-signed-zero.md) (every level)
 - [yasc cast<bits(T)> of a bit-field stores only the field's bits into the temporary and reads a whole T (stale stack)](yasc-bits-cast-of-bitfield-reads-stale-bytes.md) (-O0 and -O1 (bf.c), every level (fl.c))
 - [yasc cast<enum(E)> accepts an unsigned value (~0u, ~0ull) that only wraps to a negative enumerator](yasc-enum-cast-check-unsigned-matches-negative-enumerator.md) (every level)
 - [yasc: `return c ? a : b;` of two errors in a `!T` function is a normal exit with the error number as the value](yasc-ternary-of-errors-returned-as-success.md) (every level)
@@ -103,7 +102,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [-ffortify at -O0: a call of the program's own `sprintf`, defined after the call, is rewritten to __tcc_sprintf_chk and aborts](fortify-own-sprintf-defined-after-call-fortified.md) (-O0 only)
 - [A static named only by a yasc default argument is dropped by -fdrop-unused-statics: undefined symbol at -O1 and up](yasc-default-arg-static-target-pruned.md) (-O1 up)
-- [-Wimplicit-fallthrough: a second comment cut by the 8192-byte I/O buffer end loses the fall-through mark (false warning)](ft-label-after-split-comment-at-buffer-end.md) (every level (-O0 included; preprocessor))
 - [In a struct with a VLA member, every bit-field adds a whole storage unit to the runtime member offsets and sizeof](vla-struct-bitfields-each-add-a-unit-at-runtime.md) (every level)
 - [-Wtautological-compare misses `n + __real__ z == n + __real__ z` (a __real__/__imag__/__extension__ operand after a binary operator)](self-comparison-missed-after-real-imag-extension.md) (every level (front end))
 - [`int (*q)m`: row-size slot read but never written in frontend IR; pointer-to-VLA parameter miscompiles at -O0 (func_vla_arg / func_vla_arg_code)](vla-pointer-param-row-size-slot-never-written.md) (-O2, clang ASan+UBSan (correct)
@@ -125,7 +123,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [yasc: `(* __attribute__((x)) name)` is named `__attribute__`, so an umbrella re-exporting name drops it from its C header](yasc-paren-declared-returns-attribute-keyword.md) (every level (header text))
 - [yasc: `?` of a nullable pointer typedef in a `constexpr if` arm leaks into the module's C header](yasc-cif-typedef-nullable-pointer-in-c-header.md) (every level)
 - [A GNU union cast's lvalue is a temp slot the next union cast in the same expression reuses: the first result is overwritten](unary-union-cast-temp-slot-reuse-overwrites-live-result.md) (-O0)
-- [x86_64 inline asm: `movq $0xffffffff, %reg` loads -1 (immediate in 2^31,2^32) stays IM32, sign-extended)](x86-asm-imm-u32-range-sign-extended-in-64bit-op.md) (every level)
 - [goto to a grandparent's __label__ from a doubly nested function is rejected: "label used but not defined"](nested-goto-from-depth2-nested-fn-label-undefined.md) (every level)
 
 - [-Wdangling-pointer: a pointer to a block-scope scalar used after its block is not reported](dangling-block-scope-scalar-not-checked.md) (every level)
@@ -162,7 +159,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 - [`__typeof__(A)` of an `aligned(N)` typedef loses the alignment](typeof-typedef-loses-alignment.md) (every level)
 - [yasc: `!T` is silently `!T`, and `!T` is silently `T`](yasc-errunion-slice-prefixes-drop-each-other.md) (every level (front end, accepts invalid))
 - [`.ifc` and `.ifnc` are refused: their string comparison is not evaluated, only their nesting is counted](asm-ifc-ifnc-string-comparison-not-evaluated.md) (every level)
-- [A `\arg` at the start of a `.macro` body line is not substituted](asm-macro-arg-at-line-start-not-substituted.md) (every level)
 - [A comment after a yasc word/attribute alias that says `alias NAME` replaces the alias's target](yasc-alias-comment-read-as-target.md) (every level)
 - [A yasc `alias` that drops the target's `?` is accepted, and importers dereference the null result unchecked](yasc-alias-drops-nullability-for-importers.md) (every level (missing diagnostic))
 - [The C header macro of an alias of an `__asm__`-named function calls the linker name, which C does not declare](yasc-alias-c-header-calls-asm-label.md) (front end)
