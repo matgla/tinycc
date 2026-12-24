@@ -51,6 +51,70 @@ static int str_run_width(void)
   return width;
 }
 
+/* Append the current string literal token to `initstr`, for an array of
+ * elements of SIZE1 bytes; returns its length without the terminator.  Out of
+ * line: decl_initializer is on the recursive parse path. */
+static __attribute__((noinline)) int str_piece_append(int size1)
+{
+  int len = 0;
+  if (literal_width(tok) == size1)
+  {
+    len += tokc.str.size / literal_width(tok) - 1;
+    cstr_cat(&initstr, tokc.str.data, tokc.str.size);
+  }
+  else if (size1 == 2 && tok == TOK_STR)
+  {
+    const unsigned char *np = (const unsigned char *)tokc.str.data;
+    len += tokc.str.size - 1;
+    for (int z = 0; z < tokc.str.size; z++)
+    {
+      const uint16_t u = np[z];
+      cstr_cat(&initstr, (const char *)&u, 2);
+    }
+  }
+  else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
+  {
+    /* Mixing a narrow piece into a wide initializer (C permits e.g.
+     * `L"a" "é"`): decode UTF-8 multibyte characters to nwchar_t
+     * elements instead of widening each byte separately. */
+    const unsigned char *np = (const unsigned char *)tokc.str.data;
+    int z = 0;
+    while (z < tokc.str.size)
+    {
+      unsigned int cp = np[z];
+      if (cp >= 0xc2 && cp <= 0xdf && z + 1 < tokc.str.size && (np[z + 1] & 0xc0) == 0x80)
+      {
+        cp = ((cp & 0x1f) << 6) | (np[z + 1] & 0x3f);
+        z += 2;
+      }
+      else if (cp >= 0xe0 && cp <= 0xef && z + 2 < tokc.str.size &&
+               (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80)
+      {
+        cp = ((cp & 0x0f) << 12) | ((np[z + 1] & 0x3f) << 6) | (np[z + 2] & 0x3f);
+        z += 3;
+      }
+      else if (cp >= 0xf0 && cp <= 0xf4 && z + 3 < tokc.str.size &&
+               (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80 && (np[z + 3] & 0xc0) == 0x80)
+      {
+        cp = ((cp & 0x07) << 18) | ((np[z + 1] & 0x3f) << 12) |
+             ((np[z + 2] & 0x3f) << 6) | (np[z + 3] & 0x3f);
+        z += 4;
+      }
+      else
+        z++;
+      cstr_wccat(&initstr, (nwchar_t)cp);
+      len++;
+    }
+    len--; /* exclude trailing NUL */
+  }
+  else
+  {
+    /* A wide piece in a narrow (char) array is not representable. */
+    tcc_error("unhandled string literal merging");
+  }
+  return len;
+}
+
 /* 't' contains the type and storage info. 'c' is the offset of the
    object in section 'sec'. If 'sec' is NULL, it means stack based
    allocation. 'flags & DIF_FIRST' is true if array '{' must be read (multi
@@ -134,64 +198,9 @@ void decl_initializer(init_params *p, CType *type, unsigned long c, int flags, i
         tcc_error("unhandled string literal merging");
       while (TOK_IS_STR(tok))
       {
-        const int tok_width = literal_width(tok);
         if (initstr.size)
           initstr.size -= size1;
-        if (tok_width == size1)
-        {
-          len += tokc.str.size / tok_width - 1;
-          cstr_cat(&initstr, tokc.str.data, tokc.str.size);
-        }
-        else if (size1 == 2 && tok == TOK_STR)
-        {
-          const unsigned char *np = (const unsigned char *)tokc.str.data;
-          len += tokc.str.size - 1;
-          for (int z = 0; z < tokc.str.size; z++)
-          {
-            const uint16_t u = np[z];
-            cstr_cat(&initstr, (const char *)&u, 2);
-          }
-        }
-        else if (size1 == (int)sizeof(nwchar_t) && tok == TOK_STR)
-        {
-          /* Mixing a narrow piece into a wide initializer (C permits e.g.
-           * `L"a" "é"`): decode UTF-8 multibyte characters to nwchar_t
-           * elements instead of widening each byte separately. */
-          const unsigned char *np = (const unsigned char *)tokc.str.data;
-          int z = 0;
-          while (z < tokc.str.size)
-          {
-            unsigned int cp = np[z];
-            if (cp >= 0xc2 && cp <= 0xdf && z + 1 < tokc.str.size && (np[z + 1] & 0xc0) == 0x80)
-            {
-              cp = ((cp & 0x1f) << 6) | (np[z + 1] & 0x3f);
-              z += 2;
-            }
-            else if (cp >= 0xe0 && cp <= 0xef && z + 2 < tokc.str.size &&
-                     (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80)
-            {
-              cp = ((cp & 0x0f) << 12) | ((np[z + 1] & 0x3f) << 6) | (np[z + 2] & 0x3f);
-              z += 3;
-            }
-            else if (cp >= 0xf0 && cp <= 0xf4 && z + 3 < tokc.str.size &&
-                     (np[z + 1] & 0xc0) == 0x80 && (np[z + 2] & 0xc0) == 0x80 && (np[z + 3] & 0xc0) == 0x80)
-            {
-              cp = ((cp & 0x07) << 18) | ((np[z + 1] & 0x3f) << 12) |
-                   ((np[z + 2] & 0x3f) << 6) | (np[z + 3] & 0x3f);
-              z += 4;
-            }
-            else
-              z++;
-            cstr_wccat(&initstr, (nwchar_t)cp);
-            len++;
-          }
-          len--; /* exclude trailing NUL */
-        }
-        else
-        {
-          /* A wide piece in a narrow (char) array is not representable. */
-          tcc_error("unhandled string literal merging");
-        }
+        len += str_piece_append(size1);
         next();
       }
       if (tok != ')' && tok != '}' && tok != ',' && tok != ';' && tok != TOK_EOF)

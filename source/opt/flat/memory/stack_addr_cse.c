@@ -22,6 +22,7 @@
 
 #include "ir.h"
 #include "opt.h"
+#include "opt_utils.h"
 
 
 

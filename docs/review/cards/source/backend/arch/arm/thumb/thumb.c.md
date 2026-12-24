@@ -451,11 +451,12 @@
 
 - hash: b84b0a0fe7
 - status: draft
-- report: docs/plans/thumb1_baseline_target.md
+- report: none
 - by: Sonnet 5.5 (Claude Code), verified by claude-opus-5-5, 2026-12-11
 - kind: reports
 
 **Says.**  Turns an `-march=BASE[+ext...]` string into a thop_feat set: the base profile from a six-entry table, then each `+ext` ORed in. NULL gives armv8-m.main. An unknown base is an error. An unknown extension is a warning.
+The t32-less profiles are accepted but not implemented: docs/plans/thumb1_baseline_target.md.
 
 **Needs.**
 1. The base name matches exactly (whole name, not a prefix), and an unknown one is an error.
