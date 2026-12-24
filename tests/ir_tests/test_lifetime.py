@@ -1359,3 +1359,44 @@ def test_member_nonnull_survives_inlined_recheck(tmp_path, opt):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "may be null" not in r.stderr
+
+
+@pytest.mark.parametrize("opt", LEVELS)
+def test_context_budget_drops_may_findings(tmp_path, opt):
+    """When a large function exceeds LT_CTX_TOTAL / LT_CTX_BUDGET and drops
+    path-condition tracking to one context, 'may' findings that depend on
+    correlated conditions are suppressed while definite errors stay."""
+    def make(cond_move, cond_free):
+        lines = [
+            "#pragma yasc",
+            "void take(void *owned p);",
+            "void free(drop void *?owned p);",
+            "void *owned alloc(void);",
+            "void sink(int x);",
+            "void f(int k);",
+            "void f(int k) {",
+            "  void *owned p = alloc();",
+            f"  {cond_move}take(move(p));",
+        ]
+        for i in range(5000):
+            lines.append(f"  if (k == {i + 2}) sink({i});")
+        lines.append(f"  {cond_free}free(move(p));")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    def run(name, cond_move, cond_free, *flags):
+        p = tmp_path / f"{name}.yc"
+        p.write_text(make(cond_move, cond_free))
+        return subprocess.run(
+            [str(TCC), "-c", opt, *flags, str(p), "-o", str(tmp_path / f"{name}.o")],
+            capture_output=True,
+            text=True,
+        )
+
+    r_ok = run("ok", "if (k) ", "if (!k) ", "-Wlifetime", "-Werror=lifetime")
+    assert r_ok.returncode == 0, r_ok.stderr
+    assert r_ok.stderr == ""
+
+    r_bad = run("bad", "", "", "-Wlifetime")
+    assert r_bad.returncode != 0
+    assert "'p' is used after it was moved" in r_bad.stderr

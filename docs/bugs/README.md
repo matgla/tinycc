@@ -44,7 +44,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [-Wlifetime: `*r` of `inout char *?owned *r` is not followed](yasc-owned-target-of-parameter-not-followed.md) (double frees accepted)
 - [-Wlifetime: a view stored in a local struct's member does not borrow from the owner](borrow-into-local-struct-member.md) (false negative)
 - [-Wlifetime: use after a `drop` call says "freed" at -O0 and "moved" at -O1 and up (static inline callee)](inline-drop-message-differs.md) (message differs by -O)
-- [-Wlifetime: a correct function with correlated conditions gets "may be used after it was moved" once it has ~4100 blocks](lifetime-context-budget-false-positive.md) (false positive)
 - [-Wlifetime: owned members of local structs beyond the 64th in a function are silently not checked](lifetime-owned-member-slots-cap-64.md) (false negative)
 - [-Wlifetime slot check: a local's address copied to a variable or stored: not followed, and not said](slot-address-to-variable-unfollowed.md) (false negative)
 - [`_Thread_local` / `thread_local` is not implemented](thread-local-not-implemented.md) (rejects correct code)

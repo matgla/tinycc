@@ -1816,6 +1816,7 @@ typedef struct LtCtx
   int32_t *vdeep;     /* the same for a local variable (by its vreg position, [nvdeep]), once
                          given such a value on any path */
   int nvdeep;
+  int ctx_dropped; /* 1: predicates exist, but context budget dropped ctxmax to 1 */
   int unnamed_lines[8]; /* the last lines a value with no name was reported at: once per line */
   int nunnamed;
   /* a call whose result borrows from an argument (`borrows(s)`): the owned
@@ -3311,7 +3312,7 @@ static void lt_brow_use(LtCtx *c, int r, const char *name, int silent, int line)
     if (e[j] & LT_MOVED)
     {
       int o = c->brow_own[r * LT_MAX_BOWN + j];
-      if (!silent && c->report)
+      if (!silent && c->report && !(c->ctx_dropped && (e[j] & LT_OWNBITS) != LT_MOVED))
       {
         tcc_warning_c(warn_lifetime)("%i:'%s' %s used after '%s', which it %s from, was %s", line, name,
                                      (e[j] & LT_OWNBITS) == LT_MOVED ? "is" : "may be", lt_name(c, o),
@@ -3372,7 +3373,7 @@ static void lt_use(LtCtx *c, int v, int line)
   {
     /* a borrowing pointer whose owner was moved or freed */
     int o = c->borrow[v];
-    if (!lt_silent(c, v) && o >= 0)
+    if (!lt_silent(c, v) && o >= 0 && !(c->ctx_dropped && (st & (LT_OWN | LT_UNINIT))))
     {
       tcc_warning_c(warn_lifetime)("%i:'%s' %s used after '%s', which it borrows from, was %s", line, lt_name(c, v),
                                    (st & (LT_OWN | LT_UNINIT)) ? "may be" : "is", lt_name(c, o),
@@ -3382,7 +3383,7 @@ static void lt_use(LtCtx *c, int v, int line)
     c->cur[v] = (c->cur[v] & ~LT_OWNBITS) | LT_UNINIT;
     return;
   }
-  if (!lt_silent(c, v))
+  if (!lt_silent(c, v) && !(c->ctx_dropped && st != LT_MOVED))
   {
     tcc_warning_c(warn_lifetime)("%i:'%s' %s used after it was %s", line, lt_name(c, v),
                                  st == LT_MOVED ? "is" : "may be", c->move_drop[v] ? lt_freed(c, v) : "moved");
@@ -3413,7 +3414,7 @@ static void lt_owner_gone(LtCtx *c, int o)
 static void lt_move(LtCtx *c, int v, int drop, int line)
 {
   uint8_t st = c->cur[v] & LT_OWNBITS;
-  if ((st & LT_MOVED) && !lt_silent(c, v))
+  if ((st & LT_MOVED) && !lt_silent(c, v) && !(c->ctx_dropped && st != LT_MOVED))
   {
     if (drop && c->move_drop[v])
       tcc_warning_c(warn_lifetime)("%i:'%s' %s %s twice", line, lt_name(c, v), st == LT_MOVED ? "is" : "may be",
@@ -3435,6 +3436,8 @@ static void lt_leak(LtCtx *c, int v, int line, const char *where)
   uint8_t st = c->cur[v] & LT_OWNBITS;
   /* a member's memory belongs to its struct: it leaks with it, if at all */
   if (!lt_owned(c, v) || !(st & LT_OWN) || lt_silent(c, v) || v >= c->nvars || c->ir->lt_vars[v].no_leak)
+    return;
+  if (c->ctx_dropped && st != LT_OWN)
     return;
   tcc_warning_c(warn_lifetime)("%i:'%s' leaks: it %s %s %s", line, lt_name(c, v),
                                st == LT_OWN ? "still owns" : "may still own",
@@ -3478,7 +3481,7 @@ static void lt_path_overwrite(LtCtx *c, int k, int line)
     return;
   if (st & LT_UNINIT)
     st = (st & ~LT_UNINIT) | LT_OWN;
-  if (!(st & LT_OWN))
+  if (!(st & LT_OWN) || (c->ctx_dropped && st != LT_OWN))
     return;
   tcc_warning_c(warn_lifetime)("%i:'%s' leaks: it %s %s when it is assigned again", line, lt_name(c, k),
                                st == LT_OWN ? "still owns" : "may still own",
@@ -5591,7 +5594,7 @@ static void lt_exit(LtCtx *c, int at_end, int line)
       if (c->report && c->io)
         c->io[v] |= ((w & LT_W_NO) ? LT_IO_EXIT : 0) | ((w & LT_W_YES) ? LT_IO_EXITW : 0);
     }
-    else if (lt_out(c, v) && (w & LT_W_NO) && !lt_silent(c, v))
+    else if (lt_out(c, v) && (w & LT_W_NO) && !lt_silent(c, v) && !(c->ctx_dropped && w != LT_W_NO))
       tcc_warning_c(warn_lifetime)("%i:'*%s' %s written when '%s' returns", line, lt_name(c, v),
                                    w == LT_W_NO ? "is not" : "may not be", funcname);
   }
@@ -7504,6 +7507,7 @@ void tcc_ir_lifetime_check(TCCIRState *ir, Sym *func)
     if (ctxmax < 2)
       ctxmax = 1;
   }
+  c.ctx_dropped = c.npred && ctxmax == 1;
   int nctx = ctxmax;
   uint8_t *cst = tcc_mallocz((size_t)nb * ctxmax * nv + 1);
   uint32_t *ck = tcc_mallocz((size_t)nb * ctxmax * sizeof(uint32_t) + 1);
