@@ -660,6 +660,10 @@ void gfunc_return(CType *func_type)
   }
   else
   {
+#ifdef TCC_TARGET_X86_64
+    if (type_is_half(func_type))
+      x86_half_to_xmm();
+#endif
     // function returns scalar value - ensure it's loaded into a value (not lvalue)
     // This generates proper LOAD IR if vtop is still an lvalue
     if (vtop->r & VT_LVAL)

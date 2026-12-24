@@ -94,6 +94,13 @@ static int x86c_merge(int a, int b)
   return (a == X86C_INT || b == X86C_INT) ? X86C_INT : X86C_SSE;
 }
 
+/* Class SSE: a half's or bf16's 16 bits too */
+int x86_64_type_is_sse(int t)
+{
+  const int bt = t & VT_BTYPE;
+  return is_float(t) || bt == VT_HALF || bt == VT_BF16;
+}
+
 static void x86c_mark(int *cls, int start, int len, int c, int limit)
 {
   for (int e = start / 8; e < 2 && e * 8 < start + len && e * 8 < limit; e++)
@@ -137,7 +144,7 @@ static void x86c_classify(CType *t, int off, int *cls, int limit)
     x86c_mark(cls, off, size, X86C_MEM, limit);
     return;
   }
-  x86c_mark(cls, off, size, is_float(t->t) ? X86C_SSE : X86C_INT, limit);
+  x86c_mark(cls, off, size, x86_64_type_is_sse(t->t) ? X86C_SSE : X86C_INT, limit);
 }
 
 /* A struct or union of at most 16 bytes that SysV passes in registers: the
@@ -266,8 +273,8 @@ ST_FUNC int gfunc_sret(CType *vt, int variadic, CType *ret, int *ret_align, int 
   {
     if ((vt->t & VT_BTYPE) == VT_STRUCT && !x86_64_struct_eightbytes(vt, &sse_mask))
       return 0; /* MEMORY class (an unaligned field) */
-    if ((vt->t & VT_COMPLEX) && is_float(vt->t))
-      sse_mask = 1; /* _Complex float: xmm0 (an integer complex: rax) */
+    if ((vt->t & VT_COMPLEX) && x86_64_type_is_sse(vt->t))
+      sse_mask = 1; /* _Complex float, _Complex _Float16: xmm0 (an integer complex: rax) */
     *ret_align = 8;
     *regsize = 8;
     ret->ref = NULL;

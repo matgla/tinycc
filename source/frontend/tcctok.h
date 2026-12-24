@@ -581,15 +581,22 @@ DEF(TOK___yasc_src_fn, "__yasc_src_fn")
 DEF(TOK___bswapdi3, "__bswapdi3")
 DEF(TOK___bswapsi2, "__bswapsi2")
 /* binary16 conversions (_Float16, __fp16): the libgcc names, the same on Arm */
+/* libgcc's names -- but on x86_64 libgcc's take and return the half in an xmm,
+   and what the compiler calls has its image in a GPR (lib/fp/soft/fp16.c) */
+#ifdef TCC_TARGET_X86_64
+#define HALF_HELPER(name) "__tcc_" name
+#else
+#define HALF_HELPER(name) "__" name
+#endif
 DEF(TOK___gnu_h2f_ieee, "__gnu_h2f_ieee")
 DEF(TOK___gnu_f2h_ieee, "__gnu_f2h_ieee")
-DEF(TOK___truncdfhf2, "__truncdfhf2")
+DEF(TOK___truncdfhf2, HALF_HELPER("truncdfhf2"))
 /* bfloat16 (__bf16) conversions: the libgcc names, the same on Arm */
-DEF(TOK___extendbfsf2, "__extendbfsf2")
-DEF(TOK___truncsfbf2, "__truncsfbf2")
-DEF(TOK___truncdfbf2, "__truncdfbf2")
-DEF(TOK___floatdibf, "__floatdibf")
-DEF(TOK___floatundibf, "__floatundibf")
+DEF(TOK___extendbfsf2, HALF_HELPER("extendbfsf2"))
+DEF(TOK___truncsfbf2, HALF_HELPER("truncsfbf2"))
+DEF(TOK___truncdfbf2, HALF_HELPER("truncdfbf2"))
+DEF(TOK___floatdibf, HALF_HELPER("floatdibf"))
+DEF(TOK___floatundibf, HALF_HELPER("floatundibf"))
 
 #if defined TCC_TARGET_ARM
 #ifdef TCC_ARM_EABI

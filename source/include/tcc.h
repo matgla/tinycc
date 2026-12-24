@@ -5169,6 +5169,7 @@ ST_FUNC int gfunc_sret(CType *vt, int variadic, CType *ret, int *align, int *reg
 ST_FUNC int gfunc_hfa(CType *type, int *base_size);
 #ifdef TCC_TARGET_X86_64
 int x86_64_struct_eightbytes(CType *t, int *sse_mask);
+int x86_64_type_is_sse(int t);
 #endif
 ST_FUNC int gfunc_sret_vfp_words(CType *vt, int variadic);
 ST_FUNC int gfunc_regpair_ret(Sym *fsym);

@@ -305,3 +305,15 @@ _Complex long double __divxc3(long double a, long double b, long double c, long 
   r.p[1] = y;
   return r.z;
 }
+
+/* binary16 / bfloat16, for objects gcc made: a half in an xmm, as a
+ * conversion of the compiler's own passes and returns it (its helpers,
+ * lib/fp/soft/fp16.c and bf16.c, have other names here). */
+float __extendhfsf2(_Float16 h) { return h; }
+_Float16 __truncsfhf2(float f) { return f; }
+_Float16 __truncdfhf2(double d) { return d; }
+float __extendbfsf2(__bf16 b) { return b; }
+__bf16 __truncsfbf2(float f) { return f; }
+__bf16 __truncdfbf2(double d) { return d; }
+__bf16 __floatdibf(long long s) { return s; }
+__bf16 __floatundibf(unsigned long long u) { return u; }

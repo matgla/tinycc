@@ -441,14 +441,15 @@ static CType sso_uint_type(int size)
   return t;
 }
 
-/* Reinterpret the bits of rvalue vtop as `to` (same size) through a temp
-   slot: the float <-> integer step of a byte-reversed float. */
-static void sso_reinterpret(CType *to)
+/* Reinterpret the (low) bits of rvalue vtop as `to` through a temp
+   slot: the float <-> integer step of a byte-reversed float, and of a half
+   on its way into or out of an xmm. */
+void gen_reinterpret(CType *to)
 {
   int align, vr;
-  const int size = type_size(to, &align);
-  const int tmp = get_temp_local_var(size, align, &vr);
   CType from = vtop->type;
+  const int size = type_size(&from, &align); /* the wider of the two */
+  const int tmp = get_temp_local_var(size, align, &vr);
   vset(&from, VT_LOCAL | VT_LVAL, tmp);
   vtop->vr = vr;
   vswap();
@@ -457,6 +458,40 @@ static void sso_reinterpret(CType *to)
   vset(to, VT_LOCAL | VT_LVAL, tmp);
   vtop->vr = vr;
 }
+
+#ifdef TCC_TARGET_X86_64
+int type_is_half(const CType *t)
+{
+  return (t->t & VT_BTYPE) == VT_HALF || (t->t & VT_BTYPE) == VT_BF16;
+}
+
+/* vtop, a half or a _Complex of halves, is about to be passed or returned in
+   an xmm: the float with those low bits. */
+void x86_half_to_xmm(void)
+{
+  CType type = {VT_FLOAT, NULL}, word = {VT_INT | VT_UNSIGNED, NULL};
+  if (NOEVAL_WANTED)
+  {
+    vpop();
+    vpush(&type);
+    return;
+  }
+  if (vtop->type.t & VT_COMPLEX)
+  {
+    if (vtop->r & VT_LVAL)
+      vtop->type = word;
+  }
+  else
+  {
+    vtop->type.t = VT_SHORT | VT_UNSIGNED | (vtop->type.t & VT_VOLATILE);
+    gen_cast(&word);
+  }
+  if (vtop->type.t == word.t)
+    gv(RC_INT);
+  gen_reinterpret(&type);
+  gv(RC_FLOAT); /* the slot is free again for the next argument */
+}
+#endif
 
 /* vtop is a byte-reversed lvalue: load it as the unsigned integer of its size,
    swap the bytes, and convert the result back to the lvalue's own type. */
@@ -474,7 +509,7 @@ static void sso_load_reversed(void)
   gen_bswap(size);
   type.t &= ~(VT_CONSTANT | VT_VOLATILE);
   if (is_float(type.t))
-    sso_reinterpret(&type);
+    gen_reinterpret(&type);
   else
     gen_cast(&type);
 }
@@ -510,7 +545,7 @@ void sso_store_reversed(void)
     vdup();
   vrott(3); /* value dst value */
   if (is_float(type.t))
-    sso_reinterpret(&utype);
+    gen_reinterpret(&utype);
   gen_bswap(size);
   vtop[-1].type.t = utype.t | (vtop[-1].type.t & VT_VOLATILE);
   vtop[-1].type.ref = NULL;

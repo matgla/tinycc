@@ -4159,9 +4159,25 @@ static void load_partial(int reg, int base, int32_t off, int n)
   }
 }
 
-/* xmm <- the 4 or 8 bytes at [base+off] (movd / movq) */
+/* 16-bit lane K of xmm <- [base+off] */
+static void emit_pinsrw_mem(int x, int base, int32_t off, int k)
+{
+  ob(0x66);
+  rex(0, x, 0, base, 0);
+  ob(0x0F);
+  ob(0xC4);
+  modrm_mem(x, base, off);
+  ob(k);
+}
+
+/* xmm <- the 4 or 8 bytes at [base+off] (movd / movq); 2 or 6 are halves */
 static void load_xmm_mem(int x, int base, int32_t off, int n)
 {
+  if (n == 2)
+  {
+    emit_pinsrw_mem(x, base, off, 0);
+    return;
+  }
   if (n >= 8)
   {
     ob(0xF3);
@@ -4177,6 +4193,8 @@ static void load_xmm_mem(int x, int base, int32_t off, int n)
     ob(0x6E);
   }
   modrm_mem(x, base, off);
+  if (n == 6)
+    emit_pinsrw_mem(x, base, off + 4, 2);
 }
 
 /* [base+off ..] <- the low n (1..8) bytes of reg, writing none past them

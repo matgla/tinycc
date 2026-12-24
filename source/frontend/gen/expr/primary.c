@@ -1404,10 +1404,10 @@ tok_next:
     else if ((type.t & VT_COMPLEX) && va_size <= 16)
       /* a float/double complex in SSE eightbytes, an integer one in GPRs
        * (params.c classes them so) */
-      cls = 3 | (is_float(type.t) ? (va_size > 8 ? 3 : 1) : 0) << 2;
+      cls = 3 | (x86_64_type_is_sse(type.t) ? (va_size > 8 ? 3 : 1) : 0) << 2;
     else if ((type.t & VT_BTYPE) == VT_STRUCT || (type.t & VT_COMPLEX))
       cls = 2;
-    else if (is_float(type.t))
+    else if (x86_64_type_is_sse(type.t))
       cls = 1;
     else
       cls = 0;

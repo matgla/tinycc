@@ -2010,6 +2010,10 @@ static void unary_funcall_body(void)
   {
     ret_nregs = 1;
     saved_scratch->ret.type = s->type;
+#ifdef TCC_TARGET_X86_64
+    if (type_is_half(&s->type))
+      saved_scratch->ret.type = (CType){VT_FLOAT, NULL}; /* its bits, in xmm0 */
+#endif
   }
 
   if (ret_nregs > 0)
@@ -2282,6 +2286,10 @@ static void unary_funcall_body(void)
             ((vtop->type.t & VT_BTYPE) == VT_DOUBLE || (vtop->type.t & VT_BTYPE) == VT_LDOUBLE) &&
             (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
           funcall_materialize_const_cplx_arg();
+#ifdef TCC_TARGET_X86_64
+        if (!NOEVAL_WANTED && type_is_half(&vtop->type))
+          x86_half_to_xmm();
+#endif
 
         if (!NOEVAL_WANTED)
         {
@@ -2379,6 +2387,10 @@ static void unary_funcall_body(void)
           ((vtop->type.t & VT_BTYPE) == VT_DOUBLE || (vtop->type.t & VT_BTYPE) == VT_LDOUBLE) &&
           (vtop->r & (VT_VALMASK | VT_LVAL | VT_SYM)) == VT_CONST)
         funcall_materialize_const_cplx_arg();
+#ifdef TCC_TARGET_X86_64
+      if (!NOEVAL_WANTED && type_is_half(&vtop->type))
+        x86_half_to_xmm();
+#endif
 
       /* We evaluate right-to-left; assign 0-based parameter indices
        * corresponding to original left-to-right argument positions.
@@ -3525,6 +3537,16 @@ static void unary_funcall_body(void)
       vsetc(&saved_scratch->ret.type, saved_scratch->ret.r, &saved_scratch->ret.c);
       vtop->vr = return_vreg;
 
+#ifdef TCC_TARGET_X86_64
+      if (type_is_half(&s->type) && !(s->type.t & VT_COMPLEX))
+      {
+        CType half = {s->type.t & ~(VT_CONSTANT | VT_VOLATILE), NULL};
+        if (NOEVAL_WANTED)
+          vtop->type = half;
+        else
+          gen_reinterpret(&half);
+      }
+#endif
       /* handle packed struct return */
       /* A _Complex returned in a register is parked in a frame temporary like
        * a small struct and then used as an lvalue; complex arithmetic,

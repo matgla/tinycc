@@ -194,6 +194,13 @@ static void tcc_ir_params_process_arguments(TCCIRState *ir, Sym *param_list, TCC
   }
 }
 
+#ifdef TCC_TARGET_X86_64
+static int params_is_half(CType *type)
+{
+  return !(type->t & VT_COMPLEX) && !is_float(type->t) && x86_64_type_is_sse(type->t);
+}
+#endif
+
 /* How the ABI sees a parameter of TYPE: kind, size, alignment, VFP class. */
 void tcc_ir_param_abi_desc(CType *type, TCCAbiArgDesc *desc)
 {
@@ -276,7 +283,13 @@ void tcc_ir_param_abi_desc(CType *type, TCCAbiArgDesc *desc)
     /* _Complex float / double: SSE eightbytes (xmm, or two); an integer
      * complex: INTEGER ones (GPRs) */
     desc->hfa_count = (uint8_t)((size + 7) / 8);
-    desc->hfa_base = (uint8_t)(is_float(type->t) ? 3 : 0);
+    desc->hfa_base = (uint8_t)(x86_64_type_is_sse(type->t) ? 3 : 0);
+  }
+  else if (params_is_half(type))
+  {
+    /* 16 bits in an xmm: a struct of one SSE eightbyte */
+    desc->kind = TCC_ABI_ARG_STRUCT_BYVAL;
+    desc->hfa_count = desc->hfa_base = 1;
   }
 #endif
 }
@@ -346,7 +359,11 @@ void tcc_ir_params_process_single(TCCIRState *ir, Sym *sym, int arg_index, TCCAb
   /* With the pre-reserved outgoing call area, stack args no longer require
    * a frame pointer — SP stays fixed across calls. */
 
-  if ((type->t & VT_BTYPE) == VT_STRUCT || (type->t & VT_COMPLEX))
+  int composite = (type->t & VT_BTYPE) == VT_STRUCT || (type->t & VT_COMPLEX);
+#ifdef TCC_TARGET_X86_64
+  composite |= params_is_half(type);
+#endif
+  if (composite)
   {
     tcc_ir_params_process_struct(ir, sym, type, size, align, &loc_info, call_layout, arg_index);
   }
@@ -481,6 +498,8 @@ void tcc_ir_params_process_struct(TCCIRState *ir, Sym *sym, CType *type, int siz
       v = anon_sym++;
     Sym *ps = sym_push(v, type, VT_LVAL | VT_LOCAL, struct_slot);
     ps->a.aligned = sym->a.aligned;
+    if (params_is_half(type))
+      ps->vreg = -1; /* a slot like a struct's, not a variable of its own */
     return;
   }
 #endif

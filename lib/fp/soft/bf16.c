@@ -30,6 +30,14 @@
 #include "../fp_abi.h"
 #include "soft_common.h"
 
+#ifdef __x86_64__ /* libgcc's have the half in an xmm: x86_64_libgcc.c */
+#define __truncsfbf2 __tcc_truncsfbf2
+#define __extendbfsf2 __tcc_extendbfsf2
+#define __truncdfbf2 __tcc_truncdfbf2
+#define __floatundibf __tcc_floatundibf
+#define __floatdibf __tcc_floatdibf
+#endif
+
 /* binary32 -> bfloat16: round to nearest, ties to even, on bit 16. */
 unsigned short __truncsfbf2(float f)
 {

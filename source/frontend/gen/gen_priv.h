@@ -1381,6 +1381,11 @@ void bcheck_addr_taken(Sym *sym);
 void bcheck_cleanup(Sym *cls);
 void bcheck_redirect_call(void);
 int get_temp_local_var(int size, int align, int *vr_out);
+void gen_reinterpret(CType *to);
+#ifdef TCC_TARGET_X86_64
+int type_is_half(const CType *t);
+void x86_half_to_xmm(void);
+#endif
 int get_cond_temp_local_var(int size, int align, int *vr_out);
 void pin_cond_temp_slot(const SValue *sv);
 extern unsigned pending_call_temp_slots;

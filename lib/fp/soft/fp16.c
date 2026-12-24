@@ -29,6 +29,12 @@
 #include "../fp_abi.h"
 #include "soft_common.h"
 
+#ifdef __x86_64__ /* libgcc's have the half in an xmm: x86_64_libgcc.c */
+#define __extendhfsf2 __tcc_extendhfsf2
+#define __truncsfhf2 __tcc_truncsfhf2
+#define __truncdfhf2 __tcc_truncdfhf2
+#endif
+
 /* binary16: 1 sign bit, 5 exponent bits (bias 15), 10 mantissa bits.
  * The subnormal range reaches 2^-24, which is also the finest grid step the
  * rounding of a wider value has to respect. */
