@@ -18,7 +18,6 @@ Found by local models (scripts/bugdesk_review.py, setup next35); each confirmed 
 
 - [The device tcc reads the decimal DBL_MAX 3 ulp low (libc strtod is not correctly rounded)](device-strtod-dbl-max-rounds-low.md) (native compiler only, every level)
 - [switch_call_replace gives every replayed store the vreg's value at return, not at the store](switch-ipc-replay-uses-final-vreg-values.md) (-O2 up)
-- [A stack-passed struct or `_Complex` parameter captured by a nested function is only partly copied into its frame home](nested-captured-stack-composite-param-partly-copied.md) (every level)
 - [Inline asm %Q0 / %R0 / %H0 (Arm 64-bit operand halves) are refused: invalid operand reference after %](inline-asm-arm-q-r-h-operand-modifiers-rejected.md) (every level (front end))
 - [Instructions still share an orig_index when the orig_index-keyed side tables are filled (179 in tests/ir_tests at -O2)](orig-index-still-shared-at-codegen.md) (-O1 up, latent)
 

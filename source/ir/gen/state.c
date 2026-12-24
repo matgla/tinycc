@@ -195,6 +195,9 @@ void tcc_ir_free(TCCIRState *ir)
   tcc_free(ir->captures);
   ir->captures = NULL;
   ir->captured_count = 0;
+  tcc_free(ir->nested_home_sizes);
+  ir->nested_home_sizes = NULL;
+  ir->nested_home_sizes_count = 0;
   tcc_free(ir->frame_pad_bits);
   ir->frame_pad_bits = NULL;
   tcc_free(ir->label_pos);

@@ -902,6 +902,8 @@ typedef struct TCCIRState
   IRCapture *captures;
   int32_t captured_space_end; /* one past the highest capture range */
   int32_t captured_count;     /* number of captured variables */
+  int *nested_home_sizes;     /* per-PARAM byte size for captured stack-passed params, or NULL */
+  int nested_home_sizes_count;
   int32_t loc;
   int32_t parent_loc; /* parent's loc value (for nested function offset validation) */
   /* Frontend stack objects as FRAME_OBJ_WORDS-word records (frame offset,
@@ -1662,6 +1664,7 @@ static inline int tcc_ir_variadic_reg_save_base(const TCCIRState *ir)
   return ir && ir->has_static_chain ? -20 : -16;
 }
 void tcc_ir_mark_nested_captured_params(TCCIRState *ir);
+int tcc_ir_nested_home_size(const TCCIRState *ir, int vreg);
 void tcc_ir_build_stack_layout(TCCIRState *ir);
 /* Caller-saved registers to save around the call at call_idx (ra:caller_save) */
 uint32_t tcc_ir_caller_save_mask_at(TCCIRState *ir, int call_idx);

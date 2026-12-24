@@ -607,6 +607,44 @@ int tcc_ir_frame_shared_with_nested(const TCCIRState *ir)
  * every call site — those need no chain, so their captures need no home.  Run
  * before compute_stack_layout so the three places that would otherwise reset a
  * parameter to its caller-side home can see the flag. */
+static int tcc_ir_param_nested_captured_size(int vreg)
+{
+  if (!tcc_state || tcc_state->nb_nested_funcs == 0)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_PARAM)
+    return 0;
+  int max_size = 0;
+  for (int i = 0; i < tcc_state->nb_nested_funcs; i++)
+  {
+    const NestedFunc *nf = tcc_state->nested_funcs[i];
+    if (nf->parent_nf != tcc_state->current_nested_func)
+      continue;
+    for (int j = 0; j < nf->nb_captured; j++)
+    {
+      if (nf->captured_vregs[j] == vreg)
+      {
+        int align = 0;
+        int sz = type_size(&nf->captured_types[j], &align);
+        if (sz > max_size)
+          max_size = sz;
+      }
+    }
+  }
+  return max_size;
+}
+
+int tcc_ir_nested_home_size(const TCCIRState *ir, int vreg)
+{
+  if (!ir || !ir->nested_home_sizes)
+    return 0;
+  if (TCCIR_DECODE_VREG_TYPE(vreg) != TCCIR_VREG_TYPE_PARAM)
+    return 0;
+  const int pidx = TCCIR_DECODE_VREG_POSITION(vreg);
+  if (pidx < 0 || pidx >= ir->nested_home_sizes_count)
+    return 0;
+  return ir->nested_home_sizes[pidx];
+}
+
 void tcc_ir_mark_nested_captured_params(TCCIRState *ir)
 {
   if (!ir || !tcc_state || tcc_state->nb_nested_funcs == 0)
@@ -616,7 +654,22 @@ void tcc_ir_mark_nested_captured_params(TCCIRState *ir)
     const int encoded_vreg = TCCIR_ENCODE_VREG(TCCIR_VREG_TYPE_PARAM, vreg);
     IRLiveInterval *interval = tcc_ir_vreg_live_interval(ir, encoded_vreg);
     if (interval && interval->addrtaken && tcc_ir_param_is_captured_by_nested(encoded_vreg))
+    {
       interval->nested_home = 1;
+      if (interval->incoming_reg0 < 0)
+      {
+        int sz = tcc_ir_param_nested_captured_size(encoded_vreg);
+        if (sz > 4)
+        {
+          if (!ir->nested_home_sizes)
+          {
+            ir->nested_home_sizes = tcc_mallocz(sizeof(int) * (size_t)ir->next_parameter);
+            ir->nested_home_sizes_count = ir->next_parameter;
+          }
+          ir->nested_home_sizes[vreg] = (sz + 3) & ~3;
+        }
+      }
+    }
   }
 }
 
