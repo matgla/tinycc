@@ -791,6 +791,61 @@ static __attribute__((noinline)) void block_nonlocal_goto(int buf_off)
   tcc_ir_put(tcc_state->ir, TCCIR_OP_NL_LONGJMP, &buf_sv, NULL, NULL);
 }
 
+/* The jump of `goto S`: into S's chain while S is ahead, through the
+   cleanups it leaves. */
+static void gen_label_goto(Sym *s)
+{
+  if (s->r & LABEL_FORWARD)
+  {
+    /* start new goto chain for cleanups, linked via label->next */
+    if (cur_scope->cl.s && !nocode_wanted)
+    {
+      sym_push2(&pending_gotos, SYM_FIELD, 0, cur_scope->cl.n);
+      pending_gotos->prev_tok = s;
+      s = sym_push2(&s->next, SYM_FIELD, 0, 0);
+      /* sym_push2 zeroes the Sym, but 0 is a valid IR instruction index:
+       * an empty chain must be -1 (what label_push stores), otherwise
+       * gjmp() links this goto's JMP to instruction 0 and the label's
+       * backpatch walks into it.  That is harmless while instruction 0
+       * is not a jump, but at -O1+ a const-folded leading `if (f())`
+       * makes it one, and it gets silently retargeted at the label. */
+      s->jnext = -1;
+      pending_gotos->next = s;
+    }
+    s->jnext = gjmp(s->jnext);
+  }
+  else
+  {
+    try_call_cleanup_goto(s->cleanupstate);
+    gjmp_addr(s->jind);
+  }
+}
+
+/* The edges of an `asm goto` that still have a store to make: the asm branches
+   to FROM[k], a label of its own, which runs EMIT(ARG) and goes on to the
+   statement's label TO[k].  The fall-through path jumps over all of them. */
+ST_FUNC void gen_asm_goto_trampolines(Sym **from, Sym **to, int n, void (*emit)(void *), void *arg)
+{
+  int k, skip = gjmp(-1);
+
+  for (k = 0; k < n; k++)
+  {
+    Sym *s = from[k];
+
+    s->r = LABEL_DEFINED;
+    s->jind = gind();
+    tcc_ir_label_note(tcc_state->ir, s->jind);
+    tcc_ir_asm_label_note(tcc_state->ir, s->c, s->jind);
+    tcc_state->ir->basic_block_start = 1;
+    emit(arg);
+    gen_label_goto(to[k]);
+  }
+  gind(); /* code again after the last goto */
+  if (skip >= 0)
+    tcc_ir_backpatch_to_here(tcc_state->ir, skip);
+  tcc_state->ir->basic_block_start = 1;
+}
+
 void block(int flags)
 {
   int a, b, c, d, e, t, kind, then_diverges;
@@ -1513,30 +1568,7 @@ again:
           s->r = LABEL_FORWARD;
         s->ymod |= SYM_UNUSED_REF; /* -Wunused-label */
 
-        if (s->r & LABEL_FORWARD)
-        {
-          /* start new goto chain for cleanups, linked via label->next */
-          if (cur_scope->cl.s && !nocode_wanted)
-          {
-            sym_push2(&pending_gotos, SYM_FIELD, 0, cur_scope->cl.n);
-            pending_gotos->prev_tok = s;
-            s = sym_push2(&s->next, SYM_FIELD, 0, 0);
-            /* sym_push2 zeroes the Sym, but 0 is a valid IR instruction index:
-             * an empty chain must be -1 (what label_push stores), otherwise
-             * gjmp() links this goto's JMP to instruction 0 and the label's
-             * backpatch walks into it.  That is harmless while instruction 0
-             * is not a jump, but at -O1+ a const-folded leading `if (f())`
-             * makes it one, and it gets silently retargeted at the label. */
-            s->jnext = -1;
-            pending_gotos->next = s;
-          }
-          s->jnext = gjmp(s->jnext);
-        }
-        else
-        {
-          try_call_cleanup_goto(s->cleanupstate);
-          gjmp_addr(s->jind);
-        }
+        gen_label_goto(s);
         next();
       } /* !is_nonlocal_goto */
     }

@@ -3575,6 +3575,46 @@ static void asm_out_edge_stubs(ASMOperand *operands, int nb_operands, int nb_out
   tcc_gen_machine_strldr_cache_reset();
 }
 
+/* A register output to a byte-reversed (big-endian scalar_storage_order)
+   member: the asm works in native order, so it writes elsewhere and the value
+   is stored into the member after the statement. */
+static int asm_output_needs_swap(const ASMOperand *op)
+{
+  const SValue *ov = op->vt;
+  const char *cstr = op->constraint;
+
+  if (!ov || !(ov->r & VT_LVAL) || !ov->sso_reversed || (ov->type.t & VT_ARRAY))
+    return 0;
+  while (*cstr == '=' || *cstr == '&' || *cstr == '+' || *cstr == '%')
+    ++cstr;
+  return !strpbrk(cstr, "mQoV");
+}
+
+/* The outputs written elsewhere, for the store back into their members. */
+typedef struct AsmSsoOutputs
+{
+  SValue orig[MAX_ASM_OPERANDS];
+  ASMOperand *operands;
+  int nb_outputs;
+  uint8_t redirect[MAX_ASM_OPERANDS];
+} AsmSsoOutputs;
+
+static void asm_store_sso_outputs(void *arg)
+{
+  AsmSsoOutputs *o = arg;
+  int i;
+
+  for (i = 0; i < o->nb_outputs; ++i)
+  {
+    if (!o->redirect[i])
+      continue;
+    vpushv(&o->orig[i]);
+    vpushv(o->operands[i].vt);
+    vstore(); /* swaps */
+    vpop();
+  }
+}
+
 /* Lower a fully parsed GCC-style inline asm block.
  * This is shared between the classic front-end path and IR codegen.
  */
@@ -3816,6 +3856,8 @@ ST_FUNC void asm_instr(void)
   nb_operands = 0;
   nb_outputs = 0;
   nb_labels = 0;
+  Sym *swap_from[MAX_ASM_OPERANDS], *swap_to[MAX_ASM_OPERANDS];
+  int nb_swap_labels = 0;
   must_subst = 0;
   memset(clobber_regs, 0, sizeof(clobber_regs));
   if (tok == ':')
@@ -3857,6 +3899,10 @@ ST_FUNC void asm_instr(void)
         if (tok == ':')
         {
           /* goto labels */
+          int swap_edges = 0;
+          if (!nocode_wanted && !tcc_state->check_only)
+            for (i = 0; i < nb_outputs; ++i)
+              swap_edges |= asm_output_needs_swap(&operands[i]);
           next();
           for (;;)
           {
@@ -3881,6 +3927,16 @@ ST_FUNC void asm_instr(void)
             }
             csym->ymod |= SYM_UNUSED_REF; /* -Wunused-label */
             next();
+            if (swap_edges)
+            {
+              /* the asm goes to a label of its own, which stores the outputs
+                 and goes on to CSYM */
+              swap_to[nb_swap_labels] = csym;
+              csym = label_push(&global_label_stack, asm_get_prefix_name(tcc_state, "LGs.", ++asmgoto_n),
+                                LABEL_FORWARD);
+              csym->ymod |= SYM_UNUSED_REF;
+              swap_from[nb_swap_labels++] = csym;
+            }
             if (tcc_state->check_only)
             {
               /* a body parsed for its diagnostics: nothing reaches the
@@ -4018,39 +4074,53 @@ ST_FUNC void asm_instr(void)
       return;
     }
 #endif
-    /* A non-memory output to a byte-reversed (big-endian
-     * scalar_storage_order) member: the asm works in native order, so it
-     * must write a temporary, not the member -- passing the raw lvalue to
-     * TCCIR_OP_ASM_OUTPUT / asm_gen_code would store it unswapped (and the
-     * IR rejects it outright).  A read-write operand is first loaded
-     * through sso_load_operand(), which swaps it; a write-only operand
-     * gets a fresh temp vreg.  The result is stored back into the member
-     * after the ASM_OUTPUT markers, through vstore(), which swaps it.  An
-     * `asm goto' is left alone: its label edges run through output stubs
-     * that store into the operand directly, so a post-asm vstore would
-     * not run on them.  A memory operand hands the asm the object itself,
-     * which is already in byte-reversed order in memory. */
-    SValue sso_orig[MAX_ASM_OPERANDS];
-    int sso_redirect[MAX_ASM_OPERANDS];
-    memset(sso_redirect, 0, sizeof sso_redirect);
-    if (!nocode_wanted && !nb_labels)
+    /* Register outputs to byte-reversed members write a native-order
+     * temporary: passing the raw lvalue to TCCIR_OP_ASM_OUTPUT / asm_gen_code
+     * would store it unswapped (and the IR rejects it outright).  A read-write
+     * operand is first loaded through sso_load_operand(), which swaps it.
+     * The result is stored back after the ASM_OUTPUT markers.  An `asm goto'
+     * leaves from inside the asm too, through output stubs, so there the
+     * temporary is a frame slot that every edge can read. */
+    AsmSsoOutputs sso;
+    sso.operands = operands;
+    sso.nb_outputs = nb_outputs;
+    memset(sso.redirect, 0, sizeof sso.redirect);
+    if (!nocode_wanted)
     {
       for (i = 0; i < nb_outputs; ++i)
       {
         SValue *ov = operands[i].vt;
-        const char *cstr;
-        if (!ov || !(ov->r & VT_LVAL) || !ov->sso_reversed || (ov->type.t & VT_ARRAY))
+        if (!asm_output_needs_swap(&operands[i]))
           continue;
-        cstr = operands[i].constraint;
-        while (*cstr == '=' || *cstr == '&' || *cstr == '+' || *cstr == '%')
-          ++cstr;
-        if (strpbrk(cstr, "mQoV"))
-          continue;
-        sso_orig[i] = *ov;
-        sso_redirect[i] = 1;
+        sso.orig[i] = *ov;
+        sso.redirect[i] = 1;
         operands[i].addr_read = 0;
         operands[i].regvar = 0;
-        if (operands[i].is_rw)
+        SValue tmp;
+        svalue_init(&tmp);
+        tmp.type = ov->type;
+        if (nb_labels)
+        {
+          int align, size;
+          tmp.type.t &= ~(VT_STRUCT_MASK | VT_VOLATILE | VT_CONSTANT);
+          size = type_size(&tmp.type, &align);
+          loc = tcc_ir_frame_alloc(loc, size, -align);
+          tmp.r = VT_LOCAL | VT_LVAL;
+          tmp.c.i = loc;
+          tmp.vr = -1;
+          tmp.volatile_access = 1;
+          if (operands[i].is_rw)
+          {
+            SValue loaded;
+            sso_load_operand(&sso.orig[i], &loaded);
+            vpushv(&tmp);
+            vpushv(&loaded);
+            vstore();
+            vpop();
+          }
+          *ov = tmp;
+        }
+        else if (operands[i].is_rw)
         {
           SValue loaded;
           sso_load_operand(ov, &loaded);
@@ -4058,9 +4128,6 @@ ST_FUNC void asm_instr(void)
         }
         else
         {
-          SValue tmp;
-          svalue_init(&tmp);
-          tmp.type = ov->type;
           tmp.r = 0;
           tmp.vr = tcc_ir_get_vreg_temp(tcc_state->ir);
           *ov = tmp;
@@ -4099,6 +4166,8 @@ ST_FUNC void asm_instr(void)
       if (!strpbrk(cstr, "mQoV") || !(operands[i].vt->r & VT_LVAL))
         continue;
       operands[i].vt->volatile_access = 1;
+      /* ...the bytes as they lie: a byte-reversed member is the asm's to read */
+      operands[i].vt->sso_reversed = 0;
       /* ...and the object must HAVE an address: a scalar local or parameter
        * would otherwise live in a register, and `ldr r0, %0` printed `ldr r0,
        * r4`.  Exactly what `&v` does (unary.c). */
@@ -4130,16 +4199,11 @@ ST_FUNC void asm_instr(void)
     }
 
     /* Store the asm's native-order results back into the byte-reversed
-     * members redirected above, through vstore() so the bytes are swapped. */
-    for (i = 0; i < nb_outputs; ++i)
-    {
-      if (!sso_redirect[i])
-        continue;
-      vpushv(&sso_orig[i]);
-      vpushv(operands[i].vt);
-      vstore();
-      vpop();
-    }
+     * members redirected above: on the fall-through path, then on each edge
+     * the asm can take to a label. */
+    asm_store_sso_outputs(&sso);
+    if (nb_swap_labels)
+      gen_asm_goto_trampolines(swap_from, swap_to, nb_swap_labels, asm_store_sso_outputs, &sso);
 
     cstr_free_s(&astr);
 

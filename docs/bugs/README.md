@@ -241,7 +241,6 @@ Alarms not explained yet: [queue_gcc_dg.md](queue_gcc_dg.md).
 - [`ssa:addr_reassoc` groups the first instruction of the next basic block into the previous block (`k <= hi` off-by-one)](addr-reassoc-block-end-off-by-one.md) (-O1, -O2, -Os)
 - [`acf_look_through` folds a read of an address-taken single-def `VAR` after an aliasing store](acf-look-through-ignores-addrtaken-var.md) (-O1, -O2, -Os)
 - [`redundant_loop_vreg_redefined` misses a two-hop backward edge carrying a post-compare def back to the compare](redundant-loop-vreg-redefined-misses-two-hop-backedge.md) (-O1, -O2, -Os)
-- [Inline asm output to a `scalar_storage_order("big-endian")` member via `"=m"` or `asm goto` crashes with internal error](asm-output-sso-big-endian-memory-and-goto.md) (every level, inline asm)
 - [`-Wlifetime` (`lt_takes_return`): returning an inlined `takes(p)` call produces a false error](lifetime-takes-return-inlined-takes-false-error.md) (diagnostics, -O1 up)
 - [`-Wlifetime` (`un_agg_check`): `&s` of an `= undefined` aggregate passed to an inlined `in`/`inout` parameter is not reported](lifetime-un-agg-inlined-in-param-not-reported.md) (diagnostics, -O1 up)
 - [`-Wnull-dereference` (`tcc_ir_null_deref_check`): `NULL + offset` (`p->b`, `p[1]`) silently disappears](lifetime-null-deref-folded-offset-missed-opt.md) (diagnostics, -O1 up)
@@ -328,6 +327,8 @@ successful first-fit scans still depend on heap layout).
 ## Open reports — found while fixing (2026-12-23)
 
 - [unary-plus-complex-keeps-lvalue](unary-plus-complex-keeps-lvalue.md) — `+z = w` and `&(+z)` compile for a `_Complex` `z`
+- [Inline asm operand on a big-endian `scalar_storage_order` bit-field reads and writes the wrong bits](asm-operand-big-endian-bitfield-read-as-little-endian.md) (every level)
+- [x86_64: `asm goto` with an output is refused with `unknown opcode 'b'`](x86-asm-goto-outputs-emit-arm-branch.md) (x86_64)
 
 ## Format
 
